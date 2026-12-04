@@ -131,10 +131,10 @@ export const TOOLS = [
     icon: Columns3,
     label: "Calendar APIs compared",
     blurb: "Google Calendar, Nylas, Cronofy and Δt, side by side.",
-    title: "Calendar APIs compared: Google, Nylas, Cronofy",
+    title: "Nylas vs Cronofy vs Google Calendar API, compared",
     h1: "Calendar APIs compared",
     description:
-      "Google Calendar API, Nylas, Cronofy and Δt compared on holds, atomic booking, live updates, MCP, self-hosting and price, from each vendor's own pages.",
+      "Nylas vs Cronofy vs Google Calendar API, and Δt: holds, atomic booking, live updates, MCP, self-hosting and price, each read on the vendor's own pages.",
   },
   {
     href: "/compare/calendly-cal-com-api-alternative",

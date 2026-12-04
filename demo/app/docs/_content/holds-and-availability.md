@@ -42,7 +42,7 @@ const together = await db.availability.getCombined({
 
 <!--HOLD-->
 
-A hold claims a slot with a timer. The instant it lands, the slot is gone from everyone else's answer; if nobody books it in time, it lets go on its own.
+A hold claims a slot with a timer. The instant it lands, the slot is gone from everyone else's answer; if nobody books it in time, it lets go on its own. Why a booking system needs holds at all, and how long the timer should be, is in [booking holds](/docs/guides/booking-holds).
 
 ```ts
 const hold = await db.holds.place({
