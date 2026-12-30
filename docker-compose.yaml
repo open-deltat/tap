@@ -56,6 +56,9 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
       # Optional: an https Slack or Discord incoming-webhook URL that hears about each new meeting request.
       NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+      # Optional: a Stripe TEST key turns on card payments and auto-pay with play money. Blank, or a
+      # live key, leaves them off (payments-live.ts). Needs PUBLIC_BASE_URL.
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
     ports:
       - "3000:3000"
     volumes:

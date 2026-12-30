@@ -11,6 +11,7 @@ import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
+import { payments } from "@open-deltat/examples/lib/payments-live";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -111,7 +112,7 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
         throw new Error("Sign in to book this time.");
       }
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, openHolds },
+        { dt: state.client, registry: publicRegistry, openHolds, payments },
         msg.resourceId,
         msg.start,
         msg.end,
@@ -146,7 +147,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         state.resourceId,
         holdId,
         msg.label ?? "",
@@ -334,3 +335,19 @@ async function sweepDetails(): Promise<void> {
 }
 void sweepDetails();
 setInterval(() => void sweepDetails(), ROLL_EVERY_MS);
+
+// Payments that a closed tab, a lost reply or a restart left halfway, and refunds after a cancel. One
+// run after the other: the next is planned only once this one is done.
+const SETTLE_EVERY_MS = 10_000;
+async function settlePayments(): Promise<void> {
+  await payments.settleAll().catch((err: unknown) => console.error(`payments could not be settled: ${String(err)}`));
+  setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
+}
+void settlePayments();
+
+// A refund can still fail weeks after Stripe accepted it, for example when the owner's balance is empty.
+async function recheckRefunds(): Promise<void> {
+  await payments.recheckRefunds().catch((err: unknown) => console.error(`refunds could not be checked: ${String(err)}`));
+}
+void recheckRefunds();
+setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);

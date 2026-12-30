@@ -145,7 +145,9 @@ export function fakeDeltaT() {
       },
       commit: async (holdId: string, opts?: { label?: string }) => {
         await pause();
-        if (state.commitFails) throw Object.assign(new Error("unknown hold (expired?)"), { code: "42704" });
+        // A hold becomes one booking, once.
+        const used = committed.has(holdId) || state.released.includes(holdId);
+        if (state.commitFails || used) throw Object.assign(new Error("unknown hold (expired?)"), { code: "42704" });
         if (state.commitNotSent) throw connectionReset();
         if (state.commitLandsLate) {
           late.apply = () => applyCommit(holdId, opts?.label);
@@ -222,5 +224,13 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
   const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
-  return { registry, store, service, state, notices, clock, dt, ask, details, openHolds };
+  return { registry, store, service, state, notices, clock, dt, ask, details, openHolds, payments: noPayments };
 }
+
+/** Nobody takes card payments. purchase-service.test.ts has the ones who do. */
+export const noPayments = {
+  takesPayment: () => false,
+  paidFor: () => null,
+  refundBooking: async () => "not_paid" as const,
+  refundCalendar: async () => {},
+};

@@ -22,6 +22,7 @@ import { createMyCalendars } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { openBookableRegistry, type BookableRegistry } from "../src/lib/public-bookables";
 import { sliceIntoSlots, slotReadStart } from "../src/lib/slots";
+import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
 const enabled = PORT_ENV !== undefined && PORT_ENV !== "";
@@ -56,8 +57,8 @@ function site() {
   const dt = connect();
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")) };
-  const calendars = createMyCalendars({ dt, registry, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments };
+  const calendars = createMyCalendars({ dt, registry, payments: noPayments, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const create = async (name: string) =>
     must(await calendars.create(OWNER, { name, timezone: "Europe/Berlin", slotMinutes: 60, week: { 0: allDay, 1: allDay, 2: allDay, 3: allDay, 4: allDay, 5: allDay, 6: allDay } })).id;

@@ -4,6 +4,7 @@ import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
 import { meetings } from "../lib/meetings";
+import { payments } from "../lib/payments-live";
 import { ownerNotifier } from "../lib/owner-notifier";
 import { getSessionPrincipal } from "../lib/auth-session";
 import * as service from "../lib/my-bookings";
@@ -13,7 +14,7 @@ import type { Outcome } from "../lib/bookable-service";
 // The signed-in person's own bookings. The account always comes from the verified session, never from
 // the caller: an action can be called by anyone who can post to the site.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, meetings, notify: ownerNotifier, now: Date.now };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, meetings, payments, notify: ownerNotifier, now: Date.now };
 
 export async function myBookings(): Promise<Outcome<MyBooking[]>> {
   const person = await getSessionPrincipal();

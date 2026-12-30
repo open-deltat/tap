@@ -66,7 +66,7 @@ describe("the open-hours roll-forward against a live deltat", () => {
     const first = slots[0];
     if (!first) throw new Error("no slot after the roll");
     const openHolds = openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
-    const held = await holdSlot({ dt, registry, openHolds }, id, first.start, first.start + 30 * 60_000, OWNER);
+    const held = await holdSlot({ dt, registry, openHolds, payments: { takesPayment: () => false } }, id, first.start, first.start + 30 * 60_000, OWNER);
     expect(held.ok).toBe(true);
   });
 });
