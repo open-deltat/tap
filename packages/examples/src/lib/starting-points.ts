@@ -33,7 +33,7 @@ interface Offered {
 }
 
 /** Those that are built in full come first. */
-const OFFERED: readonly Offered[] = [
+const OFFERED: readonly [Offered, ...Offered[]] = [
   { id: "availability", title: "Appointments", note: (a) => `${a.slot_minutes} minutes each` },
   { id: "restaurant", title: "Restaurant", note: () => "Guests pick a table" },
   { id: "gym", title: "Class", note: (a) => `${a.capacity} places` },
@@ -49,14 +49,15 @@ function planOf({ floor_plan }: CreateCalendarArgs): StartingPoint["plan"] {
   return { width, height, marks, items: items.map((i) => ({ ...i, id: i.name })) };
 }
 
-export function startingPoints(): StartingPoint[] {
+export function startingPoints(): [StartingPoint, ...StartingPoint[]] {
   const { examples } = calendarGuide();
-  const fromExamples = OFFERED.map(({ id, title, note }) => {
+  const from = ({ id, title, note }: Offered): StartingPoint => {
     const step = examples.find((e) => e.example === id)?.steps[0];
     if (!step) throw new Error(`The guide has no call that builds ${id}.`);
     const args = CreateCalendarArgs.parse(step.arguments);
     return { id, title, note: note(args), args, plan: planOf(args) };
-  });
+  };
   const args = { name: "", timezone: "UTC", slot_minutes: DEFAULT_SLOT_MINUTES, weekly_hours: fromWeek(DEFAULT_WEEK) };
-  return [...fromExamples, { id: "empty", title: "Something else", note: "Start with a blank name", args, plan: null }];
+  const [first, ...others] = OFFERED;
+  return [from(first), ...others.map(from), { id: "empty", title: "Something else", note: "Set it up yourself", args, plan: null }];
 }

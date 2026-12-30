@@ -14,7 +14,7 @@ import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-serv
 import type { Outcome } from "../lib/bookable-service";
 import { CreateCalendarArgs, toCreateInput } from "../lib/calendars-mcp";
 import type { CreateCalendarInput } from "../lib/my-calendars";
-import { createCalendarOnce } from "../lib/my-calendars-live";
+import { createCalendarOnce, myCalendars } from "../lib/my-calendars-live";
 import * as closing from "../lib/closed-times";
 import type { ClosedTime, CloseInput } from "../lib/closed-times";
 import { setFloorPlan } from "../lib/place-service";
@@ -30,6 +30,7 @@ import { getSessionPrincipal } from "../lib/auth-session";
 export type CreateField = keyof CreateCalendarArgs;
 export type CreateAnswer =
   | { kind: "made"; id: string }
+  /** Nothing is wrong with the calendar, but nobody is signed in to own it. */
   | { kind: "signed-out" }
   /** `field` is the argument of create_calendar it is about; null when it is about none of them. */
   | { kind: "refused"; error: string; field: CreateField | null };
@@ -53,19 +54,24 @@ const isField = (key: PropertyKey | undefined): key is CreateField => Object.val
  * form's own id for this one calendar: pressed twice, or sent again after signing in, it is made once.
  */
 export async function createCalendar(raw: CreateCalendarArgs, press: string): Promise<CreateAnswer> {
-  const o = await owner();
-  if (!o) return { kind: "signed-out" };
-  const gate = perPrincipalSaves.check(o);
-  if (!gate.allowed) return { kind: "refused", error: `Too many at once. Try again in ${Math.max(1, Math.ceil(gate.retryAfterMs / 60_000))} minutes.`, field: null };
-
   const args = CreateCalendarArgs.safeParse(raw);
   if (!args.success) {
     const [issue] = args.error.issues;
     const about = issue?.path[0];
     return { kind: "refused", error: issue?.message ?? "That is not a calendar this site can make.", field: isField(about) ? about : null };
   }
-  const made = await createCalendarOnce(o, String(press).slice(0, 64), toCreateInput(args.data));
-  return made.ok ? { kind: "made", id: made.value.id } : { kind: "refused", error: made.error, field: made.field ? FIELD[made.field] : null };
+  const input = toCreateInput(args.data);
+  const refused = ({ error, field }: { error: string; field?: keyof CreateCalendarInput }): CreateAnswer => ({ kind: "refused", error, field: field ? FIELD[field] : null });
+
+  const o = await owner();
+  if (!o) {
+    const checked = myCalendars.check(input);
+    return checked.ok ? { kind: "signed-out" } : refused(checked);
+  }
+  const gate = perPrincipalSaves.check(o);
+  if (!gate.allowed) return refused({ error: `Too many at once. Try again in ${Math.max(1, Math.ceil(gate.retryAfterMs / 60_000))} minutes.` });
+  const made = await createCalendarOnce(o, String(press).slice(0, 64), input);
+  return made.ok ? { kind: "made", id: made.value.id } : refused(made);
 }
 
 // Saving availability expands a week into rules; cap it so a script cannot hammer replaceOpenHours.

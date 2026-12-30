@@ -35,7 +35,7 @@ describe("what a calendar can be started from", () => {
       ["Class", "12 places"],
       ["Numbered seats", "People pick a seat"],
       ["Parking", "48 spots, always open"],
-      ["Something else", "Start with a blank name"],
+      ["Something else", "Set it up yourself"],
     ]);
   });
 

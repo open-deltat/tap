@@ -36,6 +36,8 @@ import type { Purchases } from "./purchase-service";
 export const MAX_CALENDARS_PER_OWNER = 20;
 export const MAX_CAPACITY = 500;
 export const MAX_BUFFER_MINUTES = 240;
+export const CAPACITY_RULE = `For places at the same time, write a whole number from 1 to ${MAX_CAPACITY}.`;
+export const BUFFER_RULE = `For the break after each booking, write whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`;
 export const DEFAULT_SLOT_MINUTES = 30;
 
 const NINE_TO_FIVE = [{ start: "09:00", end: "17:00" }];
@@ -142,6 +144,8 @@ export interface MyCalendarsService {
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
   /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
   create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Checked<MyCalendar>>;
+  /** What create would say to this without writing anything, for somebody who still has to sign in. */
+  check(input: CreateCalendarInput): Checked<unknown>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
@@ -303,9 +307,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     const slotMinutes = input.slotMinutes ?? DEFAULT_SLOT_MINUTES;
     if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return about("slotMinutes", fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`));
     const capacity = input.capacity ?? 1;
-    if (!isWhole(capacity, 1, MAX_CAPACITY)) return about("capacity", fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`));
+    if (!isWhole(capacity, 1, MAX_CAPACITY)) return about("capacity", fail(CAPACITY_RULE));
     const bufferMinutes = input.bufferMinutes ?? 0;
-    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return about("bufferMinutes", fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`));
+    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return about("bufferMinutes", fail(BUFFER_RULE));
     const price = about("price", checkPrice(input.price?.cents ?? null, input.price?.currency));
     if (!price.ok) return price;
     const week = input.week ?? DEFAULT_WEEK;
@@ -317,6 +321,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   };
 
   return {
+    check,
+
     async list(owner) {
       const records = deps.registry.listOwned(owner);
       const kernel = await Promise.all(records.map((r) => deps.dt.resources.find(r.id))).catch(() => null);
@@ -385,9 +391,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const slotMinutes = input.slotMinutes ?? record.slotMinutes;
       if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`);
       const capacity = input.capacity ?? resource.capacity;
-      if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`);
+      if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(CAPACITY_RULE);
       const bufferMinutes = input.bufferMinutes ?? currentBuffer;
-      if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`);
+      if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(BUFFER_RULE);
       const week = input.week ?? record.week;
       const hoursChange = input.week !== undefined || input.slotMinutes !== undefined;
       if (hoursChange) {

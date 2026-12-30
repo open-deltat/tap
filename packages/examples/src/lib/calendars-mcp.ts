@@ -4,7 +4,7 @@ import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { calendarGuide } from "./calendar-guide";
 import { FloorPlanArg, describeFloorPlan, toFloorPlanInput } from "./floor-plan-mcp";
 import { describeInstant, describeSpan } from "./meeting-request-service";
-import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type CreateCalendarInput, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
+import { BUFFER_RULE, CAPACITY_RULE, MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type CreateCalendarInput, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
 import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
 import { fromWeek, toWeek } from "./weekly-hours";
@@ -67,10 +67,10 @@ const Display = z
 const CalendarId = z.string().max(64).describe("The calendar's id; list_my_calendars shows yours");
 const SlotMinutes = z.number().int().describe(`Length of one booking: ${ALLOWED_SLOT_MINUTES.join(", ")} minutes`);
 const Capacity = z
-  .number()
-  .int()
+  .number(CAPACITY_RULE)
+  .int(CAPACITY_RULE)
   .describe(`How many bookings can overlap, 1 to ${MAX_CAPACITY}. For N identical tables or places, capacity = N`);
-const BufferMinutes = z.number().int().describe(`Minutes kept free after each booking, 0 to ${MAX_BUFFER_MINUTES}`);
+const BufferMinutes = z.number(BUFFER_RULE).int(BUFFER_RULE).describe(`Minutes kept free after each booking, 0 to ${MAX_BUFFER_MINUTES}`);
 const TakesRequests = z
   .boolean()
   .describe("true: people ask and nothing is booked until the owner approves. false: people book free slots directly");
