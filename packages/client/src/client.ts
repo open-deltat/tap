@@ -19,6 +19,12 @@ export interface DeltaTOptions {
    * the password to whoever answers. Without it the password crosses the network in the clear.
    */
   tls?: boolean | { ca: string };
+  /**
+   * How long a call may wait for deltat, 30 s by default. It then ends with `QUERY_TIMEOUT` within
+   * another 5 s, and a write may have happened all the same. Waiting for one's turn counts: tens of
+   * thousands of calls at once need more, or one of the calls that take many rows.
+   */
+  timeoutMs?: number;
 }
 
 const sslFor = (tls: DeltaTOptions["tls"]) =>
@@ -60,6 +66,7 @@ export class DeltaT {
         fetch_types: false,
         prepare: false,
         backoff: secondsUntilReconnect,
+        query_timeout: (opts.timeoutMs ?? 30_000) / 1000,
       });
     }
 

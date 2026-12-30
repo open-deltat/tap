@@ -10,6 +10,7 @@ function connect(database: string): DeltaT {
     database,
     username: process.env.DELTAT_USER ?? "user",
     password: process.env.DELTAT_PASSWORD ?? "secret",
+    timeoutMs: 5_000, // a person is looking at a loading page
   });
 }
 
