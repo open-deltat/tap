@@ -45,7 +45,7 @@ const local = (ms: number, tz: string): string => {
 };
 
 /** The part of a counter-offer an agent is shown. */
-type Offer = Pick<CounterOffer, "alternatives" | "retrySameSpan" | "schedule">;
+type Offer = Pick<CounterOffer, "alternatives" | "retrySameSpan" | "schedule" | "blockedBy">;
 
 class ToolError extends Error {
   constructor(
@@ -69,38 +69,41 @@ function classify(err: unknown): ToolError {
 }
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
+
+/**
+ * Whether waiting for the refused time could help. The CLI says the same two sentences from its own
+ * copy: the client is the only package both could share them through, and a new export there would
+ * stop either adapter from starting on a client published before it.
+ */
+const BLOCKED_BY: Record<NonNullable<Offer["blockedBy"]>, string> = {
+  hold: "The time you asked for is held, not booked. A hold runs out on its own, so that time may open again if you wait.",
+  booking: "The time you asked for is booked. A booking does not run out, so waiting will not help.",
+};
+
+const nextStep = (offer: Offer): string => {
+  // An unscheduled calendar is worth saying out loud: it has no opening hours to list, but it
+  // still takes bookings, so "no alternatives" must not read as "no availability".
+  const others =
+    offer.schedule === "unscheduled"
+      ? "This calendar publishes no opening hours, so there is no list of free times to offer. It still accepts bookings: pick another time and call hold_slot."
+      : offer.alternatives.length > 0
+        ? "These times were free a moment ago but are NOT reserved. Offer one, then call hold_slot on it before you tell anyone it is theirs."
+        : "No other free time was found nearby.";
+  return offer.blockedBy ? `${others} ${BLOCKED_BY[offer.blockedBy]}` : others;
+};
+
 /**
  * Render a refusal for a model.
  *
- * Without alternatives this is the plain `CODE: message` string it has always been, which keeps the
- * shape stable against a kernel that has counter-offers switched off or predates them. With
- * alternatives it becomes JSON in the same voice as the `book_slot` refusal, because the model is
- * about to read these times out loud and needs the local rendering plus an unmissable statement
- * that none of them is held.
+ * With nothing to add this is the plain `CODE: message` string it has always been, which keeps the
+ * shape stable against a kernel that has counter-offers switched off or predates them. Otherwise it
+ * becomes JSON in the same voice as the `book_slot` refusal, because the model is about to read
+ * these times out loud and needs the local rendering plus an unmissable statement that none of them
+ * is held.
  */
 const fail = (e: ToolError, timezone = "UTC") => {
-  if (!e.offer || e.offer.alternatives.length === 0) {
-    // An unscheduled calendar is worth saying out loud: it has no opening hours to list, but it
-    // still takes bookings, so "no alternatives" must not read as "no availability".
-    if (e.offer?.schedule === "unscheduled") {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({
-              error: e.code,
-              message: e.message,
-              booked: false,
-              held: false,
-              reserved: false,
-              schedule: "unscheduled",
-              next: "This calendar publishes no opening hours, so there is no list of free times to offer. It still accepts bookings: pick another time and call hold_slot.",
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
+  const { offer } = e;
+  if (!offer || (offer.alternatives.length === 0 && offer.schedule === "known" && !offer.blockedBy)) {
     return {
       content: [{ type: "text" as const, text: `${e.code}: ${e.message}` }],
       isError: true,
@@ -119,13 +122,18 @@ const fail = (e: ToolError, timezone = "UTC") => {
           booked: false,
           held: false,
           reserved: false,
-          retry_same_time: e.offer.retrySameSpan,
-          alternatives: e.offer.alternatives.map((a) => ({
-            start: toIso(a.start),
-            end: toIso(a.end),
-            start_local: local(a.start, timezone),
-          })),
-          next: "These times were free a moment ago but are NOT reserved. Offer one, then call hold_slot on it before you tell anyone it is theirs.",
+          ...(offer.schedule === "unscheduled"
+            ? { schedule: "unscheduled" }
+            : {
+                retry_same_time: offer.retrySameSpan,
+                alternatives: offer.alternatives.map((a) => ({
+                  start: toIso(a.start),
+                  end: toIso(a.end),
+                  start_local: local(a.start, timezone),
+                })),
+              }),
+          ...(offer.blockedBy ? { blocked_by: offer.blockedBy } : {}),
+          next: nextStep(offer),
         }),
       },
     ],

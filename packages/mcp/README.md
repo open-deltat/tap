@@ -73,6 +73,11 @@ On a live phone call that removes a whole model turn, which is otherwise silence
 `alternatives` must not conclude something was set aside. An alternative is a time that **was**
 free; taking one still means calling `hold_slot`.
 
+A deltat newer than 0.5.0 also says what is in the way, as `blocked_by`: `"hold"` runs out on its
+own, so the same time may open again; `"booking"` does not. `next` says so in words. Without the
+field the reason is unknown, and the reply does not guess. Refusals for several calendars at once
+never carry it.
+
 A refusal with nothing to offer keeps the plain `CODE: message` shape, so a kernel with
 counter-offers disabled (`DELTAT_COUNTER_OFFER=0`) or one older than the feature behaves exactly as
 before.
