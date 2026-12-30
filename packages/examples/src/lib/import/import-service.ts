@@ -14,7 +14,7 @@ import type { PublicFetch } from "../public-fetch";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
 import { notPlaced, readTaken, stillFree } from "./audit";
-import { applyChanges, beforeOn, compare, placesOf, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
+import { applyChanges, beforeOn, closeLeftOpen, compare, placesOf, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
 import { calendarUrl, readLink } from "./calendar-link";
 import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
@@ -199,6 +199,7 @@ const NO_ROOM = "This server has no room for that many bookings right now, so no
 const NOT_READ = "Something broke while reading that calendar. Try again.";
 const NOT_MADE = "Something broke on the way, and nothing was created. Try again.";
 const NOT_FINISHED = "Something broke on the way. Nothing is lost: do the same again and it goes on where it stopped.";
+const OPENS_BY_ITSELF = "Your yes is saved, and every booking is in. Something broke while opening, so the rest opens by itself, usually within a minute. There is nothing more to do: look again in a moment.";
 const TOO_MANY = `One account can bring over ${MAX_BOOKINGS.toLocaleString("en")} bookings in all, and with this it would be more. Delete a calendar you brought over and no longer need, export a shorter period, or choose an earlier last day for repeating bookings.`;
 const BAD_UNTIL = "Repeating bookings can be copied for any day from today to a year ahead.";
 const NO_LATER = "To copy repeating bookings for longer, give us an export of your old calendar again.";
@@ -436,7 +437,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   /** Make one calendar and its tables as the targets say. */
   async function bringUpToDate(calendarId: string, targets: readonly Target[], by: ImportRecord["by"]): Promise<{ refused: number }> {
     const ids = targets.map((t) => t.resourceId);
-    return deps.stillTaken.after(ids, () =>
+    const copying = deps.stillTaken.after(ids, () =>
       calendarWrites(calendarId, () =>
         whileClosing([calendarId, ...ids], async () => {
           const present = await readPresent(copy, calendarId, ids);
@@ -449,6 +450,29 @@ export function createImportService(deps: ImportDeps): ImportService {
         })
       )
     );
+    return copying.catch((err: unknown) => {
+      maybeWide.ids?.add(calendarId);
+      throw err;
+    });
+  }
+
+  /** Calendars that a copy may have left open around the clock when it was cut off. Null until all were looked at once. */
+  const maybeWide: { ids: Set<string> | null } = { ids: null };
+
+  async function closeAllLeftOpen(records: readonly ImportRecord[]): Promise<void> {
+    const ids = (maybeWide.ids ??= new Set(records.flatMap((r) => r.calendarIds)));
+    for (const id of ids) {
+      const owner = deps.registry.ownerOf(id);
+      // While it is copied into, here or in another process, it is meant to be.
+      if (owner !== undefined && deps.underway.isBusy(owner)) continue;
+      try {
+        // After whatever gives a time to an old entry just now, which opens it as wide.
+        if (owner !== undefined) await deps.stillTaken.after([id], () => calendarWrites(id, () => closeLeftOpen(deps.dt, id)));
+        ids.delete(id);
+      } catch (err) {
+        console.error(`could not look yet whether a calendar was left open too wide (${id}): ${messageOf(err)}`);
+      }
+    }
   }
 
   async function create(owner: string, input: PreviewInput, contact?: Contact): Promise<Outcome<{ import: ImportView; summary: Summary }>> {
@@ -794,8 +818,10 @@ export function createImportService(deps: ImportDeps): ImportService {
     // The yes. Whatever happens from here on, every one of its calendars opens.
     const yesSaid: ImportRecord = { ...after, doing: "opening", saidYesTo: yes.seen };
     deps.imports.put(yesSaid);
-    const opened = await openAll(yesSaid);
-    return opened.ok ? ok({ switched: true, import: view(opened.value) }) : opened;
+    const opened = await openAll(yesSaid).catch((err: unknown) => fail(messageOf(err)));
+    if (opened.ok) return ok({ switched: true, import: view(opened.value) });
+    console.error(`an import could not be opened yet (${after.id}): ${opened.error}`);
+    return fail(OPENS_BY_ITSELF);
   }
 
   /** `known` is the import as it was when they asked. If a restart had cut it off, it may be taken back by now. */
@@ -805,7 +831,8 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (calendarsOf(record).some((c) => c.notOpenYet === null)) return fail(OPEN);
     const goes: ImportRecord = { ...record, doing: "undoing" };
     deps.imports.put(goes);
-    await takeBack(goes);
+    // What is left goes by itself, and for its owner it is gone from here on.
+    await takeBack(goes).catch((err: unknown) => console.error(`an import could not be taken back yet (${record.id}): ${messageOf(err)}`));
     return ok(null);
   }
 
@@ -848,6 +875,7 @@ export function createImportService(deps: ImportDeps): ImportService {
             if (!done.ok) console.error("an import that was cut off could not be finished yet, and is tried again");
           })
       );
+      await closeAllLeftOpen(records);
     },
   };
 }

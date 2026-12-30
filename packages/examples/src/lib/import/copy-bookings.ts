@@ -356,11 +356,11 @@ export async function applyChanges(
   }
 
   // Old bookings are also outside the opening hours, and further ahead than those are written. deltat
-  // refuses both, so the calendar is open for all of it meanwhile. If this is cut off, the daily
-  // roll-forward, which also runs at every start, takes the rule away again.
+  // refuses both, so the calendar is open for all of it meanwhile.
+  await closeLeftOpen(dt, calendarId);
   const start = added.reduce((n, { booking }) => Math.min(n, booking.start), Infinity);
   const end = added.reduce((n, { booking }) => Math.max(n, booking.end), -Infinity);
-  const wideOpen = await dt.rules.create([{ resourceId: calendarId, start, end, blocking: false }]);
+  const wideOpen = await dt.rules.create([{ resourceId: calendarId, start: justBefore(start), end, blocking: false }]);
   const closeAgain = await makeWay(dt, calendarId, added.map((a) => a.booking));
   try {
     const inBatches = async (items: readonly NewBooking[]): Promise<number> => {
@@ -376,6 +376,16 @@ export async function applyChanges(
     await closeAgain();
     await Promise.all(wideOpen.map((rule) => dt.rules.delete(rule.id)));
   }
+}
+
+const MINUTE = 60_000;
+/** Opening hours start on a full minute. Starting just before one, the wide opening is told from them also by a process that knows nothing of the one that made it. */
+const justBefore = (start: number): number => Math.floor(start / MINUTE) * MINUTE - 1;
+
+/** Take away a wide opening that was cut off before its end. Only while nothing is being copied into the calendar. */
+export async function closeLeftOpen(dt: DeltaT, calendarId: string): Promise<void> {
+  const left = (await dt.rules.get(calendarId)).filter((r) => !r.blocking && r.start === justBefore(r.start + 1));
+  for (const { id } of left) await dt.rules.delete(id);
 }
 
 /**

@@ -3,7 +3,7 @@ import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
-import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, NOT_OPEN_YET, type Outcome } from "./bookable-service";
+import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, NOT_OPEN_YET, isHiddenFrom, type Outcome } from "./bookable-service";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
@@ -151,7 +151,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
   return {
     async freeTimes({ calendarId, start, end }) {
       const record = deps.registry.get(calendarId);
-      if (!record || record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
+      if (!record || record.notOpenYet || record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid window.");
       const from = Math.max(start, now());
       const to = Math.min(end, from + MAX_QUERY_WINDOW_MS, now() + HORIZON_DAYS * DAY_MS);
@@ -162,7 +162,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     async request(input) {
       const at = now();
       const record = deps.registry.get(input.calendarId);
-      if (!record) return fail("That calendar does not exist.");
+      if (!record || isHiddenFrom(deps.registry, record, input.requester)) return fail("That calendar does not exist.");
       if (record.bookingMode !== "request") {
         return fail("This calendar books directly: pick a time on its page instead of sending a request.");
       }

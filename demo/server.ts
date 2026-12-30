@@ -38,7 +38,8 @@ function clientFor(database: string | undefined) {
 // link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
   if (database !== "public") return ownSite() === null;
-  return publicRegistry.get(resourceId) !== undefined;
+  // A socket can't tell who it is, and one that is not open yet exists only for its owner.
+  return publicRegistry.get(resourceId)?.notOpenYet === null;
 }
 
 const dev = process.env.NODE_ENV !== "production";
