@@ -32,7 +32,7 @@ export function SearchListing({ id, listing }: { id: string; listing: Listing | 
 
   const save = (data: FormData) => {
     const text = (name: string) => String(data.get(name) ?? "");
-    run(() => listCalendarInSearch(id, { kind: text("kind"), place: text("place"), where: text("where") }), "Search now finds this calendar.");
+    run(() => listCalendarInSearch(id, { kind: text("kind"), place: text("place"), where: text("where"), website: text("website") }), "Search now finds this calendar.");
   };
 
   return (
@@ -74,6 +74,23 @@ export function SearchListing({ id, listing }: { id: string; listing: Listing | 
         />
       </div>
       <PlaceField id="listing-where" name="where" label="City or coordinates" initial={listing ? placeLabel(listing) : ""} decimals={POSITION_DECIMALS} />
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="listing-website">Its website, to be found on other sites too</Label>
+        <Input
+          id="listing-website"
+          name="website"
+          inputMode="url"
+          autoCapitalize="none"
+          maxLength={260}
+          placeholder="tennisclub.de"
+          defaultValue={listing?.website ? new URL(listing.website).host : ""}
+          aria-describedby="listing-website-help"
+          className="h-11 sm:h-9"
+        />
+        <p id="listing-website-help" className="text-sm text-dt-ink-3">
+          Leave it empty to stay on this site only. Other sites show this calendar once the front page of that website links to its booking page.
+        </p>
+      </div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className="h-11 sm:h-9" disabled={pending}>
           {pending ? <Loader2 className="animate-spin" /> : null}

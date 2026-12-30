@@ -7,6 +7,11 @@ import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { fetchVerifiedContact } from "./userinfo";
 import { createRateLimiter } from "./rate-limit";
+import { bookingDetails } from "./booking-details-live";
+import { dtPublic } from "./deltat";
+import { createHoldBudget } from "./hold-budget";
+import { openHolds } from "./open-holds-live";
+import { payments } from "./payments-live";
 import { protectedResourceMetadata, type McpEndpointDeps } from "./mcp-endpoint";
 
 // The hosted endpoint's production wiring. On only when both are configured: sign-in (AUTH_ISSUER,
@@ -38,6 +43,7 @@ function buildDeps(): McpEndpointDeps | null {
         : Promise.resolve(null),
     // A signed-in agent may be chatty; this bounds a runaway one, not a person.
     limiter: createRateLimiter({ limit: 600, windowMs: 3_600_000 }),
+    booking: { dt: dtPublic, registry: publicRegistry, openHolds, details: bookingDetails, payments, budget: createHoldBudget(), bookingBase: publicBaseUrl },
   };
 }
 
