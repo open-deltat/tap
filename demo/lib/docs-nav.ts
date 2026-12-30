@@ -63,6 +63,7 @@ export const DOCS_SECTIONS: DocsSection[] = [
     links: [
       { href: "/docs/guides/prevent-double-booking", label: "Double bookings", demo: "live" },
       { href: "/docs/guides/booking-holds", label: "Booking holds", demo: "live" },
+      { href: "/docs/guides/your-own-data", label: "Names, tickets, prices", demo: "stadium" },
       { href: "/docs/guides/capacity", label: "Capacity and pools", demo: "parking" },
       { href: "/docs/guides/buffer-time", label: "Buffer time", demo: "restaurant" },
       { href: "/docs/guides/recurring-availability", label: "Recurring hours", demo: "builder" },

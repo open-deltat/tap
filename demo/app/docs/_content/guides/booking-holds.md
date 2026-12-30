@@ -65,6 +65,8 @@ Step 4 is a single server-side statement. The booking takes over the hold's reso
 
 A commit is rejected if the hold is unknown, already released, or expired. Treat that as a real outcome, not an exception to swallow: re-read availability and offer the buyer another slot.
 
+Who the buyer is and what they paid belongs in your own database. [Names, tickets and prices](/docs/guides/your-own-data) shows how to fill it in along the way, and what happens when a server stops between two of these steps.
+
 ## Tie the hold to the session
 
 A pattern worth stealing from the [demos](/demos/live): tie the hold's lifetime to the buyer's connection. Each demo opens a WebSocket when a seat is selected; opening the socket places the hold, a confirm message books it, and the socket closing releases it.
