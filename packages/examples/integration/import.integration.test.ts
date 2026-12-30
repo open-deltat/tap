@@ -13,8 +13,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
-import { GONE, NOT_OPEN_YET, commitHold, holdSlot, holdTogether, openTime } from "../src/lib/bookable-service";
+import { GONE, NOT_OPEN_YET, commitHold, holdSlot, holdTogether, openTime, releaseHold } from "../src/lib/bookable-service";
 import { DetailsFull, openBookingDetailsStore } from "../src/lib/booking-details";
+import { createBookingPassService } from "../src/lib/booking-pass-service";
+import { openBookingPassStore } from "../src/lib/booking-passes";
+import { DEFAULT_RULES, type BookingRulesInput } from "../src/lib/booking-rules";
 import { searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
 import { openCancelling } from "../src/lib/cancelling";
 import { closedTimes, closeForOnce } from "../src/lib/closed-times";
@@ -35,7 +38,8 @@ import { listMyBookings } from "../src/lib/my-bookings";
 import { listingsDocument, openSigningKey } from "../src/lib/network-publish";
 import type { PublicFetch } from "../src/lib/public-fetch";
 import { openOpenHolds } from "../src/lib/open-holds";
-import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
+import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedBookingRules, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
+import { readPlaceDay } from "../src/lib/place-service";
 import { openBookableRegistry, resourceIdsOf } from "../src/lib/public-bookables";
 import { createRateLimiter } from "../src/lib/rate-limit";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
@@ -1249,6 +1253,91 @@ describe.skipIf(!enabled)("closed to everybody until it is switched on, and then
     expect(Object.values(await s.dt.holds.getMany(tables)).flat()).toEqual([]);
     await s.agree(made.id, NOTHING_CHANGED);
     must(await both());
+  });
+
+  test("with rules of its own: they open no way in while it is closed, and hold once it is open", async () => {
+    const s = site();
+    const lessons = [9, 10].map((hour): Old => ({ uid: `two-${hour}`, start: at(0, hour), end: at(0, hour + 1), title: "Lesson", guest: "Anna" }));
+    const made = must(await s.copyOf(fromIcs([...tenDays().slice(1), ...lessons]), { week: EVERY_DAY, slotMinutes: 60 })).import;
+    const id = the(made.calendars[0]).id;
+    const day = (n: number) => new Date(at(n, 0)).toISOString().slice(0, 10);
+    const setRules = (change: BookingRulesInput, mode?: "instant" | "request" | "soon") => setOwnedBookingRules(s.mine, { id, owner: OWNER, change, mode });
+    const contact = { name: "Anna", email: "anna@example.org", emailVerified: true };
+    must(await s.calendars.setListing(OWNER, id, LISTED));
+    expect(s.registry.get(id)?.rules).toEqual(DEFAULT_RULES);
+    const ruled = must(await setRules({ ahead: { kind: "dates", from: day(0), to: day(4) }, bookingsPerDay: 3, bookingsPerPerson: 1, questions: [{ kind: "short_text", label: "Club", required: true }] }));
+    const club = the(ruled.rules.questions[0]).id;
+
+    const passes = createBookingPassService({ ...s.mine, openHolds: s.booking.openHolds, requests: s.booking.requests, store: openBookingPassStore(join(scratchDir, `passes-${randomUUID()}.json`)), lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR }), notify: async () => {} });
+    const waysIn = async (token: string | null) => {
+      const key = await openSigningKey(join(scratchDir, `key-${randomUUID()}.json`));
+      const listed = await listingsDocument({ dt: s.dt, registry: s.registry, key, address: "https://here.example", name: "Here", assistants: true, operatorsOnly: true, now: Date.now });
+      const page = await openTime(s.booking, id, at(1, 0), at(2, 0), null);
+      return {
+        page: page.spans.length > 0,
+        times: (await s.direct.free(anna.account, id, day(1))).ok,
+        assistant: (await s.direct.hold(anna, { calendarId: id, names: [], start: at(1, 12), agreedCents: null })).ok,
+        held: (await holdSlot(s.booking, id, at(1, 13), at(1, 14), OTHER)).ok,
+        together: (await holdTogether(s.booking, [id], at(1, 14), at(1, 15), `https://issuer.test#${randomUUID()}`)).ok,
+        meetingTimes: (await s.mine.meetings.freeTimes({ calendarId: id, start: at(1, 0), end: at(2, 0), account: OTHER })).ok,
+        asked: (await s.mine.meetings.request({ calendarId: id, requester: OTHER, contact, start: at(1, 15), end: at(1, 16), answers: { [club]: "Go" } })).ok,
+        withPass: token !== null && (await passes.hold({ token, caller: OTHER, start: at(1, 16) })).ok,
+        search: must(await searchCalendars({ dt: s.dt, registry: s.registry, now: Date.now }, { ...AROUND, day: day(1) })).hits.length > 0,
+        listing: listed.listings.length > 0,
+      };
+    };
+    const pass = passes.create({ owner: OWNER, calendarId: id, from: at(1, 0), to: at(2, 0) });
+    const token = pass.ok ? pass.value.token : null;
+    for (const mode of ["request", "soon", "instant"] as const) {
+      must(await setRules({}, mode));
+      expect({ mode, in: Object.entries(await waysIn(token)).filter(([, isIn]) => isIn) }).toEqual({ mode, in: [] });
+      // Whatever a rule says about the days, no hour is open in deltat either.
+      expect(await s.dt.rules.get(id)).toEqual([]);
+    }
+    expect(await s.dt.holds.get(id)).toEqual([]);
+
+    await s.agree(made.id, NOTHING_CHANGED);
+    const book = async (start: number, account: string, answers: Record<string, string> = { [club]: "Go" }) => {
+      const held = await holdSlot(s.booking, id, start, start + HOUR, account);
+      return held.ok ? commitHold(s.booking, id, held.value.holdId, "Walk-in", null, account, answers) : held;
+    };
+    expect(await book(at(0, 12), anna.account, {})).toMatchObject({ ok: false, fields: { [club]: "This has to be answered." } });
+    for (const { holdId } of s.booking.openHolds.on([id])) await releaseHold(s.booking, id, holdId);
+    // The two lessons of the old calendar take up the day: a third fits, a fourth does not.
+    must(await book(at(0, 13), anna.account));
+    expect(refusal(await book(at(0, 14), OTHER))).toContain("is full");
+    // They are nobody's here, so they do not count for whoever books, whose own do.
+    must(await book(at(1, 11), OTHER));
+    expect(refusal(await book(at(2, 12), OTHER))).toContain("One person can have 1 booking");
+    // What was copied from beyond the last day stays, and nobody was asked anything for it.
+    expect(refusal(await book(at(5, 12), "https://issuer.test#new"))).toContain("This can be booked for the days");
+    expect(await s.booked(id)).toHaveLength(9 + 2 + 2);
+    const copied = (await s.details.forCalendars([id])).filter((d) => d.account === null);
+    expect(copied.map((d) => d.answers ?? null)).toEqual(Array.from({ length: 11 }, () => null));
+
+    // Each way in that was tried above does lead in, so its refusal was because the calendar was closed.
+    must(await setRules({ bookingsPerPerson: null, bookingsPerDay: null }));
+    expect(Object.entries(await waysIn(token)).flatMap(([way, isIn]) => (isIn ? [] : [way]))).toEqual(["meetingTimes", "asked"]);
+    must(await setRules({}, "request"));
+    expect(await waysIn(null)).toMatchObject({ meetingTimes: true, asked: true });
+  });
+
+  test("with rules of its own, split into tables: none of them can be held before it opens", async () => {
+    const s = site();
+    const rooms = fromIcs(["Room 1", "Room 2"].map((r, i): Old => ({ uid: r, start: at(0, 9), end: at(0, 10), title: `Class ${i}`, rooms: [r] })));
+    const made = must(await s.copyOf(rooms, { week: EVERY_DAY, slotMinutes: 60, splitBy: "room", as: "tables" })).import;
+    const id = the(made.calendars[0]).id;
+    must(await setOwnedBookingRules(s.mine, { id, owner: OWNER, change: { mostTogether: 1, bookingsPerDay: 2 } }));
+    const [first = "", second = ""] = resourceIdsOf(the(s.registry.get(id))).slice(1);
+    const day = new Date(at(0, 0)).toISOString().slice(0, 10);
+    expect(await readPlaceDay(s.booking, id, day, OTHER)).toEqual([]);
+    expect(refusal(await holdSlot(s.booking, first, at(0, 13), at(0, 14), OTHER))).toBe(GONE.error);
+
+    await s.agree(made.id, NOTHING_CHANGED);
+    expect(refusal(await holdTogether(s.booking, [first, second], at(1, 13), at(1, 14), OTHER))).not.toBeNull();
+    must(await holdSlot(s.booking, first, at(1, 13), at(1, 14), OTHER));
+    // Two classes were copied into that day, and the calendar takes two.
+    expect(refusal(await holdSlot(s.booking, second, at(0, 13), at(0, 14), OTHER))).toContain("is full");
   });
 });
 
