@@ -1,6 +1,6 @@
 import type { DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
-import type { WeekHours } from "../examples/builder/schedule";
+import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
   createOwnedCalendar,
@@ -11,7 +11,8 @@ import {
   setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
-import { setFloorPlan } from "./place-service";
+import { readPlaceDay, setFloorPlan } from "./place-service";
+import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { Listing, ListingInput } from "./listings";
@@ -36,12 +37,10 @@ export const DEFAULT_WEEK: WeekHours = { 1: NINE_TO_FIVE, 2: NINE_TO_FIVE, 3: NI
 /** The one answer for a calendar that is not the caller's, whether it exists or not. */
 export const NOT_YOURS = "You do not own this calendar.";
 const READ_FAILED = "That calendar could not be read just now. Try again.";
-const BLOCK_SHAPE = "Each block needs from before to, as HH:MM, e.g. 09:00 to 17:00.";
 const PLACE_BASED_ZONE = "Use a place-based zone such as Europe/Berlin.";
 
 /** IANA's place-based areas. Legacy names (CET, EST, US/Eastern, Etc/GMT+1) are refused: their rules are not a place's. */
 const ZONE_AREAS = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] as const;
-const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 
 export interface MyCalendarsDeps {
   dt: DeltaT;
@@ -124,6 +123,8 @@ export interface MyCalendarsService {
   setDisplay(owner: string, calendarId: string, display: string): Promise<Outcome<MyCalendar>>;
   /** Draw the tables or seats of a calendar the caller owns, change the drawing, or drop it with null. */
   setFloor(owner: string, calendarId: string, plan: unknown): Promise<Outcome<MyCalendar>>;
+  /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
+  readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
   /** Let search find a calendar the caller owns, or take it out again with null. */
   setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
@@ -142,33 +143,23 @@ function checkZone(zone: string): Outcome<string> {
   return placeBased && isKnownTimeZone(zone) ? ok(zone) : fail(PLACE_BASED_ZONE);
 }
 
-/** "09:30" as minutes after midnight; null for anything else. */
-function minutesOf(hhmm: string): number | null {
-  const parts = hhmm.split(":");
-  if (parts.length !== 2) return null;
-  const [h = "", m = ""] = parts;
-  const digits = (s: string) => s.length === 2 && [...s].every((c) => c >= "0" && c <= "9");
-  if (!digits(h) || !digits(m)) return null;
-  const hours = Number(h);
-  const minutes = Number(m);
-  return hours <= 23 && minutes <= 59 ? hours * 60 + minutes : null;
-}
-
 /**
  * The checks a person would make reading the hours back: every block readable and forwards, no two
  * blocks on a day overlapping, and at least one block long enough for one slot. Counts and the
  * empty week are left to validateWeek, the gate the dashboard shares.
  */
 function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
-  const days = DAY_LABELS.map((label, dow) => ({
+  const problem = weekProblem(week);
+  if (problem !== null) return fail(problem);
+
+  const parsed = DAY_NAMES.map((label, dow) => ({
     label,
-    blocks: (week[dow] ?? []).map((b) => ({ text: `${b.start}-${b.end}`, from: minutesOf(b.start), to: minutesOf(b.end) })),
+    blocks: (week[dow] ?? []).flatMap((b) => {
+      const from = minutesOf(b.start);
+      const to = minutesOf(b.end);
+      return from === null || to === null ? [] : [{ text: `${b.start}-${b.end}`, from, to }];
+    }),
   }));
-  const parsed = days.map((d) => ({
-    label: d.label,
-    blocks: d.blocks.flatMap((b) => (b.from !== null && b.to !== null && b.from < b.to ? [{ text: b.text, from: b.from, to: b.to }] : [])),
-  }));
-  if (parsed.some((d, i) => d.blocks.length !== days[i]?.blocks.length)) return fail(BLOCK_SHAPE);
 
   for (const day of parsed) {
     const sorted = [...day.blocks].sort((a, b) => a.from - b.from);
@@ -338,7 +329,6 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`);
       const week = input.week ?? record.week;
       const hoursChange = input.week !== undefined || input.slotMinutes !== undefined;
-      const price = input.price === undefined ? { cents: record.priceCents, currency: record.currency } : { currency: record.currency, ...(input.price ?? { cents: null }) };
       if (hoursChange) {
         const hours = checkWeek(week, slotMinutes);
         if (!hours.ok) return hours;
@@ -378,8 +368,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           owner,
           week,
           slotMinutes,
-          priceCents: price.cents,
-          currency: price.currency,
+          priceCents: input.price === undefined ? record.priceCents : (input.price?.cents ?? null),
+          currency: input.price?.currency ?? record.currency,
         }).catch(() => null);
         if (!hours?.ok) return stop("hours and price", hours && !hours.ok ? hours.error : null);
         saved.push("hours and price");
@@ -442,6 +432,16 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!set.ok) return set;
       const resource = await deps.dt.resources.find(calendarId).catch(() => null);
       return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
+    },
+
+    async readFloor(owner, calendarId, day) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      if (!record.floor) return fail("This calendar has no floor plan. Draw one with set_floor_plan.");
+      const read = await Promise.all([deps.dt.resources.find(calendarId), day === null ? [] : readPlaceDay(deps, calendarId, day)]).catch(() => null);
+      if (!read?.[0]) return fail(READ_FAILED);
+      const [resource, times] = read;
+      return ok({ calendar: view(record, resource), floor: record.floor, times });
     },
 
     async setListing(owner, calendarId, listing) {

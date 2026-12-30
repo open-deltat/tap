@@ -123,7 +123,7 @@ describe("booking with a pass", () => {
     state.free = [{ start: NOW, end: NOW + 7 * DAY }];
     const held = must(await passes.hold({ token, caller: GUEST, start: T + 180 * MIN, lengthMinutes: 60 }));
     expect(held).toMatchObject({ start: T + 180 * MIN, end: T + 240 * MIN, expiresAt: NOW + HOLD_TTL_MS });
-    expect(state.placed).toEqual([{ id: held.holdId, start: T + 180 * MIN, end: T + 240 * MIN, expiresAt: NOW + HOLD_TTL_MS }]);
+    expect(state.placed).toEqual([{ id: held.holdId, resourceId: "cal1", start: T + 180 * MIN, end: T + 240 * MIN, expiresAt: NOW + HOLD_TTL_MS }]);
 
     // A hold never outlives the pass it was made under.
     const short = mint({ expiresInMinutes: 2 });

@@ -52,7 +52,7 @@ export function fakeDeltaT() {
     cancelFails: null as "not_sent" | "reply_lost" | null,
     latencyMs: 0,
     holds: [] as string[],
-    placed: [] as { id: string; start: number; end: number; expiresAt: number }[],
+    placed: [] as { id: string; resourceId: string; start: number; end: number; expiresAt: number }[],
     released: [] as string[],
     bookings: [] as { id: string; label: string | undefined }[],
     cancelled: [] as string[],
@@ -69,6 +69,7 @@ export function fakeDeltaT() {
     /** Bookings seeded straight onto one calendar (by resource id), beside the ones holds became. */
     seededBookings: [] as { id: string; resourceId: string; start: number; end: number }[],
   };
+  const ids = { resources: 0 };
   /** holdId -> bookingId for every commit the kernel applied: the hold is consumed, the booking takes its span. */
   const committed = new Map<string, string>();
   /**
@@ -95,13 +96,22 @@ export function fakeDeltaT() {
   };
   const dt = {
     resources: {
-      create: async (opts?: { name?: string; capacity?: number; bufferAfter?: number | null }) => {
-        const id = `res${state.resources.size + 1}`;
-        const resource = { id, parentId: null, name: opts?.name ?? null, capacity: opts?.capacity ?? 1, bufferAfter: opts?.bufferAfter ?? null };
+      create: async (opts?: { parentId?: string | null; name?: string; capacity?: number; bufferAfter?: number | null }) => {
+        const id = `res${(ids.resources += 1)}`;
+        const resource = {
+          id,
+          parentId: opts?.parentId ?? null,
+          name: opts?.name ?? null,
+          capacity: opts?.capacity ?? 1,
+          bufferAfter: opts?.bufferAfter ?? null,
+        };
         state.resources.set(id, resource);
         return resource;
       },
+      createMany: async (many: { parentId?: string | null; name?: string; capacity?: number; bufferAfter?: number | null }[]) =>
+        Promise.all(many.map((one) => dt.resources.create(one))),
       find: async (id: string) => state.resources.get(id) ?? null,
+      get: async ({ parentId }: { parentId: string }) => [...state.resources.values()].filter((r) => r.parentId === parentId),
       update: async (id: string, opts: { name?: string; capacity?: number; bufferAfter?: number | null }) => {
         const current = state.resources.get(id);
         if (!current) throw Object.assign(new Error("unknown resource"), { code: "42704" });
@@ -114,6 +124,7 @@ export function fakeDeltaT() {
       },
       delete: async (id: string) => {
         if (state.deleteFails) throw connectionReset();
+        if ([...state.resources.values()].some((r) => r.parentId === id)) throw Object.assign(new Error("resource has children"), { code: "23503" });
         state.resources.delete(id);
         state.openHours.delete(id);
       },
@@ -135,12 +146,12 @@ export function fakeDeltaT() {
         Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.availability.get(window)] as const))),
     },
     holds: {
-      place: async (h: { id?: string; start: number; end: number; expiresAt: number }) => {
+      place: async (h: { id?: string; resourceId: string; start: number; end: number; expiresAt: number }) => {
         await pause();
         if (state.holdFails) throw Object.assign(new Error("span is already allocated"), { code: "40001" });
         const id = h.id ?? `hold${state.holds.length + 1}`;
         state.holds.push(id);
-        state.placed.push({ id, start: h.start, end: h.end, expiresAt: h.expiresAt });
+        state.placed.push({ id, resourceId: h.resourceId, start: h.start, end: h.end, expiresAt: h.expiresAt });
         return { id, expiresAt: h.expiresAt };
       },
       commit: async (holdId: string, opts?: { label?: string }) => {
@@ -165,10 +176,10 @@ export function fakeDeltaT() {
       },
       get: async (resourceId: string) => {
         readOrFail();
-        return state.placed
-          .filter((h) => !state.released.includes(h.id) && !committed.has(h.id))
-          .map((h) => ({ ...h, resourceId }));
+        return state.placed.filter((h) => h.resourceId === resourceId && !state.released.includes(h.id) && !committed.has(h.id));
       },
+      getMany: async (resourceIds: string[]) =>
+        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.holds.get(id)] as const))),
     },
     bookings: {
       cancel: async (id: string) => {
@@ -183,7 +194,7 @@ export function fakeDeltaT() {
         const fromHolds = [...committed].flatMap(([holdId, bookingId]) => {
           const span = state.placed.find((h) => h.id === holdId);
           const booking = state.bookings.find((b) => b.id === bookingId);
-          return span && booking && !state.cancelled.includes(bookingId) && overlaps(span, filter)
+          return span?.resourceId === resourceId && booking && !state.cancelled.includes(bookingId) && overlaps(span, filter)
             ? [{ id: bookingId, resourceId, start: span.start, end: span.end, label: booking.label ?? null }]
             : [];
         });

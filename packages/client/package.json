@@ -18,6 +18,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./recurrence": {
+      "import": "./dist/recurrence.js",
+      "types": "./dist/recurrence.d.ts"
     }
   },
   "files": ["dist"],

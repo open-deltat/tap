@@ -19,6 +19,8 @@ may still carry breaking changes.
   to an empty or host-dependent schedule.
 
 ### Added
+- `expandRecurrence` can be imported from `@open-deltat/client/recurrence`, without the connection code,
+  so a browser can turn local hours into instants the same way the server does.
 - `holds.place`, `holds.placeMany`, `holds.commit`, `holds.commitMany` and `bookings.create` accept ids
   made by the caller, so a call whose answer was lost can be sent again without booking twice, and
   `holds.find(id)` and `bookings.find(id)` read one row back. The README shows the safe order. Ids left

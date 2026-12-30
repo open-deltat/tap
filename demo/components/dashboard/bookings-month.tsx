@@ -10,6 +10,7 @@ import {
   CalendarProvider,
   type Feature,
 } from "@open-deltat/examples/components/ui/kibo-ui/calendar";
+import { dayKeyIn, keyOfPickerDate, pickerDateOf, type DayKey } from "@/components/booking/open-days";
 
 // The month overview: every booking as an item in its day cell, Google-Calendar style. Clicking a
 // day drops into that day's timeline, so this is the "where is my month at a glance" view and the
@@ -32,7 +33,7 @@ export function BookingsMonth({
 }: {
   bookings: MonthBooking[];
   timezone: string;
-  onSelectDay: (date: Date) => void;
+  onSelectDay: (day: DayKey) => void;
 }) {
   const time = useMemo(
     () => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: timezone }),
@@ -41,14 +42,18 @@ export function BookingsMonth({
 
   const features: Feature[] = useMemo(
     () =>
-      bookings.map((b) => ({
-        id: b.id,
-        name: `${time.format(b.start)} ${b.name ?? "Booked"}`,
-        startAt: new Date(b.start),
-        endAt: new Date(b.end),
-        status: BOOKED,
-      })),
-    [bookings, time]
+      // The grid files an item under its date in the browser's zone, so it is given the calendar's
+      // date. Sorted here, because every item of a day then has the same date.
+      [...bookings]
+        .sort((a, b) => a.start - b.start)
+        .map((b) => ({
+          id: b.id,
+          name: `${time.format(b.start)} ${b.name ?? "Booked"}`,
+          startAt: pickerDateOf(dayKeyIn(b.start, timezone)),
+          endAt: pickerDateOf(dayKeyIn(b.end, timezone)),
+          status: BOOKED,
+        })),
+    [bookings, time, timezone]
   );
 
   return (
@@ -58,7 +63,7 @@ export function BookingsMonth({
         <CalendarDatePagination />
       </CalendarDate>
       <CalendarHeader />
-      <CalendarBody features={features} onSelectDay={(date) => onSelectDay(date)}>
+      <CalendarBody features={features} onSelectDay={(date) => onSelectDay(keyOfPickerDate(date))}>
         {/* CalendarBody maps over a day's features and calls this without adding a key, so the
             element it returns has to carry one itself. */}
         {({ feature }) => (
