@@ -29,7 +29,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const { id } = await params;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, bookings, holds } = result.value;
+  const { record, bookings, holds, closed } = result.value;
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller] = await Promise.all([calendarMeetingRequests(id), mySellerState()]);
   const requests = inbox.ok ? inbox.value : [];
@@ -97,7 +97,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
 
         <TabsContent value="bookings" className="pt-2">
           {isPlace(record) ? (
-            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} />
+            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} initialClosed={closed} />
           ) : (
             <LiveSchedule
               calendarId={id}
@@ -105,6 +105,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               week={record.week}
               initialBookings={bookings.map(liveBooking)}
               initialHolds={holds}
+              initialClosed={closed}
             />
           )}
         </TabsContent>

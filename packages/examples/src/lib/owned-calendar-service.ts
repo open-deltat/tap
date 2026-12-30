@@ -6,6 +6,7 @@ import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, normalizeBookableName, resourceIdsOf } from "./public-bookables";
 import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
+import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
@@ -67,6 +68,8 @@ export interface CalendarView {
   bookings: BookingWithWho[];
   /** `resourceId` says which table or seat, on a calendar with a plan. */
   holds: (HeldSpan & { resourceId: string })[];
+  /** What is closed for once, on the calendar or on one table. */
+  closed: ClosedTime[];
 }
 
 const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
@@ -249,13 +252,17 @@ export async function getOwnedCalendar(
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   const ids = resourceIdsOf(record);
-  const [booked, held] = await Promise.all([deps.dt.bookings.getMany(ids), deps.dt.holds.getMany(ids)]);
+  const [booked, held, closed] = await Promise.all([
+    deps.dt.bookings.getMany(ids),
+    deps.dt.holds.getMany(ids),
+    closedTimes(deps.dt, record, (deps.now ?? Date.now)()),
+  ]);
   const kernelBookings = Object.values(booked).flat();
   // The id is left behind on purpose: it is what release and commit accept as authority.
   const holds = Object.values(held)
     .flat()
     .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
-  return { ok: true, value: { record, bookings: await withWho(deps.details, kernelBookings), holds } };
+  return { ok: true, value: { record, bookings: await withWho(deps.details, kernelBookings), holds, closed } };
 }
 
 export async function renameOwnedCalendar(

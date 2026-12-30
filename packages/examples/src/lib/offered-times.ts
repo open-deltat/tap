@@ -27,6 +27,17 @@ function cutAtWholeDays(opening: Slot, days: readonly Slot[]): Slot[] {
   return edges.slice(1).map((end, i) => ({ start: edges[i] ?? end, end }));
 }
 
+/** The openings on these days and the ones that reach into them, and the first and last of the days from midnight to midnight. */
+function openingsNear(week: WeekHours, timeZone: string, fromDay: string, toDay: string): { openings: Slot[]; first?: Slot; last?: Slot } {
+  // An opening without a whole day in it began the day before at the earliest, and ends the day after at the latest.
+  const near = { fromDate: plusDays(fromDay, -1), toDate: plusDays(toDay, 1), timeZone };
+  const days = expandRecurrence({ daysOfWeek: EVERY_DAY, startTime: "00:00", endTime: "24:00", ...near });
+  const open = weekToRanges(week)
+    .flatMap(({ dow, startTime, endTime }) => expandRecurrence({ daysOfWeek: [dow], startTime, endTime, ...near }))
+    .sort((a, b) => a.start - b.start);
+  return { openings: joined(open).flatMap((opening) => cutAtWholeDays(opening, days)), first: days.at(1), last: days.at(-2) };
+}
+
 /**
  * Every time that begins on the days from `fromDay` to `toDay` (YYYY-MM-DD, by the clock in
  * `timezone`), those already past included. Times are counted from when the place opens, one slot and
@@ -46,16 +57,23 @@ export function offeredTimes({ week, timezone, slotMinutes, turnoverMinutes, fro
   readonly fromDay: string;
   readonly toDay: string;
 }): Slot[] {
-  // An opening without a whole day in it began the day before at the earliest, and ends the day after at the latest.
-  const near = { fromDate: plusDays(fromDay, -1), toDate: plusDays(toDay, 1), timeZone: timezone };
-  const days = expandRecurrence({ daysOfWeek: EVERY_DAY, startTime: "00:00", endTime: "24:00", ...near });
-  const [first, last] = [days.at(1), days.at(-2)];
+  const { openings, first, last } = openingsNear(week, timezone, fromDay, toDay);
   if (!first || !last) return [];
-  const open = weekToRanges(week)
-    .flatMap(({ dow, startTime, endTime }) => expandRecurrence({ daysOfWeek: [dow], startTime, endTime, ...near }))
-    .sort((a, b) => a.start - b.start);
-  const openings = joined(open).flatMap((opening) => cutAtWholeDays(opening, days));
   return sliceIntoSlots(openings, slotMinutes * 60_000, first.start, turnoverMinutes * 60_000).filter((t) => t.start < last.end);
+}
+
+/**
+ * All of one day, as people there mean it: an evening that runs past midnight belongs to the day it
+ * began. Null when the day is not a date.
+ */
+export function wholeDay({ week, timezone }: Pick<Timetable, "week" | "timezone">, day: string): Slot | null {
+  const { openings, first, last } = openingsNear(week, timezone, day, day);
+  if (!first || !last) return null;
+  const [start, end] = [first.start, last.end];
+  return {
+    start: Math.max(start, ...openings.filter((o) => o.start < start && o.end > start).map((o) => o.end)),
+    end: Math.max(end, ...openings.filter((o) => o.start >= start && o.start < end).map((o) => o.end)),
+  };
 }
 
 /** What says when a calendar's times begin. Every calendar's record has it. */

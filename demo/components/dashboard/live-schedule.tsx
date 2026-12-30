@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
+import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import {
   scheduleChanges,
   type HeldSpan,
@@ -21,7 +22,8 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
 import { CancelBooking } from "@/components/dashboard/cancel-booking";
-import { dayFromToday, dayView, offsetFromToday } from "@/components/dashboard/day-view";
+import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
+import { dayFromToday, dayView, offsetFromToday, without } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
@@ -94,15 +96,18 @@ export function LiveSchedule({
   week,
   initialBookings,
   initialHolds,
+  initialClosed,
 }: {
   calendarId: string;
   timezone: string;
   week: WeekHours;
   initialBookings: LiveBooking[];
   initialHolds: HeldSpan[];
+  initialClosed: ClosedTime[];
 }) {
   const [bookings, setBookings] = useState<LiveBooking[]>(initialBookings);
   const [holds, setHolds] = useState<HeldSpan[]>(initialHolds);
+  const [closed, setClosed] = useState<ClosedTime[]>(initialClosed);
   const [log, setLog] = useState<LogLine[]>([]);
   const [dayOffset, setDayOffset] = useState(0);
   const [windowMs, setWindowMs] = useState<number>(WINDOWS[1].ms);
@@ -192,6 +197,7 @@ export function LiveSchedule({
           shownSnapshot.current = next;
           setBookings(nextBookings);
           setHolds(nextHolds);
+          setClosed(fresh.value.closed);
         })
         .catch(() => {}); // keep what is shown; the next tick reads again
     }, 200);
@@ -244,7 +250,7 @@ export function LiveSchedule({
     const { axisStart, axisEnd, ticks, open, bookings: dayBookings, holds: dayHolds } = dayView(day, timezone, week, shown, holds);
 
     const rows: TimelineRow[] = [];
-    rows.push({ label: "Open", boxes: open.map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
+    rows.push({ label: "Open", boxes: without(open, closed).map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
       boxes: dayBookings.map((b) => ({
@@ -268,7 +274,7 @@ export function LiveSchedule({
     });
 
     return { axisStart, axisEnd, rows, ticks, bookings: [...dayBookings].sort((a, b) => a.start - b.start), open: open.length > 0 };
-  }, [week, shown, holds, day, timezone]);
+  }, [week, shown, holds, closed, day, timezone]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -353,6 +359,10 @@ export function LiveSchedule({
                 </li>
               ))}
             </ul>
+          ) : null}
+
+          {view.open ? (
+            <ClosedForOnce key={day} calendarId={calendarId} timezone={timezone} item={null} day={day} time={null} closed={closed} onChanged={reread} />
           ) : null}
         </>
       )}

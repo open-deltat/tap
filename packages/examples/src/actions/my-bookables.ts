@@ -9,6 +9,8 @@ import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
+import * as closing from "../lib/closed-times";
+import type { ClosedTime, CloseInput } from "../lib/closed-times";
 import { setFloorPlan } from "../lib/place-service";
 import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
@@ -69,6 +71,20 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
   return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
+}
+
+/** Close the calendar or some of its tables for once; bookings already made stay (closed-times.ts). */
+export async function closeForOnce(id: string, close: CloseInput): Promise<Outcome<{ closed: ClosedTime[]; stillBooked: number }>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to close a time." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return closing.closeForOnce(deps, { id, owner: o, close });
+}
+
+export async function openAgain(id: string, closedId: string): Promise<Outcome<null>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to open it again." };
+  return closing.openAgain(deps, { id, owner: o, closedId });
 }
 
 /** Take the plan away, so that people book the calendar itself. `revision` is the plan the owner was looking at. */

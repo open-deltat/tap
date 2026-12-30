@@ -710,6 +710,90 @@ describe.skipIf(!enabled)("times", () => {
   });
 });
 
+describe.skipIf(!enabled)("closed for once", () => {
+  const evening = { week: everyDay(["18:00", "24:00"], ["00:00", "02:00"]), slotMinutes: 90, bufferMinutes: 15 };
+  const day = { fromDay: SOON, toDay: SOON, hours: null };
+  const shut = async (s: ReturnType<typeof site>, id: string, tables: string[] | null, more = {}) =>
+    must(await s.calendars.close(OWNER, id, { ...day, tables, ...more }));
+
+  test("one table: the others stay on offer, and what is shown is what can be held", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"), evening);
+    await shut(s, id, ["a"], { hours: { from: "19:45", to: "21:15" } });
+    const free = (await s.readDay(id)).map((t) => [localTime(t.start, BERLIN), t.free.includes(table("A")), t.free.includes(table("B"))]);
+    expect(free).toEqual([["18:00", true, true], ["19:45", false, true], ["21:30", true, true], ["23:15", true, true]]);
+    expect(await s.disagreements(id)).toEqual([]);
+  });
+
+  test("a whole evening goes to its end after midnight, and the ones around it stay", async () => {
+    const s = site();
+    const { id } = await s.place(tables("A"), evening);
+    await shut(s, id, null);
+    expect(await s.readDay(id)).toEqual([]);
+    for (const other of [plusDays(SOON, -1), LATER]) {
+      expect((await s.readDay(id, other)).map((t) => localTime(t.start, BERLIN))).toEqual(["18:00", "19:45", "21:30", "23:15"]);
+      expect(await s.disagreements(id, other)).toEqual([]);
+    }
+  });
+
+  test("it holds through new hours, a redrawn plan and the daily roll, and opens again", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"));
+    await shut(s, id, ["B"]);
+    const { closed: [all] } = await shut(s, id, null, { fromDay: LATER, toDay: LATER });
+    must(await s.calendars.update(OWNER, id, { week: everyDay(["08:00", "20:00"]) }));
+    must(await s.draw(id, { ...tables("A", "B", "C"), revision: s.planOf(id).revision }));
+    expect((await rollOpenHours(s.places)).failed).toEqual([]);
+    expect(new Set((await s.readDay(id)).map((t) => t.free.includes(table("B"))))).toEqual(new Set([false]));
+    expect(await s.readDay(id, LATER)).toEqual([]);
+    must(await s.calendars.openAgain(OWNER, id, the(all, "a closed time").id));
+    expect((await s.readDay(id, LATER)).length).toBe(12);
+    expect(must(await s.calendars.closedTimes(OWNER, id)).map((c) => c.table)).toEqual(["B"]);
+  });
+
+  test("bookings stay, and one closed in the middle of booking is still finished", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"));
+    const time = await s.firstTime(id);
+    must(await s.book(table("A"), time));
+    const held = must(await s.hold(table("B"), time, ANNA));
+    expect((await shut(s, id, null)).stillBooked).toBe(1);
+    must(await commitHold(s.booking, table("B"), held.holdId, "Anna", null, ANNA));
+    expect(must(await getOwnedCalendar(s.booking, { id, owner: OWNER })).bookings).toHaveLength(2);
+  });
+
+  test("forty people booking while it closes: whoever got in before keeps the booking, nobody gets in after", async () => {
+    const s = site();
+    const { id } = await s.place(seats(40));
+    const { items } = s.planOf(id);
+    const time = await s.firstTime(id);
+    const [, ...tried] = await Promise.all([shut(s, id, null), ...items.map((i) => s.book(i.id, time))]);
+    const after = await Promise.all(items.map((i) => s.book(i.id, time)));
+    expect(after.filter((b) => b.ok)).toEqual([]);
+    expect(must(await getOwnedCalendar(s.booking, { id, owner: OWNER })).bookings).toHaveLength(tried.filter((b) => b.ok).length);
+  });
+
+  test("a calendar without a plan: no page, search or pass offers the closed hours", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["10:00", "14:00"]) });
+    must(await s.calendars.setListing(OWNER, id, { kind: "sport/tennis-court", place: "Court", lat: 50.94, lon: 6.96 }));
+    await shut(s, id, null, { hours: { from: "11:00", to: "13:00" } });
+    const hit = must(await searchCalendars(s.places, { lat: 50.94, lon: 6.96, km: 5, kind: null, maxPriceCents: null, people: null, day: SOON, days: 1, from: "00:00", to: "24:00" })).hits[0];
+    expect(hit?.slots.map((t) => localTime(t.start, BERLIN))).toEqual(["10:00", "13:00"]);
+    expect((await s.hold(id, { start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) })).ok).toBe(false);
+  });
+
+  test("nobody else's calendar", async () => {
+    const s = site();
+    const [mine, other] = [await s.place(tables("A")), await s.place(tables("A"), {}, ANNA)];
+    const { closed: [theirs] } = must(await s.calendars.close(ANNA, other.id, { ...day, tables: null }));
+    expect(refusal(await s.calendars.close(OWNER, other.id, { ...day, tables: null }))).not.toBeNull();
+    expect(refusal(await s.calendars.closedTimes(OWNER, other.id))).not.toBeNull();
+    expect(refusal(await s.calendars.openAgain(OWNER, mine.id, the(theirs, "a closed time").id))).not.toBeNull();
+    expect(must(await s.calendars.closedTimes(ANNA, other.id))).toHaveLength(1);
+  });
+});
+
 describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
   /** A calendar whose hours were changed after people had booked it at times that do not fit the new ones. */
   const changed = async (capacity: number) => {

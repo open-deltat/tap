@@ -3,8 +3,8 @@ import { z } from "zod";
 import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { calendarGuide } from "./calendar-guide";
 import { FloorPlanArg, describeFloorPlan, toFloorPlanInput } from "./floor-plan-mcp";
-import { describeSpan } from "./meeting-request-service";
-import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
+import { describeInstant, describeSpan } from "./meeting-request-service";
+import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
 import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -70,6 +70,14 @@ const describeCalendar = (c: MyCalendar) => ({
   search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon },
   booking_link: c.bookingLink,
   created_at: new Date(c.createdAt).toISOString(),
+});
+
+const describeClosed = (c: ClosedView) => ({
+  closed_id: c.id,
+  // Both ends with their day: it can be a week long.
+  from: describeInstant(c.start, c.timezone),
+  until: describeInstant(c.end, c.timezone),
+  table_or_seat: c.table ?? "everything",
 });
 
 const Display = z
@@ -234,6 +242,56 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
           })),
         }),
       });
+    }
+  );
+
+  server.registerTool(
+    "close_for_once",
+    {
+      title: "Close a day, some hours or a table for once",
+      description:
+        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, and the owner cancels them on the dashboard if they have to go. Undo it with open_again. For hours that change every week, use update_calendar.",
+      inputSchema: {
+        calendar_id: CalendarId,
+        day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),
+        last_day: z.iso.date().optional().describe("The last day when it is several whole days, for example a holiday"),
+        from: z.string().max(5).optional().describe("HH:MM, to close only some hours of the one day; give to as well. Left out: the whole day, an evening past midnight included"),
+        to: z.string().max(5).optional().describe("HH:MM. Earlier than from means the next day"),
+        tables: z.array(z.string().max(60)).max(300).optional().describe("Only these tables or seats, by their names on the floor plan. Left out: everything"),
+      },
+    },
+    async ({ calendar_id, day, last_day, from, to, tables }) => {
+      if ((from === undefined) !== (to === undefined)) return refused("Give both from and to, or leave out both to close the whole day.");
+      const hours = from === undefined || to === undefined ? null : { from, to };
+      const closed = await calendars.close(caller.principalId, calendar_id, { tables: tables ?? null, fromDay: day, toDay: last_day ?? day, hours });
+      return closed.ok ? ok({ closed: closed.value.closed.map(describeClosed), still_booked: closed.value.stillBooked }) : refused(closed.error);
+    }
+  );
+
+  server.registerTool(
+    "list_closed_times",
+    {
+      title: "See what is closed for once",
+      description: "Use this when you own a calendar and want to see the days, hours or tables closed with close_for_once that are not over, each with the closed_id open_again takes.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: { calendar_id: CalendarId },
+    },
+    async ({ calendar_id }) => {
+      const closed = await calendars.closedTimes(caller.principalId, calendar_id);
+      return closed.ok ? ok({ closed: closed.value.map(describeClosed) }) : refused(closed.error);
+    }
+  );
+
+  server.registerTool(
+    "open_again",
+    {
+      title: "Open again what was closed for once",
+      description: "Use this when you own a calendar and something closed with close_for_once can be booked after all. The weekly hours count for that time again.",
+      inputSchema: { calendar_id: CalendarId, closed_id: z.string().max(64).describe("From close_for_once or list_closed_times") },
+    },
+    async ({ calendar_id, closed_id }) => {
+      const opened = await calendars.openAgain(caller.principalId, calendar_id, closed_id);
+      return opened.ok ? ok({ open_again: true }) : refused(opened.error);
     }
   );
 

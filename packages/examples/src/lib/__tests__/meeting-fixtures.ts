@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { AvailabilitySlot, Booking, DeltaT } from "@open-deltat/client";
+import type { AvailabilitySlot, Booking, DeltaT, Rule } from "@open-deltat/client";
 import { openBookableRegistry } from "../public-bookables";
 import { openMeetingRequestStore, type RequestContact } from "../meeting-requests";
 import { createMeetingService } from "../meeting-request-service";
@@ -60,6 +60,8 @@ export function fakeDeltaT() {
     resources: new Map<string, { id: string; parentId: string | null; name: string | null; capacity: number; bufferAfter: number | null }>(),
     /** Open-hour segments each resource was given by `rules.replaceOpenHours`. */
     openHours: new Map<string, { start: number; end: number }[]>(),
+    /** The rules made with `rules.create`: what is closed for once. */
+    blocked: [] as Rule[],
     /** The next `rules.replaceOpenHours` throws, as a kernel refusal would. */
     rulesFail: false,
     /** How long each `rules.replaceOpenHours` takes, one entry per call in order; it lands at the end. */
@@ -135,6 +137,15 @@ export function fakeDeltaT() {
         if (delay) await Bun.sleep(delay);
         if (state.rulesFail) throw Object.assign(new Error("span is outside the parent's availability"), { code: "23514" });
         state.openHours.set(resourceId, segments);
+      },
+      get: async (resourceId: string) => state.blocked.filter((r) => r.resourceId === resourceId),
+      create: async (many: Omit<Rule, "id">[]) => {
+        const made = many.map((r, i) => ({ ...r, id: `rule${state.blocked.length + i + 1}` }));
+        state.blocked.push(...made);
+        return made;
+      },
+      delete: async (id: string) => {
+        state.blocked = state.blocked.filter((r) => r.id !== id);
       },
     },
     availability: {

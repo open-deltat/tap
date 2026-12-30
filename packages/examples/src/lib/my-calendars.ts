@@ -11,6 +11,7 @@ import {
   setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
+import { closeForOnce, closedTimes, openAgain, type ClosedTime, type CloseInput } from "./closed-times";
 import { readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
@@ -100,6 +101,15 @@ export interface PriceInput {
   currency?: string;
 }
 
+export interface ClosedView {
+  id: string;
+  start: number;
+  end: number;
+  timezone: string;
+  /** The table or seat, or null when all of the calendar is closed. */
+  table: string | null;
+}
+
 /** What update can change; anything left out stays as it is. */
 export interface UpdateCalendarInput {
   name?: string;
@@ -125,6 +135,11 @@ export interface MyCalendarsService {
   setFloor(owner: string, calendarId: string, plan: unknown, revision?: number): Promise<Outcome<MyCalendar>>;
   /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
   readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
+  /** Close a calendar the caller owns for once, or only `tables` of its plan, given by name. */
+  close(owner: string, calendarId: string, input: Omit<CloseInput, "items"> & { tables: string[] | null }): Promise<Outcome<{ closed: ClosedView[]; stillBooked: number }>>;
+  /** What is closed for once on a calendar the caller owns and not over. */
+  closedTimes(owner: string, calendarId: string): Promise<Outcome<ClosedView[]>>;
+  openAgain(owner: string, calendarId: string, closedId: string): Promise<Outcome<null>>;
   /** Let search find a calendar the caller owns, or take it out again with null. */
   setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
@@ -135,6 +150,16 @@ const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
 const isWhole = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 const bufferMinutesOf = (bufferAfter: number | null) => (bufferAfter ? Math.round(bufferAfter / 60_000) : 0);
 const futureBookingsLabel = (n: number) => `${n} future booking${n === 1 ? "" : "s"}`;
+
+const closedView =
+  (record: BookableRecord) =>
+  ({ id, resourceId, start, end }: ClosedTime): ClosedView => ({
+    id,
+    start,
+    end,
+    timezone: record.timezone,
+    table: record.floor?.items.find((i) => i.id === resourceId)?.name ?? null,
+  });
 
 /** UTC, or a known Area/Location name. */
 function checkZone(zone: string): Outcome<string> {
@@ -443,6 +468,29 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!read?.[0]) return fail(READ_FAILED);
       const [resource, times] = read;
       return ok({ calendar: view(record, resource), floor: record.floor, times });
+    },
+
+    async close(owner, calendarId, { tables, ...when }) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      const byName = new Map(record.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
+      const unknown = tables?.find((name) => !byName.has(name.trim().toLowerCase()));
+      if (unknown !== undefined) return fail(`There is no ${unknown} on the plan. get_floor_plan lists the names.`);
+      const items = tables && tables.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []);
+      const closed = await closeForOnce(deps, { id: calendarId, owner, close: { ...when, items } }).catch(() => null);
+      if (!closed) return fail("It could not be closed just now. Look at list_closed_times, then try again.");
+      return closed.ok ? ok({ closed: closed.value.closed.map(closedView(record)), stillBooked: closed.value.stillBooked }) : closed;
+    },
+
+    async closedTimes(owner, calendarId) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      const closed = await closedTimes(deps.dt, record, now()).catch(() => null);
+      return closed ? ok(closed.map(closedView(record))) : fail(READ_FAILED);
+    },
+
+    async openAgain(owner, calendarId, closedId) {
+      return openAgain(deps, { id: calendarId, owner, closedId }).catch(() => fail("It could not be opened again just now. Look at list_closed_times, then try again."));
     },
 
     async setListing(owner, calendarId, listing) {

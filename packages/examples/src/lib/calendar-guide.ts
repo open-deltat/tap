@@ -351,7 +351,7 @@ export function calendarGuide() {
       not_yet: NOT_YET,
     },
     changing_and_undoing:
-      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
+      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. close_for_once closes a day, some hours or a table without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
     limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };

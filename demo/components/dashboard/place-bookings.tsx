@@ -5,6 +5,7 @@ import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { LabeledTimeline } from "@open-deltat/examples/components/labeled-timeline";
+import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
 import type { Place } from "@open-deltat/examples/lib/place-times";
@@ -14,6 +15,7 @@ import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { cn } from "@/lib/utils";
 import { CancelBooking } from "./cancel-booking";
+import { ClosedForOnce, during } from "./closed-for-once";
 import { dayFromToday, dayView } from "./day-view";
 import { liveBooking, type LiveBooking } from "./live-booking";
 
@@ -25,14 +27,27 @@ const REFRESH_MS = 10_000;
 /** More rows than this and only those with a booking are listed. */
 const MAX_EMPTY_ROWS = 40;
 
+/** What the colour of a table says, in words. */
+const STATE: Record<ItemTone, string> = { picked: "Booked", held: "Being booked", taken: "Closed", quiet: "Free", free: "Free" };
+
 type HeldItem = HeldSpan & { resourceId: string };
 type Span = { start: number; end: number };
-const during = (a: Span, b: Span) => a.start < b.end && a.end > b.start;
 
-export function PlaceBookings({ place, initialBookings, initialHolds }: { place: Place; initialBookings: LiveBooking[]; initialHolds: HeldItem[] }) {
+export function PlaceBookings({
+  place,
+  initialBookings,
+  initialHolds,
+  initialClosed,
+}: {
+  place: Place;
+  initialBookings: LiveBooking[];
+  initialHolds: HeldItem[];
+  initialClosed: ClosedTime[];
+}) {
   const { floor, timezone, week } = place;
   const [bookings, setBookings] = useState(initialBookings);
   const [holds, setHolds] = useState(initialHolds);
+  const [closed, setClosed] = useState(initialClosed);
   const [dayOffset, setDayOffset] = useState(0);
   const [chosen, setChosen] = useState<number | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
@@ -44,6 +59,7 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
     if (!fresh?.ok) return;
     setBookings(fresh.value.bookings.map(liveBooking));
     setHolds(fresh.value.holds);
+    setClosed(fresh.value.closed);
   }, [place.id]);
   useEffect(() => {
     const timer = setInterval(() => {
@@ -64,12 +80,16 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
   const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(pickerDateOf(day));
   const who = (b: LiveBooking) => b.name ?? "Booked";
 
+  /** Closed for once at that time: everything, or this one table. */
+  const isClosed = (span: Span, itemId?: string) => closed.some((c) => (c.resourceId === place.id || c.resourceId === itemId) && during(c, span));
+
   const at = (item: FloorItem): { tone: ItemTone; note: string | null } => {
     if (!time) return { tone: "quiet", note: null };
     const booking = bookings.find((b) => b.resourceId === item.id && during(b, time));
     if (booking) return { tone: "picked", note: who(booking) };
     const held = holds.some((h) => h.resourceId === item.id && h.expiresAt > now && during(h, time));
-    return held ? { tone: "held", note: "booking…" } : { tone: "quiet", note: null };
+    if (held) return { tone: "held", note: "booking…" };
+    return isClosed(time, item.id) ? { tone: "taken", note: "closed" } : { tone: "quiet", note: null };
   };
   const states = floor.items.map((item) => ({ item, ...at(item) }));
   const bookedNow = states.filter((s) => s.tone === "picked");
@@ -82,6 +102,9 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
     .map((item) => ({
       label: item.name,
       boxes: [
+        ...closed
+          .filter((c) => (c.resourceId === place.id || c.resourceId === item.id) && during(c, { start: view.axisStart, end: view.axisEnd }))
+          .map((c) => ({ start: Math.max(c.start, view.axisStart), end: Math.min(c.end, view.axisEnd), color: "zinc" as const, text: "closed" })),
         ...onItem(view.bookings, item.id).map((b) => ({ start: b.start, end: b.end, color: "emerald" as const, text: who(b) })),
         ...onItem(view.holds, item.id).map((h) => ({ start: h.start, end: h.end, color: "amber" as const, text: "booking…" })),
       ],
@@ -107,6 +130,18 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
         </li>
       ))}
     </ul>
+  );
+  const closing = (item: FloorItem | null) => (
+    <ClosedForOnce
+      key={item?.id ?? place.id}
+      calendarId={place.id}
+      timezone={timezone}
+      item={item}
+      day={day}
+      time={time}
+      closed={closed}
+      onChanged={refresh}
+    />
   );
   const openedName = opened?.name;
   useEffect(() => {
@@ -134,9 +169,11 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
               key={t.start}
               type="button"
               aria-pressed={t === time}
+              aria-label={isClosed(t) ? `${clock.format(t.start)}, closed` : undefined}
               onClick={() => setChosen(t.start)}
               className={cn(
                 "h-11 shrink-0 rounded-md border px-3 text-sm font-medium tabular-nums transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9",
+                isClosed(t) && "line-through",
                 t === time ? "border-dt-ink bg-dt-ink text-dt-on-ink" : "border-dt-line-strong text-dt-ink hover:bg-dt-sunken"
               )}
             >
@@ -175,14 +212,15 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
                     <h3 className="text-lg font-semibold tracking-tight text-dt-ink">{opened.name}</h3>
                     <p className="tabular-nums text-dt-ink-2">
                       {opened.people > 1 ? `Seats ${opened.people}. ` : ""}
-                      {openedNow?.tone === "picked" ? "Booked" : openedNow?.tone === "held" ? "Being booked" : "Free"} at {clock.format(time.start)}
+                      {STATE[openedNow?.tone ?? "quiet"]} at {clock.format(time.start)}
                     </p>
                   </div>
-                  <Button variant="ghost" size="icon" className="-mt-1 -mr-1 max-sm:size-11" aria-label={`Close ${opened.name}`} onClick={() => setOpenItem(null)}>
+                  <Button variant="ghost" size="icon" className="-mt-1 -mr-1 max-sm:size-11" aria-label="Back to the whole plan" onClick={() => setOpenItem(null)}>
                     <X />
                   </Button>
                 </div>
                 {listed(list, { named: false })}
+                {closing(opened)}
               </>
             ) : (
               <>
@@ -190,6 +228,9 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
                   {bookedNow.length} of {floor.items.length} booked at {clock.format(time.start)}
                 </p>
                 {guests > bookedNow.length ? <p className="text-dt-ink-2">Places for {guests} people</p> : null}
+                {closing(null)}
+                {/* Closing cancels nothing, so whoever booked before is here to be told or cancelled. */}
+                {isClosed(time) ? listed(view.bookings.filter((b) => during(b, time)), { named: true }) : null}
               </>
             )}
           </div>
