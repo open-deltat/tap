@@ -16,7 +16,9 @@ const allVisitors = createRateLimiter({ limit: 10_000, windowMs: HOUR_MS });
 
 export type Searcher = { readonly principalId: string } | { readonly address: string };
 
-function mayAsk(who: Searcher): boolean {
+export const TOO_MUCH = "That was a lot of searching. Try again in a while.";
+
+export function mayAsk(who: Searcher): boolean {
   if ("principalId" in who) return perCaller.check(who.principalId).allowed;
   return perCaller.check(who.address).allowed && allVisitors.check("all").allowed;
 }
@@ -24,8 +26,11 @@ function mayAsk(who: Searcher): boolean {
 /** This site's calendars, and what is known of other servers' (network-search.ts). */
 export type SearchEverywhere = SearchResult & { readonly elsewhere: readonly HitElsewhere[] };
 
-export async function searchAs(who: Searcher, input: unknown): Promise<Outcome<SearchEverywhere>> {
-  if (!mayAsk(who)) return { ok: false, error: "That was a lot of searching. Try again in a while." };
+export const searchAs = async (who: Searcher, input: unknown): Promise<Outcome<SearchEverywhere>> =>
+  mayAsk(who) ? searchEverywhere(input) : { ok: false, error: TOO_MUCH };
+
+/** The search itself. Whoever calls it has asked mayAsk. */
+export async function searchEverywhere(input: unknown): Promise<Outcome<SearchEverywhere>> {
   const here = await searchCalendars({ dt: dtPublic, registry: publicRegistry, now: Date.now }, input);
   return here.ok ? { ok: true, value: { ...here.value, elsewhere: searchElsewhere(networkCopies().states(), input, Date.now()) } } : here;
 }

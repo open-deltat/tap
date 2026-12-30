@@ -9,6 +9,8 @@ const FRAME_ANCESTORS = `'self' ${process.env.EMBED_FRAME_ANCESTORS ?? "*"}`;
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // A page called page.local.tsx is for working on the site and is not part of any build.
+  pageExtensions: process.env.NODE_ENV === "development" ? ["ts", "tsx", "local.tsx"] : ["ts", "tsx"],
   // The examples (components + their "use server" actions) live in a workspace package. Next only
   // honors the "use server"/"use client" directives in packages it transpiles, so this is required.
   transpilePackages: ["@open-deltat/examples"],
