@@ -100,6 +100,10 @@ export type CalendarBodyProps = {
   max?: number;
   /** Clicking a day with features invokes this with that day's date and its features. */
   onSelectDay?: (date: Date, features: Feature[]) => void;
+  /** Days without features can be clicked as well. */
+  openEmptyDays?: boolean;
+  /** What a clickable day is called, for whoever cannot see the grid around it. */
+  dayLabel?: (date: Date, count: number) => string;
 };
 
 export const CalendarBody = ({
@@ -107,6 +111,8 @@ export const CalendarBody = ({
   children,
   max = 3,
   onSelectDay,
+  openEmptyDays = false,
+  dayLabel = (date, count) => `${count} ${count === 1 ? "item" : "items"} on day ${date.getDate()}`,
 }: CalendarBodyProps) => {
   const [month] = useCalendarMonth();
   const [year] = useCalendarYear();
@@ -170,7 +176,7 @@ export const CalendarBody = ({
   for (let day = 1; day <= daysInMonth; day++) {
     const featuresForDay = featuresByDay[day] || [];
     const hasFeatures = featuresForDay.length > 0;
-    const clickable = hasFeatures && Boolean(onSelectDay);
+    const clickable = (hasFeatures || openEmptyDays) && Boolean(onSelectDay);
     const cellClass = "relative flex h-full w-full flex-col gap-1 p-1.5 text-left text-xs";
 
     const content = (
@@ -194,7 +200,7 @@ export const CalendarBody = ({
         <button
           type="button"
           key={day}
-          aria-label={`${featuresForDay.length} ${featuresForDay.length === 1 ? "item" : "items"} on day ${day}`}
+          aria-label={dayLabel(new Date(year, month, day), featuresForDay.length)}
           onClick={() => onSelectDay?.(new Date(year, month, day), featuresForDay)}
           className={cn(
             cellClass,

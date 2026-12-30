@@ -6,6 +6,7 @@ import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type Booking
 import { inTurn, limitRefusal, openingNow, type CountDeps } from "./booking-limits";
 import {
   CEILINGS,
+  RULES_UNREAD,
   askedOf,
   booksAtOnceFrom,
   checkFilled,
@@ -148,7 +149,7 @@ const NOTHING_OPEN: OpenTime = { turnoverMinutes: 0, spans: [], opening: { from:
  */
 export async function openTime(deps: BookableDeps, id: string, start: number, end: number, account: string | null): Promise<OpenTime> {
   const record = deps.registry.get(id);
-  if (!record || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return NOTHING_OPEN;
+  if (!record || record.notOpenYet || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return NOTHING_OPEN;
   const now = nowOf(deps);
   const opening = await openingNow(deps.dt, record, ownsAll(deps.registry, [id], account), now, { start, end });
   // One slot more, for the last time that begins before the end.
@@ -182,6 +183,13 @@ export function holdNeedsSignIn(
 ): boolean {
   return record !== undefined && needsAccount(record) && !signedIn;
 }
+
+/** A calendar brought over from elsewhere, whose old one still takes the bookings (lib/import). */
+export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is still moving over from another one. Book the way you did before.";
+
+/** Until it opens, such a calendar exists only for its owner. Everybody else gets the answer for an id there is nothing by. */
+export const isHiddenFrom = (registry: Pick<BookableRegistry, "ownerOf">, { id, notOpenYet }: Pick<BookableRecord, "id" | "notOpenYet">, account: string | null): boolean =>
+  notOpenYet !== null && !ownsAll(registry, [id], account);
 
 /** The code the booking page turns into a sign-in button (booker-refusal.ts). */
 export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
@@ -219,7 +227,7 @@ export const holdSlot = (
   account: string | null
 ) => holdTogether(deps, [id], start, end, account);
 
-const GONE = { ok: false, error: "That bookable no longer exists." } as const;
+export const GONE = { ok: false, error: "That bookable no longer exists." } as const;
 const NOT_CHECKED = { ok: false, error: "That time could not be checked just now. Try again." } as const;
 
 /** Whether all of these are this account's own calendars, tables or seats. */
@@ -274,7 +282,8 @@ export async function holdTogether(
   if (new Set(ids).size !== ids.length) return { ok: false, error: "The same one is picked twice." };
   const records = ids.map((one) => deps.registry.get(one)).filter((r) => r !== undefined);
   const [record] = records;
-  if (!record || records.length !== ids.length) return GONE;
+  if (!record || records.length !== ids.length || records.some((r) => isHiddenFrom(deps.registry, r, account))) return GONE;
+  if (records.some((r) => r.notOpenYet)) return { ok: false, error: NOT_OPEN_YET };
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
@@ -318,7 +327,7 @@ export async function holdTogether(
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard. One statement, so a group is held in full or not at all.
     await deps.dt.holds.placeMany([hold, ...hold.more].map((h) => ({ id: h.holdId, resourceId: h.calendarId, start, end, expiresAt })));
-    if (!ids.some((one) => takenAway(deps.registry, one))) return { ok: true, value: { holdId: hold.holdId, expiresAt, cancel: hold.cancel } };
+    if (!(await takenAway(deps, ids, hold))) return { ok: true, value: { holdId: hold.holdId, expiresAt, cancel: hold.cancel } };
     await giveBack(deps, hold);
     return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {
@@ -377,6 +386,7 @@ export function bookableHold(
   const record = deps.registry.get(id);
   if (!record) return GONE;
   const isOwner = ownsAll(deps.registry, [id], account);
+  if (!isOwner && record.rulesUnread) return RULES_UNREAD;
   if (!isOwner && record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
   if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;

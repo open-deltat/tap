@@ -32,5 +32,5 @@ test("a file of ours that cannot be read is named; one that is missing or not ou
   writeFileSync(at("somebody's notes.json"), "not json");
   const paths = dataFiles({ ACCOUNTS_PATH: at("accounts.json"), PUBLIC_BOOKABLES_PATH: ` ${at("cut.json")} `, SIGN_INS_PATH: at("none.json") });
   expect(unreadableFiles(paths)).toEqual([at("cut.json")]);
-  expect(dataFiles({})).toContain("./data/public-bookables.json");
+  expect(dataFiles({})).toEqual(expect.arrayContaining(["./data/public-bookables.json", "./data/imports.json"]));
 });

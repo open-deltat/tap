@@ -147,7 +147,7 @@ export async function setFloorPlan(
 export async function readPlaceDay(deps: PlaceDeps, id: string, day: string, account: string | null): Promise<PlaceTime[]> {
   const place = deps.registry.get(id);
   const now = (deps.now ?? Date.now)();
-  if (!isPlace(place) || !z.iso.date().safeParse(day).success) return [];
+  if (!isPlace(place) || place.notOpenYet || !z.iso.date().safeParse(day).success) return [];
   const isOwner = ownsAll(deps.registry, [id], account);
   const { until } = openingOf(place, isOwner, now);
   // Before a day nobody can book is worked out: anyone may ask for the year 9999.

@@ -16,10 +16,12 @@ import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
+import { BookingsMonth } from "./bookings-month";
 import { CancelBooking } from "./cancel-booking";
 import { ClosedForOnce, during } from "./closed-for-once";
-import { dayFromToday, dayView } from "./day-view";
-import { liveBooking, type LiveBooking } from "./live-booking";
+import { DayOrMonth, type ViewMode } from "./day-or-month";
+import { dayFromToday, dayView, offsetFromToday, sayTimes } from "./day-view";
+import { atTheSameTime, liveBookings, type LiveBooking } from "./live-booking";
 
 // The owner's evening: the room at one time with who sits where, and under it the whole day, one row
 // for each table.
@@ -54,6 +56,7 @@ export function PlaceBookings({
   const [holds, setHolds] = useState(initialHolds);
   const [closed, setClosed] = useState(initialClosed);
   const [dayOffset, setDayOffset] = useState(0);
+  const [mode, setMode] = useState<ViewMode>("day");
   const [chosen, setChosen] = useState<number | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -62,7 +65,7 @@ export function PlaceBookings({
     const fresh = await getCalendar(place.id).catch(() => null); // keep what is shown; the next round asks again
     setNow(Date.now());
     if (!fresh?.ok) return;
-    setBookings(fresh.value.bookings.map(liveBooking));
+    setBookings(liveBookings(fresh.value));
     setHolds(fresh.value.holds);
     setClosed(fresh.value.closed);
   }, [place.id]);
@@ -91,7 +94,7 @@ export function PlaceBookings({
 
   const at = (item: FloorItem): { tone: ItemTone; note: string | null } => {
     if (!time) return { tone: "quiet", note: null };
-    const booking = bookings.find((b) => b.resourceId === item.id && during(b, time));
+    const booking = bookings.find((b) => b.drawn && b.resourceId === item.id && during(b, time));
     if (booking) return { tone: "picked", note: who(booking) };
     const held = holds.some((h) => h.resourceId === item.id && h.expiresAt > now && during(h, time));
     if (held) return { tone: "held", note: "booking…" };
@@ -111,16 +114,18 @@ export function PlaceBookings({
         ...closed
           .filter((c) => (c.resourceId === place.id || c.resourceId === item.id) && during(c, { start: view.axisStart, end: view.axisEnd }))
           .map((c) => ({ start: Math.max(c.start, view.axisStart), end: Math.min(c.end, view.axisEnd), color: "zinc" as const, text: "closed" })),
-        ...onItem(view.bookings, item.id).map((b) => ({ start: b.start, end: b.end, color: "emerald" as const, text: who(b) })),
+        ...onItem(view.bookings, item.id).filter((b) => b.drawn).map((b) => ({ start: b.start, end: b.end, color: "emerald" as const, text: who(b) })),
         ...onItem(view.holds, item.id).map((h) => ({ start: h.start, end: h.end, color: "amber" as const, text: "booking…" })),
       ],
     }));
 
   const opened = floor.items.find((i) => i.id === openItem);
   const openedNow = opened && at(opened);
-  const list = opened ? onItem(view.bookings, opened.id).sort((a, b) => a.start - b.start) : [];
+  const onDay = view.bookings.filter((b) => b.listed).sort((a, b) => a.start - b.start);
+  const list = opened ? onItem(onDay, opened.id) : [];
   const nameOf = new Map(floor.items.map((i) => [i.id, i.name]));
   const namesOf = (ids: readonly string[]) => ids.map((id) => nameOf.get(id) ?? "").join(", ");
+  const others = (b: LiveBooking) => atTheSameTime(b, bookings).map((o) => `${who(o)}, ${sayTimes(o, timezone, locale)}`).join("; ");
   const listed = (some: readonly LiveBooking[], { named }: { named: boolean }) => (
     <ul className="flex flex-col gap-3 text-sm">
       {/* A group is one line, under the first of its tables. */}
@@ -129,14 +134,15 @@ export function PlaceBookings({
           <div className="[overflow-wrap:anywhere]">
             <p className="font-medium tabular-nums text-dt-ink">
               {named ? `${namesOf([b.resourceId, ...b.alongWith])}, ` : ""}
-              {clock.format(b.start)} to {clock.format(b.end)}
+              {sayTimes(b, timezone, locale)}
             </p>
             <p className="text-dt-ink-2">{who(b)}</p>
             {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
             {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
             <Answers answers={b.answers} />
+            {others(b) ? <p className="text-dt-ink-2">At the same time: {others(b)}</p> : null}
           </div>
-          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={refresh} />
+          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} stays={others(b)} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={refresh} />
         </li>
       ))}
     </ul>
@@ -158,9 +164,28 @@ export function PlaceBookings({
     if (openedName !== undefined) keepInView(openedName);
   }, [openedName]);
 
+  if (mode === "month") {
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="flex">
+          <DayOrMonth mode={mode} onChoose={setMode} />
+        </div>
+        <BookingsMonth
+          bookings={bookings.filter((b) => b.listed)}
+          timezone={timezone}
+          onSelectDay={(d) => {
+            setDayOffset(offsetFromToday(now, timezone, d));
+            setMode("day");
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <DayOrMonth mode={mode} onChoose={setMode} />
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon" className="max-sm:size-11" onClick={() => setDayOffset((d) => d - 1)} aria-label="Previous day">
             <ChevronLeft />
@@ -240,7 +265,7 @@ export function PlaceBookings({
                 {guests > bookedNow.length ? <p className="text-dt-ink-2">Places for {guests} people</p> : null}
                 {closing(null)}
                 {/* Closing cancels nothing, so whoever booked before is here to be told or cancelled. */}
-                {isClosed(time) ? listed(view.bookings.filter((b) => during(b, time)), { named: true }) : null}
+                {isClosed(time) ? listed(onDay.filter((b) => during(b, time)), { named: true }) : null}
               </>
             )}
           </div>
@@ -248,12 +273,12 @@ export function PlaceBookings({
       ) : (
         <>
           <p className="rounded-2xl border border-dashed border-dt-line-strong px-4 py-10 text-center text-sm text-dt-ink-2">
-            {view.bookings.length === 0
+            {onDay.length === 0
               ? "Closed this day. Set open hours in the Availability tab."
-              : `Closed this day, but ${view.bookings.length === 1 ? "1 booking still stands" : `${view.bookings.length} bookings still stand`}.`}
+              : `Closed this day, but ${onDay.length === 1 ? "1 booking still stands" : `${onDay.length} bookings still stand`}.`}
           </p>
           {/* Bookings outlive the hours they were made in. */}
-          {listed([...view.bookings].sort((a, b) => a.start - b.start), { named: true })}
+          {listed(onDay, { named: true })}
         </>
       )}
 

@@ -10,6 +10,8 @@ export interface CalendarRow {
   timezone: string;
   /** Requests waiting for an answer; null for a calendar that books directly. */
   waiting: number | null;
+  /** False while its owner still takes bookings in the calendar it came from. */
+  open: boolean;
 }
 
 const waitingLabel = (n: number) => (n === 0 ? "No requests waiting" : `${n} ${n === 1 ? "request" : "requests"} waiting`);
@@ -40,6 +42,14 @@ export function CalendarList({ calendars }: { calendars: readonly CalendarRow[] 
               <ArrowUpRight className="size-3.5" />
             </Link>
           </div>
+          {c.open ? null : (
+            <p className="flex flex-wrap items-center gap-x-4 px-5 pb-3 text-[14px] leading-relaxed text-dt-held-ink sm:px-6">
+              Nobody can book here yet. People still book in your old calendar.
+              <Link href={`/dashboard/c/${c.id}#switch-over`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
+                Switch over
+              </Link>
+            </p>
+          )}
         </li>
       ))}
     </ul>

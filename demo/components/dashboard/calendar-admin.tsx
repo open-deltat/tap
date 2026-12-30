@@ -39,12 +39,13 @@ export function RenameField({ id, initialName }: { id: string; initialName: stri
   );
 }
 
-export function DeleteCalendarButton({ id, name, mailOn }: { id: string; name: string; mailOn: boolean }) {
+export function DeleteCalendarButton({ id, name, mailOn, broughtOver }: { id: string; name: string; mailOn: boolean; /** It has bookings from an old calendar. */ broughtOver: boolean }) {
   const router = useRouter();
+  const told = `Guests who booked with an email get a message. So do people you entered yourself, if they got a confirmation. ${broughtOver ? "Those copied from your old calendar don’t. " : ""}Call the others first.`;
   return (
     <AskFirst
       label="Delete calendar"
-      question={`Delete “${name}” and all its bookings? ${mailOn ? "Guests who booked with an email get a message. So do people you entered yourself, if they got a confirmation. Call the others first." : "No message goes out, so tell your guests yourself."}`}
+      question={`Delete “${name}” and all its bookings? ${mailOn ? told : "No message goes out, so tell your guests yourself."}`}
       yes="Yes, delete it"
       run={async () => {
         const result = await deleteCalendar(id);

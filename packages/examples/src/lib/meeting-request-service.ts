@@ -3,7 +3,7 @@ import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import { effectiveStatus, waitingRequests, type MeetingRequest, type MeetingRequestStore, type RequestContact } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
-import { ownsAll, type Outcome } from "./bookable-service";
+import { NOT_OPEN_YET, isHiddenFrom, ownsAll, type Outcome } from "./bookable-service";
 import { inTurn, limitRefusal, limitsPassed, openingNow } from "./booking-limits";
 import { MAX_NAME_LENGTH, askedOf, booksAtOnceFrom, checkFilled, daysBetween, needsApproval, openingOf, timeRefusal, type Opening } from "./booking-rules";
 import { takenAway } from "./closing";
@@ -139,7 +139,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     async freeTimes({ calendarId, start, end, account }) {
       const at = now();
       const record = deps.registry.get(calendarId);
-      if (!record || record.bookingMode === "instant") return fail("No such calendar, or it does not take meeting requests.");
+      if (!record || record.notOpenYet || record.bookingMode === "instant") return fail("No such calendar, or it does not take meeting requests.");
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid window.");
       const opening = await openingNow(deps.dt, record, ownsAll(deps.registry, [calendarId], account), at, { start, end });
       const span = { start: Math.max(start, opening.from), end: Math.min(end, opening.until) };
@@ -150,10 +150,11 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     async request(input) {
       const at = now();
       const record = deps.registry.get(input.calendarId);
-      if (!record) return fail("That calendar does not exist.");
+      if (!record || isHiddenFrom(deps.registry, record, input.requester)) return fail("That calendar does not exist.");
       if (record.bookingMode === "instant") {
         return fail("This calendar books directly: pick a time on its page instead of sending a request.");
       }
+      if (record.notOpenYet) return fail(NOT_OPEN_YET);
       const span = validateSpan(record, input.start, input.end, at);
       if (!span.ok) return span;
       const isOwner = ownsAll(deps.registry, [record.id], input.requester);
@@ -289,7 +290,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           deps.store.decide(requestId, { status: "unavailable", decidedAt: now() });
           return fail("That time was taken after the request came in, so nothing was booked. The request now shows as unavailable.");
         }
-        if (takenAway(deps.registry, request.calendarId)) {
+        if (await takenAway(deps, [request.calendarId], request)) {
           await deps.dt.holds.release(hold.id).catch(() => {});
           return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }

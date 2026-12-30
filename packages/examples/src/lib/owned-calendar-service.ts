@@ -1,8 +1,11 @@
-import { expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
-import { bookedTogether, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { ulid } from "ulid";
+import { classifyRefusal, expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
+import { bookedTogether, calendarUid, oldEntriesWithWho, withWho, type BookingDetailsStore, type BookingWithWho, type OldEntryWithWho } from "./booking-details";
 import type { Cancelling } from "./cancelling";
 import { changeRules, daysToOpen, type BookingMode, type BookingRules, type Refusal, type Ruled } from "./booking-rules";
-import type { BookableRecord, BookableRegistry } from "./public-bookables";
+import type { StillTaken } from "./import/still-taken";
+import { overlaps } from "./import/timeline";
+import type { BookableRecord, BookableRegistry, NotOpenYet } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, nameTogether, normalizeBookableName, resourceIdsOf } from "./public-bookables";
@@ -69,6 +72,8 @@ export interface CalendarView {
   record: BookableRecord;
   /** Each booking's time and who booked it (booking-details; a legacy label for old bookings). */
   bookings: BookingWithWho[];
+  /** Entries of an old calendar that are several bookings, or none because something else has their time. */
+  oldEntries: OldEntryWithWho[];
   /** `resourceId` says which table or seat, on a calendar with a plan. */
   holds: (HeldSpan & { resourceId: string })[];
   /** What is closed for once, on the calendar or on one table. */
@@ -82,6 +87,15 @@ function validateName(raw: string): Outcome<string> {
     return { ok: true, value: normalizeBookableName(raw) };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "That name will not work." };
+  }
+}
+
+/** A delete or a create that was cut off can leave an entry here whose resource deltat does not have. That one is gone, not refused. */
+async function deleteIfThere(dt: Pick<DeltaT, "resources">, id: string): Promise<void> {
+  try {
+    await dt.resources.delete(id);
+  } catch (err) {
+    if (classifyRefusal(err).code !== "NOT_FOUND") throw err;
   }
 }
 
@@ -103,6 +117,7 @@ export async function createOwnedCalendar(
     bookingMode?: BookingMode;
     rules?: BookingRules;
     display?: Display;
+    notOpenYet?: NotOpenYet;
   }
 ): Promise<Outcome<{ id: string }>> {
   const name = validateName(input.name);
@@ -111,14 +126,17 @@ export async function createOwnedCalendar(
     return { ok: false, error: "That time zone is not one this server recognises." };
   }
 
-  const resource = await deps.dt.resources.create({
-    name: name.value,
-    capacity: input.capacity ?? 1,
-    bufferAfter: input.bufferMinutes ? input.bufferMinutes * 60_000 : null,
-  });
-  try {
+  const id = ulid();
+  const makeResource = () =>
+    deps.dt.resources.create({
+      id,
+      name: name.value,
+      capacity: input.capacity ?? 1,
+      bufferAfter: input.bufferMinutes ? input.bufferMinutes * 60_000 : null,
+    });
+  const register = () =>
     deps.registry.register({
-      id: resource.id,
+      id,
       name: name.value,
       slotMinutes: 30,
       timezone: input.timezone || "UTC",
@@ -128,13 +146,42 @@ export async function createOwnedCalendar(
       bookingMode: input.bookingMode,
       rules: input.rules,
       display: input.display,
+      notOpenYet: input.notOpenYet,
     });
-    return { ok: true, value: { id: resource.id } };
+  const failed = (err: unknown): Outcome<{ id: string }> => {
+    console.error("createOwnedCalendar failed:", err);
+    return { ok: false, error: "Something broke while setting that up. Nothing was created." };
+  };
+
+  if (input.notOpenYet) {
+    // The entry first, since nobody can book on it: a crash in between leaves something with an owner,
+    // which `finish` in lib/import finds and removes, and never a resource without one.
+    try {
+      register();
+    } catch (err) {
+      return failed(err);
+    }
+    return makeResource().then(
+      () => ({ ok: true, value: { id } }),
+      async (err: unknown) => {
+        // An answer that got lost can have made it all the same. Until deltat says it is gone, the entry stays.
+        await deleteIfThere(deps.dt, id).then(
+          () => deps.registry.unregisterOwned(id, input.owner),
+          () => console.error(`half a calendar could not be removed (${id}), and is tried again`)
+        );
+        return failed(err);
+      }
+    );
+  }
+
+  await makeResource();
+  try {
+    register();
+    return { ok: true, value: { id } };
   } catch (err) {
     // A resource the registry never learned about is unownable; roll it back.
-    await deps.dt.resources.delete(resource.id).catch(() => {});
-    console.error("createOwnedCalendar failed after the resource was created:", err);
-    return { ok: false, error: "Something broke while setting that up. Nothing was created." };
+    await deps.dt.resources.delete(id).catch(() => {});
+    return failed(err);
   }
 }
 
@@ -178,7 +225,9 @@ export async function saveAvailability(
     const segments = expandOrFail(ranges.value, record, (deps.now ?? Date.now)());
     if (!segments.ok) return segments;
 
-    await deps.dt.rules.replaceOpenHours(input.id, segments.value);
+    // Read again inside the queue: it may have opened since. Hours of one that is not open yet are
+    // only kept, and written by openOwnedCalendar.
+    if (!deps.registry.get(input.id)?.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
 
     const updated = deps.registry.updateOwned(input.id, input.owner, {
       slotMinutes: input.slotMinutes,
@@ -242,18 +291,30 @@ async function rollOne(
   id: string
 ): Promise<{ ok: true } | { ok: false; error: string } | null> {
   const record = deps.registry.get(id);
-  return record ? writeOpenHours(deps.dt, record, deps.now()) : null;
+  return record && !record.notOpenYet && hasHours(record.week) ? writeOpenHours(deps.dt, record, deps.now()) : null;
 }
 
-/** The record's hours as open-hour rules in deltat, instead of those there. Null when it has none. */
-async function writeOpenHours(dt: DeltaT, record: BookableRecord, now: number): Promise<{ ok: true } | { ok: false; error: string } | null> {
-  if (!hasHours(record.week)) return null;
+/** The record's hours as open-hour rules in deltat, instead of those there. Never on one that stays closed (notOpenYet). */
+async function writeOpenHours(dt: DeltaT, record: BookableRecord, now: number): Promise<{ ok: true } | { ok: false; error: string }> {
   const ranges = validateWeek(record.week);
   if (!ranges.ok) return ranges;
   const segments = expandOrFail(ranges.value, record, now);
   if (!segments.ok) return segments;
   await dt.rules.replaceOpenHours(record.id, segments.value);
   return { ok: true };
+}
+
+/** Let people book on a calendar that was not open yet. Its hours are written first, so it is never open without any. */
+export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; owner: string }): Promise<Outcome<BookableRecord>> {
+  return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    if (!record.notOpenYet) return { ok: true, value: record };
+    const written = await writeOpenHours(deps.dt, record, (deps.now ?? Date.now)());
+    if (!written.ok) return written;
+    const opened = deps.registry.updateOwned(input.id, input.owner, { notOpenYet: null });
+    return opened ? { ok: true, value: opened } : { ok: false, error: "You do not own this calendar." };
+  });
 }
 
 /** The calendar plus its current bookings and holds, for the management page. */
@@ -274,7 +335,8 @@ export async function getOwnedCalendar(
   const holds = Object.values(held)
     .flat()
     .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
-  return { ok: true, value: { record, bookings: await withWho(deps.details, kernelBookings), holds, closed } };
+  const [bookings, oldEntries] = await Promise.all([withWho(deps.details, kernelBookings), oldEntriesWithWho(deps.details, ids, kernelBookings)]);
+  return { ok: true, value: { record, bookings, oldEntries, holds, closed } };
 }
 
 export async function renameOwnedCalendar(
@@ -298,11 +360,11 @@ export async function renameOwnedCalendar(
  * places, more turnover): the kernel takes the new values without looking at what is booked.
  */
 export async function setOwnedCalendarShape(
-  deps: OwnedDeps,
+  deps: OwnedDeps & { stillTaken: Pick<StillTaken, "after"> },
   input: { id: string; owner: string; capacity: number; bufferMinutes: number }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so neither writes over the other's copy of the turnover.
-  return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
+  const change = () => calendarWrites(input.id, async (): Promise<Outcome<null>> => {
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     const { floor } = record;
@@ -315,6 +377,9 @@ export async function setOwnedCalendarShape(
     if (floor) deps.registry.updateOwned(input.id, input.owner, { floor: { ...floor, turnoverMinutes: input.bufferMinutes } });
     return { ok: true, value: null };
   });
+  // One more place goes to an entry of the old calendar that had none, before anybody new.
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  return record ? deps.stillTaken.after(resourceIdsOf(record), change) : { ok: false, error: "You do not own this calendar." };
 }
 
 /**
@@ -337,17 +402,19 @@ export async function setOwnedBookingRules(
     const changed = changeRules(record, input.change ?? {}, now);
     if (!changed.ok) return changed;
     const next = { ...record, rules: changed.value };
-    if (daysToOpen(next, now) !== daysToOpen(record, now)) {
+    // One that is not open yet gets its hours when it opens, as far as the rules say then.
+    if (!record.notOpenYet && hasHours(record.week) && daysToOpen(next, now) !== daysToOpen(record, now)) {
       // Before the record, as a save does it: if this fails, people keep booking by the old rules.
       const written = await writeOpenHours(deps.dt, next, now).catch((err: unknown) => {
         console.error(`the open hours of ${input.id} could not be written:`, err instanceof Error ? err.message : "unknown error");
         return { ok: false, error: "The opening hours could not be written that far just now, so no rule was changed. Try again." } as const;
       });
-      if (written?.ok === false) return written;
+      if (!written.ok) return written;
     }
     const updated = deps.registry.updateOwned(input.id, input.owner, {
       bookingMode: mode,
-      rules: changed.value,
+      // Only when they were asked to: rules that could not be read count as read again once they are written.
+      ...(input.change !== undefined && { rules: changed.value }),
       ...(input.requireLoginToBook !== undefined && { requireLoginToBook: input.requireLoginToBook }),
     });
     return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
@@ -371,6 +438,13 @@ export function setOwnedCalendarListing(
   return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
 }
 
+export interface Cancelled {
+  readonly guestIsMailed: boolean;
+  readonly refunded: boolean;
+  /** What stood in the old calendar at the same time, and still has it. */
+  readonly stillTaken: readonly { readonly name: string; readonly start: number; readonly end: number }[];
+}
+
 /** Cancel one booking on a calendar the caller owns. */
 export async function cancelOwnedBooking(
   deps: OwnedDeps & {
@@ -381,30 +455,39 @@ export async function cancelOwnedBooking(
     mail: GuestNotes;
   },
   input: { id: string; owner: string; bookingId: string }
-): Promise<Outcome<{ guestIsMailed: boolean; refunded: boolean }>> {
+): Promise<Outcome<Cancelled>> {
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
-  const here = Object.values(await deps.dt.bookings.getMany(resourceIdsOf(record))).flat();
+  const ids = resourceIdsOf(record);
+  const here = Object.values(await deps.dt.bookings.getMany(ids)).flat();
   const booking = here.find((b) => b.id === input.bookingId);
-  if (!booking) return { ok: false, error: "That booking is not on this calendar." };
+  const remembered = await oldEntriesWithWho(deps.details, ids, here);
+  // An entry of an old calendar goes as a whole, whichever of its bookings was named, or without one.
+  const oldEntries = remembered.filter((e) => e.id === input.bookingId || e.pieces.includes(input.bookingId));
+  const pieces = new Set(oldEntries.flatMap((e) => e.pieces));
   // What was booked and paid in one go goes in one go.
-  const together = bookedTogether(here, booking);
+  const together = pieces.size > 0 || !booking ? here.filter((b) => pieces.has(b.id)) : bookedTogether(here, booking);
+  const goes = [...oldEntries, ...together];
+  if (goes.length === 0) return { ok: false, error: "That booking is not on this calendar." };
+  const stillTaken = remembered
+    .filter((e) => e.shares && !oldEntries.includes(e) && goes.some((g) => g.resourceId === e.resourceId && overlaps(g, e)))
+    .map(({ who, start, end }) => ({ name: who.name, start, end }));
   const message = await tellCancelled(deps, record, together);
   try {
     // Written down first, so a booking that was paid for is never gone without its refund.
-    const refund = await deps.payments.refundBooking(booking);
-    const gone = await deps.cancelling.cancel(together);
+    const refund = booking ? await deps.payments.refundBooking(booking) : "not_paid";
+    const gone = await deps.cancelling.cancel(together, oldEntries);
     // With a refund written down the cancel is certain: it is tried again until deltat answers.
     if (refund === "not_paid" && !gone) {
       return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
     }
     deps.meetings.bookingCancelled(input.bookingId);
     // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
-    await Promise.all(together.map((b) => deps.details.erase({ bookingId: b.id }).catch(() => 0)));
-    return { ok: true, value: { guestIsMailed: message.willSend, refunded: refund !== "not_paid" } };
+    await deps.details.erase({ bookingId: together.map((b) => b.id) }).catch(() => 0);
+    return { ok: true, value: { guestIsMailed: message.willSend, refunded: refund !== "not_paid", stillTaken } };
   } finally {
     message.done();
   }
@@ -451,17 +534,21 @@ export async function deleteOwnedCalendar(
         return { ok: false, error: busy.why === "held" ? "Someone is booking a time on it right now." : "Someone has just booked a time on it." };
       }
       const ahead = input.onlyIfFree ? [] : Object.values(await deps.dt.bookings.getMany(ids)).flat().filter((b) => b.end > now);
-      const groups = ahead.filter((b) => bookedTogether(ahead, b)[0] === b).map((b) => bookedTogether(ahead, b));
+      // One message for what was booked in one go, as one calendar entry stands for it.
+      const groups = [...Map.groupBy(ahead, calendarUid).values()];
       const messages = await Promise.all(groups.map((group) => tellCancelled(deps, record, group)));
       try {
         const refundAll = () => Promise.all(ids.map((id) => deps.payments.refundCalendar(id)));
         await refundAll();
         // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
         for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
-        await deps.dt.resources.delete(input.id);
+        await deleteIfThere(deps.dt, input.id);
         // Again, for someone whose card went through while the calendar was being deleted.
         await refundAll();
         deps.registry.unregisterOwned(input.id, input.owner);
+        // Copied by the thousand, and for people who never came here, so they don't wait for the daily sweep.
+        const copied = (await deps.details.forCalendars(ids)).filter((d) => d.source === "import");
+        await deps.details.erase({ bookingId: copied.map((d) => d.bookingId) });
         return { ok: true, value: null };
       } finally {
         messages.forEach((m) => m.done());

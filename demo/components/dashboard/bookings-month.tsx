@@ -11,6 +11,7 @@ import {
   type Feature,
 } from "@open-deltat/examples/components/ui/kibo-ui/calendar";
 import { dayKeyIn, keyOfPickerDate, pickerDateOf, type DayKey } from "@/components/booking/open-days";
+import { wholeDaysOf } from "@/components/dashboard/day-view";
 import { useLocale } from "@/lib/use-locale";
 
 // The month overview: every booking as an item in its day cell, Google-Calendar style. Clicking a
@@ -42,6 +43,8 @@ export function BookingsMonth({
     [locale, timezone]
   );
 
+  const dayName = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" });
+
   const features: Feature[] = useMemo(
     () =>
       // The grid files an item under its date in the browser's zone, so it is given the calendar's
@@ -50,7 +53,7 @@ export function BookingsMonth({
         .sort((a, b) => a.start - b.start)
         .map((b) => ({
           id: b.id,
-          name: `${time.format(b.start)} ${b.name ?? "Booked"}`,
+          name: `${wholeDaysOf(b, timezone) ? "" : `${time.format(b.start)} `}${b.name ?? "Booked"}`,
           startAt: pickerDateOf(dayKeyIn(b.start, timezone)),
           endAt: pickerDateOf(dayKeyIn(b.end, timezone)),
           status: BOOKED,
@@ -65,7 +68,13 @@ export function BookingsMonth({
         <CalendarDatePagination />
       </CalendarDate>
       <CalendarHeader />
-      <CalendarBody features={features} onSelectDay={(date) => onSelectDay(keyOfPickerDate(date))}>
+      {/* An empty day opens too: that is where its owner closes some hours or all of it. */}
+      <CalendarBody
+        features={features}
+        onSelectDay={(date) => onSelectDay(keyOfPickerDate(date))}
+        openEmptyDays
+        dayLabel={(date, count) => `${dayName.format(date)}, ${count === 0 ? "nothing booked" : count === 1 ? "1 booking" : `${count} bookings`}`}
+      >
         {/* CalendarBody maps over a day's features and calls this without adding a key, so the
             element it returns has to carry one itself. */}
         {({ feature }) => (

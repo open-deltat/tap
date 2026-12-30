@@ -24,8 +24,9 @@ import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
 import { CancelBooking } from "@/components/dashboard/cancel-booking";
 import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
-import { dayFromToday, dayView, offsetFromToday, without } from "@/components/dashboard/day-view";
-import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
+import { DayOrMonth, type ViewMode } from "@/components/dashboard/day-or-month";
+import { dayFromToday, dayView, offsetFromToday, sayTimes, without } from "@/components/dashboard/day-view";
+import { atTheSameTime, liveBookings, type LiveBooking } from "@/components/dashboard/live-booking";
 import { useLocale } from "@/lib/use-locale";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
@@ -67,8 +68,6 @@ const TONES = [
 
 type ToneFilter = (typeof TONES)[number]["value"];
 
-type ViewMode = "day" | "month";
-
 // Per-calendar so a busy month-view calendar and a quiet day-view one can differ. Storage is a
 // nicety, never a correctness input: any failure (private mode, disabled storage, a stale value
 // from an older build) falls back to the default rather than throwing.
@@ -100,8 +99,11 @@ export function LiveSchedule({
   initialHolds,
   initialClosed,
   mailOn,
+  open,
 }: {
   calendarId: string;
+  /** People can book. Before that nobody but its owner changes anything, and the bridge doesn't serve it. */
+  open: boolean;
   timezone: string;
   week: WeekHours;
   initialBookings: LiveBooking[];
@@ -152,7 +154,9 @@ export function LiveSchedule({
 
   const push = useCallback((line: Omit<LogLine, "key" | "at">) => {
     seq += 1;
-    setLog((prev) => [{ ...line, key: `${Date.now()}-${seq}`, at: Date.now() }, ...prev].slice(0, 60));
+    // Made here and not in the update: React runs those later and together, when `seq` is the last one's for all.
+    const logged: LogLine = { ...line, key: String(seq), at: Date.now() };
+    setLog((prev) => [logged, ...prev].slice(0, 60));
   }, []);
 
   // Who booked comes only from the owner's read (booking-details; the kernel holds time only). A
@@ -182,7 +186,7 @@ export function LiveSchedule({
   // steady traffic cannot starve it. Its result lands only if no tick came in after it was sent, so
   // a slow reply cannot undo a later change; that tick has already asked for the next read. The log
   // is the difference from the last read that landed.
-  const shownSnapshot = useRef<ScheduleSnapshot>({ bookings: initialBookings, holds: initialHolds });
+  const shownSnapshot = useRef<ScheduleSnapshot>({ bookings: initialBookings.filter((b) => b.drawn), holds: initialHolds });
   const changes = useRef(0);
   const readTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reread = useCallback(() => {
@@ -194,11 +198,11 @@ export function LiveSchedule({
       getCalendar(calendarId)
         .then((fresh) => {
           if (!fresh.ok) return;
-          const nextBookings = fresh.value.bookings.map(liveBooking);
+          const nextBookings = liveBookings(fresh.value);
           const nextHolds = fresh.value.holds;
           setPeople((prev) => new Map([...prev, ...nextBookings.map((b) => [b.id, { name: b.name, email: b.email }] as const)]));
           if (asked !== changes.current) return;
-          const next = { bookings: nextBookings, holds: nextHolds };
+          const next = { bookings: nextBookings.filter((b) => b.drawn), holds: nextHolds };
           scheduleChanges(shownSnapshot.current, next).forEach(logChange);
           shownSnapshot.current = next;
           setBookings(nextBookings);
@@ -225,7 +229,7 @@ export function LiveSchedule({
   };
 
   // Owned calendars live in the public tenant; tell the bridge so it LISTENs on the right one.
-  const { status } = useWebSocket({ type: "subscribe", resourceId: calendarId, database: "public", onChange: reread });
+  const { status } = useWebSocket(open ? { type: "subscribe", resourceId: calendarId, database: "public", onChange: reread } : null);
   const badge = STATUS[status];
 
   // Connecting (on mount, back from another tab, after a reconnect) means changes may have been
@@ -259,7 +263,7 @@ export function LiveSchedule({
     rows.push({ label: "Open", boxes: without(open, closed).map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
-      boxes: dayBookings.map((b) => ({
+      boxes: dayBookings.filter((b) => b.drawn).map((b) => ({
         start: b.start,
         end: b.end,
         color: "emerald" as const,
@@ -279,7 +283,7 @@ export function LiveSchedule({
       })),
     });
 
-    return { axisStart, axisEnd, rows, ticks, bookings: [...dayBookings].sort((a, b) => a.start - b.start), open: open.length > 0 };
+    return { axisStart, axisEnd, rows, ticks, bookings: dayBookings.filter((b) => b.listed).sort((a, b) => a.start - b.start), open: open.length > 0 };
   }, [week, shown, holds, closed, day, timezone]);
 
   return (
@@ -304,30 +308,19 @@ export function LiveSchedule({
           )}
         </div>
         <div className="flex items-center gap-2">
-          <div className="bg-muted flex rounded-md p-0.5">
-            {(["day", "month"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => chooseMode(m)}
-                className={`rounded px-2.5 py-1 text-xs capitalize transition-colors ${
-                  mode === m ? "bg-background text-foreground font-medium shadow-sm" : "text-muted-foreground"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-          <Badge variant={badge.variant} className="gap-1.5">
-            <Radio className="size-3" />
-            {badge.label}
-          </Badge>
+          <DayOrMonth mode={mode} onChoose={chooseMode} />
+          {open ? (
+            <Badge variant={badge.variant} className="gap-1.5">
+              <Radio className="size-3" />
+              {badge.label}
+            </Badge>
+          ) : null}
         </div>
       </div>
 
       {mode === "month" ? (
         <BookingsMonth
-          bookings={shown}
+          bookings={shown.filter((b) => b.listed)}
           timezone={timezone}
           onSelectDay={(d) => {
             // Jump into that day's detail.
@@ -353,18 +346,22 @@ export function LiveSchedule({
 
           {view.bookings.length > 0 ? (
             <ul aria-label={`Bookings on ${dayLabel}`} className="divide-y divide-dt-line border-y border-dt-line text-sm">
-              {view.bookings.map((b) => (
-                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
-                  <div className="min-w-0 [overflow-wrap:anywhere]">
-                    <p className="font-medium tabular-nums text-dt-ink">
-                      {timeOnly(b.start)} to {timeOnly(b.end)}
-                    </p>
-                    <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
-                    <Answers answers={b.answers} />
-                  </div>
-                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
-                </li>
-              ))}
+              {view.bookings.map((b) => {
+                const others = atTheSameTime(b, shown).map((o) => `${o.name ?? "Booked"}, ${sayTimes(o, timezone, locale)}`).join("; ");
+                return (
+                  <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      <p className="font-medium tabular-nums text-dt-ink">
+                        {sayTimes(b, timezone, locale)}
+                      </p>
+                      <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                      <Answers answers={b.answers} />
+                      {others ? <p className="text-dt-ink-2">At the same time: {others}</p> : null}
+                    </div>
+                    <CancelBooking calendarId={calendarId} bookingId={b.id} stays={others} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
 
@@ -411,7 +408,9 @@ export function LiveSchedule({
         <div className="bg-muted/40 h-80 overflow-y-auto rounded-lg border font-mono text-xs">
           {visibleLog.length === 0 ? (
             <p className="text-muted-foreground p-3">
-              {log.length === 0
+              {!open
+                ? "Holds, bookings and cancellations appear here once the calendar is open."
+                : log.length === 0
                 ? "Watching… holds, bookings, and cancellations appear here the moment they happen."
                 : "Nothing in this window. Widen the time range or clear the filter."}
             </p>

@@ -32,6 +32,7 @@ describe("creating a calendar", () => {
       week: DEFAULT_WEEK,
       rules: DEFAULT_RULES,
       nobodyCanBook: null,
+      notOpenYet: null,
       createdAt: made.createdAt,
     });
     expect(registry.authorizeOwner(made.id, OWNER)?.week).toEqual(DEFAULT_WEEK);
@@ -156,7 +157,8 @@ describe("listing calendars", () => {
         bookingLink: `${BOOKING_BASE}/b/cal1`,
         week: {},
         rules: DEFAULT_RULES,
-      nobodyCanBook: null,
+        nobodyCanBook: null,
+        notOpenYet: null,
         createdAt: expect.any(Number),
       },
     ]);

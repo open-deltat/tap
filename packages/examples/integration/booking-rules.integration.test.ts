@@ -19,6 +19,7 @@ import { openCancelling } from "../src/lib/cancelling";
 import { createDirectBookings } from "../src/lib/direct-booking";
 import { noGuestMail } from "../src/lib/guest-mail";
 import { createHoldBudget } from "../src/lib/hold-budget";
+import { createStillTaken } from "../src/lib/import/still-taken";
 import { createMeetingService } from "../src/lib/meeting-request-service";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { createMyCalendars, type CreateCalendarInput } from "../src/lib/my-calendars";
@@ -72,10 +73,11 @@ function site(registryFile = join(scratchDir, `registry-${randomUUID()}.json`)) 
   const registry = openBookableRegistry(registryFile);
   const details = openBookingDetailsStore(file("details"));
   const openHolds = openOpenHolds(file("holds"));
-  const cancelling = openCancelling(file("cancelling"), { dt });
+  const stillTaken = createStillTaken({ dt, details, registry });
+  const cancelling = openCancelling(file("cancelling"), { dt, details, stillTaken });
   const notify = async () => {};
   const requests = openMeetingRequestStore(file("requests"));
-  const base = { dt, registry, details, openHolds, requests, payments: noPayments, cancelling, notify, mail: noGuestMail, now };
+  const base = { dt, registry, details, openHolds, requests, payments: noPayments, cancelling, stillTaken, notify, mail: noGuestMail, now };
   const passes = createBookingPassService({ ...base, store: openBookingPassStore(file("passes")), lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }) });
   const meetings = createMeetingService({ ...base, store: requests });
   const calendars = createMyCalendars({ ...base, meetings, bookingBase: null, revokePasses: passes.revokeAllOn });
@@ -417,6 +419,63 @@ describe.skipIf(!enabled)("a pass from the owner", () => {
     const booked = await fifty((i) => s.passes.book({ token, caller: ANNA, holdId: holds[i % holds.length] ?? "", bookedBy: "Anna" }));
     expect(oks(booked)).toBe(1);
     expect(await s.starts(id)).toHaveLength(2);
+  });
+});
+
+describe.skipIf(!enabled)("a stored rule that cannot be read", () => {
+  const near = { lat: 50.94, lon: 6.96, km: 5, kind: null, maxPriceCents: null, people: null, day: plusDays(TODAY, 3), days: 1, from: "00:00", to: "24:00" } as const;
+
+  /** The ways in by which somebody who is not the owner gets a time on the third day. */
+  const waysIn = async (s: ReturnType<typeof site>, id: string, token: string) => {
+    const [times, asked, held, together, withPass, search, document, page] = await Promise.all([
+      s.direct.free(ANNA, id, plusDays(TODAY, 3)).then((r) => r.ok && r.value.times.length > 0),
+      s.meetings.request({ calendarId: id, requester: person(), contact: { name: "Anna", email: "anna@example.org", emailVerified: true }, start: at(3, 5), end: at(3, 6) }).then((r) => r.ok),
+      s.hold(id, at(3, 7)).then((r) => r.ok),
+      holdTogether(s, [id], at(3, 9), at(3, 10), person()).then((r) => r.ok),
+      s.passes.hold({ token, caller: ANNA, start: at(3, 11) }).then((r) => r.ok),
+      searchCalendars(s, near).then((r) => must(r).hits.some((h) => h.slots.length > 0)),
+      openSigningKey(join(scratchDir, `key-${randomUUID()}.json`)).then((key) => listingsDocument({ ...s, key, address: "https://here.example", name: "Here", assistants: true, operatorsOnly: true })),
+      openTime(s, id, at(3, 0), at(4, 0), null),
+    ]);
+    const listed = ((await readDocument(JSON.stringify(document), "https://here.example", Date.now()))?.copies[0]?.listing.free ?? []).length > 0;
+    const onPage = Array.from({ length: 24 }, (_, hour) => at(3, hour)).some(isOpenAt(page.opening, "UTC"));
+    return Object.entries({ times, asked, held, together, withPass, search, listed, onPage }).flatMap(([way, isIn]) => (isIn ? [way] : []));
+  };
+
+  test("closes the calendar to everybody but its owner until they save the rules again", async () => {
+    const file = join(scratchDir, `unread-${randomUUID()}.json`);
+    const s = site(file);
+    const id = await s.create({ bookingsPerDay: 20 });
+    must(await s.calendars.setListing(OWNER, id, { kind: "sport/tennis-court", place: "Cologne", lat: 50.94, lon: 6.96, website: "here.example" }));
+    const { token } = must(s.passes.create({ owner: OWNER, calendarId: id, from: at(3, 0), to: at(4, 0) }));
+    const stored: { records: { rules: object }[] } = await Bun.file(file).json();
+    writeFileSync(file, JSON.stringify({ ...stored, records: stored.records.map((r) => ({ ...r, rules: { ...r.rules, bookingsPerDay: "a few" } })) }));
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    expect(s.registry.get(id)).toMatchObject({ rulesUnread: true, rules: { bookingsPerDay: null } });
+    quiet.mockRestore();
+
+    for (const mode of ["instant", "soon", "request"] as const) {
+      s.registry.updateOwned(id, OWNER, { bookingMode: mode });
+      expect([mode, await waysIn(s, id, token)]).toEqual([mode, []]);
+    }
+    must(await s.setRules(id, {}, "instant"));
+    expect(s.registry.get(id)?.rulesUnread).toBe(false);
+    expect(await waysIn(s, id, token)).toEqual(["times", "held", "together", "withPass", "search", "listed", "onPage"]);
+  });
+
+  test("closes its tables too", async () => {
+    const file = join(scratchDir, `unread-${randomUUID()}.json`);
+    const s = site(file);
+    const id = await s.create({}, { floor: { width: 10, height: 5, items: [{ name: "A", x: 0, y: 0, width: 1, height: 1 }] } });
+    const [table = ""] = (s.registry.get(id)?.floor?.items ?? []).map((i) => i.id);
+    const stored: { records: object[] } = await Bun.file(file).json();
+    writeFileSync(file, JSON.stringify({ ...stored, records: stored.records.map((r) => ({ ...r, rules: "gone" })) }));
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    expect((await s.hold(table, at(3, 5))).ok).toBe(false);
+    quiet.mockRestore();
+    expect(await readPlaceDay(s, id, plusDays(TODAY, 3), null)).toEqual([]);
+    expect((await readPlaceDay(s, id, plusDays(TODAY, 3), OWNER)).length).toBeGreaterThan(0);
+    must(await s.hold(table, at(3, 5), OWNER));
   });
 });
 

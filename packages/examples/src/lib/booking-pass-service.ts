@@ -7,7 +7,7 @@ import { describeInstant, describeSpan } from "./describe-time";
 import { hashManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import { CHANGED_BY_OWNER, HOLD_TTL_MS, holdRefusalText, type Outcome } from "./bookable-service";
-import { checkFilled, openingOf, type Asked, type CancelRule } from "./booking-rules";
+import { RULES_UNREAD, checkFilled, openingOf, type Asked, type CancelRule } from "./booking-rules";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
@@ -283,6 +283,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     }
     // Made before the owner drew a plan. A booking on the calendar itself would block no table.
     if (record.floor) return refuse(pass, caller, NO_PASS_ON_PLAN);
+    if (record.rulesUnread) return refuse(pass, caller, RULES_UNREAD.error);
     return ok({ pass, record });
   };
 
@@ -470,7 +471,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         const expiresAt = Math.min(now() + HOLD_TTL_MS, pass.expiresAt);
         const placed = await deps.dt.holds.place({ resourceId: pass.calendarId, start, end, expiresAt }).catch(holdRefusalText);
         if (typeof placed === "string") return refuseAndGiveBack(placed);
-        if (takenAway(deps.registry, pass.calendarId)) {
+        if (await takenAway(deps, [pass.calendarId], { start, end })) {
           await deps.dt.holds.release(placed.id).catch(() => {});
           return refuseAndGiveBack(CHANGED_BY_OWNER);
         }

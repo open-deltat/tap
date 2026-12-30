@@ -47,7 +47,7 @@ export interface PublishDeps {
 }
 
 type Published = BookableRecord & { readonly listing: Listing & { readonly website: string } };
-const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined;
+const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined && !record.notOpenYet;
 
 const tablesOf = (record: BookableRecord) => (record.floor?.items ?? []).map((i) => i.id);
 
@@ -91,7 +91,7 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
   const readable = withOpenings(registry.list().filter(isPublished).slice(0, MAX_LISTINGS), (record) => record, now);
   const records = readable.map(({ one }) => one);
   const shapes = (await inParts(records, (part) => Promise.all(part.map((r) => shapesOf(deps.dt, r, tablesOf(r)))))).flat(2);
-  const free: Record<string, Slot[]> = Object.assign({},...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
+  const free: Record<string, Slot[]> = Object.assign({}, ...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
   const open = (
     await inParts(readable, (part) => Promise.all(part.map(async ({ one, opening }) => ({ record: one, bookable: await withFullDays(deps.dt, one, opening, { start: now, end: until }) }))))
   ).flat();

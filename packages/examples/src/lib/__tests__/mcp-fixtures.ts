@@ -32,6 +32,7 @@ export function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsU
     service: meetings.service,
     passes: meetings.passes,
     calendars: meetings.calendars,
+    imports: meetings.imports,
     calendarOf: (id) => meetings.registry.get(id),
     searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
     direct: createDirectBookings({

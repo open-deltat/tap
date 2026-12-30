@@ -1,9 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { openCancelling } from "../cancelling";
+import { openCancelling, type CancellingDeps } from "../cancelling";
 import { MIN, T, fakeDeltaT, tmpPath } from "./meeting-fixtures";
 
 // Three tables booked in one go, cancelled by a site that can die after any of them.
+
+/** No entries of an old calendar. The suite against a real deltat has those (import.integration.test.ts). */
+const nothingOld: Omit<CancellingDeps, "dt"> = { details: { erase: async () => 0 }, stillTaken: { after: (_ids, work) => work() } };
 
 function setup() {
   const { dt, state } = fakeDeltaT();
@@ -23,7 +26,7 @@ function setup() {
       if (left.answers === 0) throw new Error("read ECONNRESET");
       return dt.bookings.get(...args);
     };
-    return openCancelling(path, { dt: { bookings: { ...dt.bookings, cancel, get } } as typeof dt, now: () => clock.now });
+    return openCancelling(path, { ...nothingOld, dt: { bookings: { ...dt.bookings, cancel, get } } as typeof dt, now: () => clock.now });
   };
   const standing = () => three.filter((b) => !state.cancelled.includes(b.id)).map((b) => b.id);
   return { site, three, standing, clock, state, path, written: (): unknown => JSON.parse(readFileSync(path, "utf-8")) };
@@ -58,7 +61,7 @@ test("what cannot be written down is not begun", async () => {
   const { three, standing, state } = setup();
   const complained = spyOn(console, "error").mockImplementation(() => {});
   // A folder where the file should be.
-  const cancelling = openCancelling("/dev/null/cancelling.json", { dt: fakeDeltaT().dt });
+  const cancelling = openCancelling("/dev/null/cancelling.json", { ...nothingOld, dt: fakeDeltaT().dt });
   expect(await cancelling.cancel(three)).toBe(false);
   expect(complained).toHaveBeenCalledTimes(1);
   complained.mockRestore();

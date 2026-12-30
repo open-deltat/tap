@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -8,6 +7,7 @@ import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
+import { sharedRows } from "./shared-rows";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -44,6 +44,8 @@ export interface BookableRecord {
   readonly bookingMode: BookingMode;
   /** How many, how far ahead, until when, and what people are asked. */
   readonly rules: BookingRules;
+  /** Some of them could not be read, so only the owner books (booking-rules.ts Ruled). */
+  readonly rulesUnread: boolean;
   /** How its public booking page looks (calendar-displays.ts). */
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
@@ -56,6 +58,23 @@ export interface BookableRecord {
    * books or pays by an id works for a table as it does for a calendar.
    */
   readonly partOf: string | null;
+  /**
+   * Set while a calendar brought over from elsewhere (lib/import) is not yet the one people book on.
+   * It has no open hours in deltat then, and every hold on it is given back (closing.ts).
+   */
+  readonly notOpenYet: NotOpenYet | null;
+}
+
+export type NotOpenYet =
+  /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
+  | "loading"
+  /** Its old calendar takes the bookings until the owner switches over. */
+  | "old calendar";
+
+/** What cannot be read keeps the calendar closed: opening it by mistake sells times that are taken. */
+function readNotOpenYet(stored: unknown): NotOpenYet | null {
+  if (stored === undefined || stored === null) return null;
+  return stored === "loading" ? "loading" : "old calendar";
 }
 
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
@@ -76,7 +95,7 @@ export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: reado
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "display" | "listing" | "floor" | "partOf"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "rulesUnread" | "display" | "listing" | "floor" | "partOf" | "notOpenYet"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -97,6 +116,8 @@ interface StoredRecord
   readonly asksOnlySoon?: boolean;
   /** Checked once, on load. Absent until the owner changes one. */
   readonly rules?: BookingRules;
+  /** The rules as they stand in the file, where some of them cannot be read. They stay there until the owner saves new ones. */
+  readonly unreadRules?: unknown;
   /**
    * Unchecked on load, on purpose: a record written before views existed has none, and one written by
    * a newer version may name a view this one does not know. Both read as the default (toPublic)
@@ -105,6 +126,8 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  /** Read by readNotOpenYet, which never takes something odd for "open". */
+  readonly notOpenYet?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
   /**
@@ -116,7 +139,7 @@ interface StoredRecord
 
 interface RegistryFile {
   readonly version: 1;
-  readonly records: readonly StoredRecord[];
+  readonly records: readonly AtRest[];
 }
 
 export interface ListedNear {
@@ -139,6 +162,7 @@ export interface BookableRegistry {
     bookingMode?: BookingMode;
     rules?: BookingRules;
     display?: Display;
+    notOpenYet?: NotOpenYet;
   }): { record: BookableRecord; manageKey: string };
   /** A calendar, or one table or seat on a calendar's plan (`partOf`). */
   get(id: string): BookableRecord | undefined;
@@ -146,7 +170,7 @@ export interface BookableRegistry {
   list(): BookableRecord[];
   /** Every bookable a signed-in principal created, newest first. */
   listOwned(owner: string): BookableRecord[];
-  /** The calendars their owners listed for search within `km` of a point, nearest first. */
+  /** The calendars their owners listed for search within `km` of a point, nearest first, without those nobody can book on yet. */
   listedNear(center: LatLon, km: number): ListedNear[];
   /** The calendar if this principal owns it, otherwise undefined. A table or seat is managed through its calendar. */
   authorizeOwner(id: string, owner: string): BookableRecord | undefined;
@@ -170,6 +194,8 @@ export interface BookableRegistry {
       listing?: Listing | null;
       /** null goes back to booking the calendar itself. */
       floor?: FloorPlan | null;
+      /** null opens it. */
+      notOpenYet?: NotOpenYet | null;
     }
   ): BookableRecord | undefined;
   /** The number the calendar's next plan gets. No two plans of one calendar have the same, also after one was taken away. */
@@ -190,7 +216,7 @@ export function normalizeBookableName(raw: string): string {
   return requireDisplayText(raw, { field: "bookable name", maxLength: MAX_BOOKABLE_NAME_LENGTH });
 }
 
-function isStoredRecord(value: unknown): value is StoredRecord {
+function isAtRest(value: unknown): value is AtRest {
   if (typeof value !== "object" || value === null) return false;
   const r = value as Record<string, unknown>;
   return (
@@ -206,30 +232,53 @@ function isStoredRecord(value: unknown): value is StoredRecord {
   );
 }
 
-function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> {
+/**
+ * In the file, the hours of one that is not open yet have another name. A version from before imports
+ * ignores `notOpenYet`, and would write open hours for any calendar that has some: put back on such a
+ * version, the site keeps these closed.
+ */
+type AtRest = Omit<StoredRecord, "rules" | "unreadRules"> & { readonly weekOnceOpen?: WeekHours; readonly rules?: unknown };
+const atRest = ({ unreadRules, ...record }: StoredRecord): AtRest => {
+  const asStored = unreadRules === undefined ? record : { ...record, rules: unreadRules };
+  if (readNotOpenYet(record.notOpenYet) === null) return asStored;
+  const { week, ...others } = asStored;
+  return { ...others, weekOnceOpen: week };
+};
+function fromRest({ weekOnceOpen, rules: stored, ...record }: AtRest): StoredRecord {
+  const { rules, unreadable } = readRules(stored);
+  if (unreadable.length > 0) console.error(`Booking rules of ${record.id} cannot be read, so nobody can book there until its owner saves them again: ${unreadable.join(", ")}.`);
+  return {
+    ...record,
+    ...(weekOnceOpen && { week: record.week ?? weekOnceOpen }),
+    ...(stored !== undefined && { rules }),
+    ...(unreadable.length > 0 && { unreadRules: stored }),
+  };
+}
+
+/** Null where there is nothing that can be read. */
+function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> | null {
   try {
-    if (!existsSync(path)) return new Map();
+    if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const records = (parsed as Partial<RegistryFile> | null)?.records;
-    if (!Array.isArray(records)) return new Map();
+    if (!Array.isArray(records)) return null;
     // A record that fails its shape check is dropped rather than trusted: the file is durable state
     // an operator can hand-edit, and a half-typed entry must not become an unownable bookable.
     // Owners written under another of the provider's issuers are read as the one id that person has
     // now, so they keep their calendars; the next flush stores them that way.
     return new Map(
       records
-        .filter(isStoredRecord)
+        .filter(isAtRest)
+        .map(fromRest)
         .map((r) => {
           const floor = readFloorPlan(r.floor) ?? undefined;
           if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
-          const { rules, unreadable } = readRules(r.rules);
-          if (unreadable.length > 0) console.error(`Booking rules of ${r.id} that cannot be read and are as usual now: ${unreadable.join(", ")}.`);
-          return { ...r, floor, ...(r.rules !== undefined && { rules }) };
+          return { ...r, floor };
         })
         .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
     );
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -247,9 +296,11 @@ function toPublic({
   bookingMode,
   asksOnlySoon,
   rules,
+  unreadRules,
   display,
   listing,
   floor,
+  notOpenYet,
   ...record
 }: StoredRecord): BookableRecord {
   return {
@@ -261,10 +312,12 @@ function toPublic({
     requireLoginToBook: requireLoginToBook ?? true,
     bookingMode: bookingMode === "request" && asksOnlySoon ? "soon" : (bookingMode ?? "instant"),
     rules: rules ?? DEFAULT_RULES,
+    rulesUnread: unreadRules !== undefined,
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     listing: isListing(listing) ? listing : null,
     floor: floor ?? null,
     partOf: null,
+    notOpenYet: readNotOpenYet(notOpenYet),
   };
 }
 
@@ -293,10 +346,25 @@ export function openBookableRegistry(
   }
 ): BookableRegistry {
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
-  const records = loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+  const shared = sharedRows<StoredRecord>(path, {
+    read() {
+      dropIndexes();
+      return loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+    },
+    content: (rows): RegistryFile => ({ version: 1, records: [...rows.values()].map(atRest) }),
+  });
+  const records = {
+    get: (id: string) => shared.now().get(id),
+    has: (id: string) => shared.now().has(id),
+    values: () => shared.now().values(),
+    get size() {
+      return shared.now().size;
+    },
+  };
 
   // The map squares search looks in, built from the records on the first search after a change. Every
-  // change ends in flush(), which drops them, so they can never disagree with the records.
+  // change ends in write(), and one by another process in a new reading. Both drop them, so they can
+  // never disagree with the records.
   const listedGrid = () =>
     geoGrid([...records.values()].flatMap(({ id, listing }) => (isListing(listing) ? [{ id, lat: listing.lat, lon: listing.lon }] : [])));
   const map: { grid: ReturnType<typeof listedGrid> | null } = { grid: null };
@@ -305,18 +373,17 @@ export function openBookableRegistry(
   const items: { calendarOf: ReadonlyMap<string, StoredRecord> | null } = { calendarOf: null };
   const calendarOfItem = (id: string): StoredRecord | undefined =>
     (items.calendarOf ??= new Map([...records.values()].flatMap((r) => (r.floor?.items ?? []).map((i) => [i.id, r] as const)))).get(id);
-
-  // Write to a sibling then rename. A crash during a direct writeFileSync truncates the file first,
-  // which would lose every bookable at once rather than the one being written.
-  const flush = (): void => {
+  const dropIndexes = (): void => {
     map.grid = null;
     items.calendarOf = null;
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    const file: RegistryFile = { version: 1, records: [...records.values()] };
-    writeFileSync(tmp, JSON.stringify(file));
-    renameSync(tmp, path);
+  };
+
+  const write = (id: string, record: StoredRecord | null): void => {
+    const next = new Map(shared.now());
+    if (record) next.set(id, record);
+    else next.delete(id);
+    dropIndexes();
+    shared.write(next);
   };
 
   // Not a secret: the id is in the public booking URL, so an early return on an unknown id leaks
@@ -351,9 +418,9 @@ export function openBookableRegistry(
         ...(input.bookingMode !== undefined && storedMode(input.bookingMode)),
         ...(input.rules !== undefined && { rules: input.rules }),
         ...(input.display !== undefined && { display: input.display }),
+        ...(input.notOpenYet !== undefined && { notOpenYet: input.notOpenYet }),
       };
-      records.set(stored.id, stored);
-      flush();
+      write(stored.id, stored);
       return { record: toPublic(stored), manageKey };
     },
 
@@ -380,7 +447,7 @@ export function openBookableRegistry(
       return grid.near(center, km).flatMap(({ item, km }) => {
         const stored = records.get(item.id);
         const record = stored && toPublic(stored);
-        return record?.listing ? [{ record, listing: record.listing, km }] : [];
+        return record?.listing && !record.notOpenYet ? [{ record, listing: record.listing, km }] : [];
       });
     },
 
@@ -414,22 +481,21 @@ export function openBookableRegistry(
         ...(patch.week !== undefined && { week: patch.week }),
         ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
         ...(patch.bookingMode !== undefined && storedMode(patch.bookingMode)),
-        ...(patch.rules !== undefined && { rules: patch.rules }),
+        ...(patch.rules !== undefined && { rules: patch.rules, unreadRules: undefined }),
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+        ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
         ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };
-      records.set(id, updated);
-      flush();
+      write(id, updated);
       return toPublic(updated);
     },
 
     unregisterOwned(id, owner) {
       const record = records.get(id);
       if (!record || record.owner !== owner) return false;
-      records.delete(id);
-      flush();
+      write(id, null);
       return true;
     },
 
@@ -443,15 +509,13 @@ export function openBookableRegistry(
       const record = ownedRecord(id, key);
       if (!record) return undefined;
       const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
-      records.set(id, renamed);
-      flush();
+      write(id, renamed);
       return toPublic(renamed);
     },
 
     unregister(id, key) {
       if (!ownedRecord(id, key)) return false;
-      records.delete(id);
-      flush();
+      write(id, null);
       return true;
     },
 

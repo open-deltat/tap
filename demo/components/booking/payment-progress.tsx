@@ -12,7 +12,9 @@ import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { PurchaseStatus, PurchaseView } from "@open-deltat/examples/lib/purchase-service";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocale } from "@/lib/use-locale";
-import { AddToCalendar } from "./booked-next";import { spanLabel } from "./request-status";
+import { useNow } from "@/lib/use-now";
+import { AddToCalendar } from "./booked-next";
+import { spanLabel } from "./request-status";
 
 // How one payment stands. It asks again while anything can still change, so coming back from Stripe
 // ends at "Booked and paid" without a click.
@@ -176,13 +178,7 @@ function PickAnother({ calendar, href }: { calendar: object | null; href: string
 }
 
 function TimeLeft({ until }: { until: number }) {
-  // Null on the server and the first render: the two clocks never agree to the second.
-  const [now, setNow] = useState<number | null>(null);
-  useEffect(() => {
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow();
   if (now === null) return <>The time is held for you.</>;
   const seconds = Math.max(0, Math.ceil((until - now) / 1_000));
   return (

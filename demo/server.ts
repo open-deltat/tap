@@ -20,6 +20,8 @@ import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { meetingRequests } from "@open-deltat/examples/lib/meeting-requests-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
+import { imports } from "@open-deltat/examples/lib/import/imports-live";
+import { stillTaken } from "@open-deltat/examples/lib/import/still-taken-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
 import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
@@ -37,7 +39,8 @@ function clientFor(database: string | undefined) {
 // link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
   if (database !== "public") return ownSite() === null;
-  return publicRegistry.get(resourceId) !== undefined;
+  // A socket can't tell who it is, and one that is not open yet exists only for its owner.
+  return publicRegistry.get(resourceId)?.notOpenYet === null;
 }
 
 const dev = process.env.NODE_ENV !== "production";
@@ -377,6 +380,8 @@ void settlePayments();
 // Groups of tables or seats whose cancel a restart, or an outage of deltat, left halfway.
 async function finishCancels(): Promise<void> {
   await cancelling.finish().catch((err: unknown) => console.error(`cancels could not be finished: ${String(err)}`));
+  // And the times that a cancel left to another entry of an old calendar.
+  await stillTaken.finish().catch((err: unknown) => console.error(`old entries could not get their time: ${String(err)}`));
   setTimeout(() => void finishCancels(), SETTLE_EVERY_MS);
 }
 void finishCancels();
@@ -404,3 +409,9 @@ async function recheckRefunds(): Promise<void> {
 }
 void recheckRefunds();
 setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);
+
+// Calendars brought over from elsewhere: what a restart, or an outage of deltat, cut off while they were
+// made, opened or taken back. Not one run after the other: it looks itself whose turn it is.
+const finishImports = () => void imports.finish().catch((err: unknown) => console.error(`imports could not be finished: ${String(err)}`));
+finishImports();
+setInterval(finishImports, SETTLE_EVERY_MS);

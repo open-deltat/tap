@@ -1,0 +1,89 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { commitHold, holdSlot, openTime } from "../bookable-service";
+import { DEFAULT_RULES, RULES_UNREAD, openingOf } from "../booking-rules";
+import { setOwnedBookingRules } from "../owned-calendar-service";
+import { openBookableRegistry } from "../public-bookables";
+import { ANNA, MIN, NOW, OWNER, T } from "./meeting-fixtures";
+import { GUEST, setupPasses } from "./pass-fixtures";
+
+// A rule that cannot be read may have been a limit. Booking by the usual rules would break it without
+// anybody noticing, so nobody books until the owner has looked.
+
+const log = { lines: 0 };
+beforeEach(() => {
+  log.lines = 0;
+  spyOn(console, "error").mockImplementation(() => {
+    log.lines += 1;
+  });
+});
+afterEach(() => spyOn(console, "error").mockRestore());
+
+const BROKEN = { bookingsPerDay: "a few", bookingsPerPerson: 3 };
+
+/** cal1 with rules in its file that this version cannot read. */
+async function broken(mode: "instant" | "request" = "instant") {
+  const s = setupPasses();
+  s.registry.updateOwned("cal1", OWNER, { bookingMode: mode });
+  const pass = s.mint();
+  const inFile = async (): Promise<{ records: { id: string; rules?: unknown }[] }> => Bun.file(s.registryPath).json();
+  const file = await inFile();
+  await Bun.write(s.registryPath, JSON.stringify({ ...file, records: file.records.map((r) => (r.id === "cal1" ? { ...r, rules: BROKEN } : r)) }));
+  const rulesInFile = async () => (await inFile()).records.find((r) => r.id === "cal1")?.rules;
+  return { ...s, pass, rulesInFile };
+}
+
+describe("rules that cannot be read", () => {
+  test("the calendar stays, with the rules that can be read, and says so once in the log", async () => {
+    const s = await broken();
+    expect(s.registry.get("cal1")).toMatchObject({ rulesUnread: true, rules: { bookingsPerDay: null, bookingsPerPerson: 3 } });
+    expect(s.registry.get("cal2")?.rulesUnread).toBe(false);
+    expect(log.lines).toBe(1);
+  });
+
+  test("nobody but the owner sees a time, holds, books or uses a pass", async () => {
+    const s = await broken();
+    expect(await holdSlot(s, "cal1", T, T + 30 * MIN, ANNA)).toEqual(RULES_UNREAD);
+    expect((await openTime(s, "cal1", T, T + 60 * MIN, ANNA)).opening).toMatchObject({ from: NOW, until: NOW });
+    expect(await s.passes.hold({ token: s.pass.token, caller: GUEST, start: T })).toMatchObject(RULES_UNREAD);
+    expect(s.state.placed).toEqual([]);
+    expect((await holdSlot(s, "cal1", T, T + 30 * MIN, OWNER)).ok).toBe(true);
+  });
+
+  test("a hold from before does not become a booking", async () => {
+    const s = await broken();
+    expect(await commitHold(s, "cal1", "hold1", "Anna", null, ANNA)).toEqual(RULES_UNREAD);
+  });
+
+  test("nobody asks for a time either", async () => {
+    const s = await broken("request");
+    expect(await s.ask()).toMatchObject(RULES_UNREAD);
+    expect(s.requests.listForCalendar("cal1")).toEqual([]);
+  });
+
+  test("they stay in the file, also when something else is changed or the server starts again", async () => {
+    const s = await broken();
+    s.registry.updateOwned("cal1", OWNER, { name: "Renamed" });
+    s.registry.register({ id: "cal3", name: "Another", slotMinutes: 30, timezone: "UTC", owner: OWNER });
+    await setOwnedBookingRules(s, { id: "cal1", owner: OWNER, mode: "instant", requireLoginToBook: true });
+    expect(await s.rulesInFile()).toEqual(BROKEN);
+    expect(openBookableRegistry(s.registryPath).get("cal1")).toMatchObject({ name: "Renamed", rulesUnread: true });
+  });
+
+  test("the owner is told, and the calendar opens when they save the rules", async () => {
+    const s = await broken();
+    const mine = async () => {
+      const listed = await s.calendars.list(OWNER);
+      return listed.ok ? listed.value.find((c) => c.id === "cal1") : undefined;
+    };
+    expect((await mine())?.nobodyCanBook).toContain("could not be read");
+    expect((await s.calendars.update(OWNER, "cal1", { rules: { bookingsPerDay: 4 } })).ok).toBe(true);
+    expect((await mine())?.nobodyCanBook).toBeNull();
+    expect(await s.rulesInFile()).toMatchObject({ bookingsPerDay: 4, bookingsPerPerson: 3 });
+    expect((await holdSlot(s, "cal1", T, T + 30 * MIN, ANNA)).ok).toBe(true);
+  });
+});
+
+test("the owner books as far ahead as ever", () => {
+  const ruled = { rules: DEFAULT_RULES, timezone: "UTC" };
+  expect(openingOf({ ...ruled, rulesUnread: true }, true, NOW)).toEqual(openingOf(ruled, true, NOW));
+});

@@ -1,9 +1,11 @@
 import type { DeltaT } from "@open-deltat/client";
 import { costsMore, priceNow } from "./agreed-price";
 import {
+  NOT_OPEN_YET,
   REQUESTS_ONLY,
   commitHold,
   holdTogether,
+  isHiddenFrom,
   openTime,
   ownsAll,
   releaseHold,
@@ -13,7 +15,7 @@ import {
 import type { GuestNotes } from "./guest-mail";
 import type { HoldBudget, HoldCaller } from "./hold-budget";
 import { formatMoney } from "./money";
-import { cancelMyBooking,listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
+import { cancelMyBooking, listMyBookings,type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { askedOf, isOpenAt, needsApproval, type Asked, type CancelRule } from "./booking-rules";
 import { keepsHours, timesIn, wholeDay } from "./offered-times";
 import { readPlaceDay } from "./place-service";
@@ -87,7 +89,8 @@ export function createDirectBookings(deps: DirectBookingDeps) {
     /** The times this account can book on one day (YYYY-MM-DD, by the clock there), and what is free at each. */
     async free(account: string, calendarId: string, day: string): Promise<Outcome<{ calendar: BookableRecord; asked: Asked; times: FreeTime[] }>> {
       const calendar = registry.get(calendarId);
-      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      if (!calendar || isHiddenFrom(registry, calendar, account)) return fail(NO_SUCH_CALENDAR);
+      if (calendar.notOpenYet) return fail(NOT_OPEN_YET);
       const isOwner = ownsAll(registry, [calendarId], account);
       if (!isOwner && calendar.bookingMode === "request") return fail(`${REQUESTS_ONLY} Use find_meeting_times and request_meeting.`);
       const read = async (): Promise<FreeTime[]> => {
@@ -122,7 +125,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
     ): Promise<Outcome<HeldTime>> {
       const { calendarId, names, start, agreedCents } = input;
       const calendar = registry.get(calendarId);
-      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      if (!calendar || isHiddenFrom(registry, calendar, caller.account)) return fail(NO_SUCH_CALENDAR);
       const byName = new Map(calendar.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
       const unknown = names.find((name) => !byName.has(name.trim().toLowerCase()));
       if (unknown !== undefined) return fail(`There is no ${unknown} here. find_free_times lists what there is.`);

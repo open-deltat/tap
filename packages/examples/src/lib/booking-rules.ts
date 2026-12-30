@@ -104,8 +104,8 @@ export const DEFAULT_RULES: BookingRules = {
 };
 
 /**
- * The rules in a stored record. One that is missing is the default, and so is one that cannot be read,
- * which `unreadable` names: losing one rule is better than losing the calendar or all of its rules.
+ * The rules in a stored record. One that is missing is the default. So is one that cannot be read, for
+ * its owner to look at: `unreadable` names it, and nobody else books until they did (Ruled.rulesUnread).
  */
 export function readRules(stored: unknown): { rules: BookingRules; unreadable: string[] } {
   if (stored === undefined) return { rules: DEFAULT_RULES, unreadable: [] };
@@ -172,6 +172,12 @@ export function neverBookable({ rules: { ahead, noticeMinutes }, timezone }: Rul
   return { field: "noticeMinutes", why: `Nobody could book: with ${inDaysAndHours(noticeMinutes)} of notice, ${dateInWords(ahead.to)} is too soon already. Enter less, or pick a later last day.` };
 }
 
+/** The same for the owner to read, and also when it is because of a rule that cannot be read. */
+export const whyNobodyCanBook = (calendar: Ruled, now: number): string | null =>
+  calendar.rulesUnread
+    ? "Some of these rules could not be read and are shown here as they are on a new calendar. Nobody can book until you have checked all of them and saved them again."
+    : (neverBookable(calendar, now)?.why ?? null);
+
 /** Why somebody may not do this, and what would work. */
 export interface Refusal {
   readonly ok: false;
@@ -189,7 +195,11 @@ export type Asked = Pick<BookingRules, "email" | "questions">;
 export interface Ruled {
   readonly rules: BookingRules;
   readonly timezone: string;
+  /** A stored rule could not be read. It may have been a limit, so only the owner books until they have saved the rules again. */
+  readonly rulesUnread?: boolean;
 }
+
+export const RULES_UNREAD = { ok: false, error: "Nobody can book here right now: this calendar's rules could not be read, and its owner has to look at them first." } as const;
 
 /**
  * Whether holds and bookings here belong to an account: the owner asked for sign-in, the time costs
@@ -248,6 +258,7 @@ export function openingOf(calendar: Ruled, isOwner: boolean, now: number): Openi
   const today = dateRangeInZone(now, timezone, 0).fromDate;
   const until = daysBetween(today, plusDays(today, daysToOpen(calendar, now)), timezone).end;
   if (isOwner) return { from: now, until, full: [] };
+  if (calendar.rulesUnread) return { from: now, until: now, full: [] };
   const notice = now + rules.noticeMinutes * 60_000;
   const { ahead } = rules;
   if (ahead.kind === "days") return { from: notice, until, full: [] };
@@ -280,6 +291,7 @@ const dateInWords = (day: string): string => new Intl.DateTimeFormat("en-GB", { 
 export function timeRefusal(calendar: Ruled, opening: Opening, start: number, now: number): Refusal | null {
   const { rules, timezone } = calendar;
   const { ahead, noticeMinutes } = rules;
+  if (calendar.rulesUnread && opening.until <= now) return RULES_UNREAD;
   if (start >= now && start < opening.from && noticeMinutes > 0 && start < now + noticeMinutes * 60_000) {
     return { ok: false, error: `This has to be booked at least ${inDaysAndHours(noticeMinutes)} before it starts. Pick a time from ${describeInstant(now + noticeMinutes * 60_000, timezone)} on.` };
   }

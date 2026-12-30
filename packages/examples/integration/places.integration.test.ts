@@ -19,6 +19,7 @@ import { PICK_FROM_PLAN, commitHold, holdSlot, holdTogether, openTime, releaseHo
 import { offeredTimes, timesIn } from "../src/lib/offered-times";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { openCancelling } from "../src/lib/cancelling";
+import { createStillTaken } from "../src/lib/import/still-taken";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
 import { openBookingPassStore } from "../src/lib/booking-passes";
 import { MAX_READS, searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
@@ -121,12 +122,13 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const cancelFile = file("cancelling");
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
-    const cancelling = openCancelling(cancelFile, { dt });
+    const stillTaken = createStillTaken({ dt, details, registry, now });
+    const cancelling = openCancelling(cancelFile, { dt, details, stillTaken });
     const booking = { dt, registry, openHolds, requests, details, payments: noPayments, cancelling, mail: noGuestMail, now };
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
     const meetings = createMeetingService({ dt, registry, store: requests, details, openHolds, notify, mail: noGuestMail, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, stillTaken, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);
@@ -140,7 +142,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, cancelling, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, cancelling, stillTaken, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;

@@ -83,8 +83,8 @@ test("a booking stands in the month under its date where the calendar is", async
     { id: "early", start: Date.parse("2027-11-15T14:00:00Z"), end: Date.parse("2027-11-15T15:00:00Z"), name: "Early" }, // Mon 09:00 New York
   ];
   const html = renderToStaticMarkup(<BookingsMonth bookings={bookings} timezone="America/New_York" onSelectDay={() => {}} />);
-  expect(html).toContain("2 items on day 15");
-  expect(html).not.toContain("on day 16");
+  expect(html).toContain("Monday 15 November, 2 bookings");
+  expect(html).toContain("Tuesday 16 November, nothing booked");
   expect(html.indexOf("Early")).toBeLessThan(html.indexOf("Late"));
 });
 
