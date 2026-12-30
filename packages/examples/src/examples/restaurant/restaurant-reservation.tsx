@@ -11,6 +11,7 @@ import { BookingConfirmedModal, type BookingResult } from "../../components/book
 import { RestaurantFloorPlan, type FloorTable, type FloorBar } from "./restaurant-floor-plan";
 import { RestaurantTimePicker, restaurantTimeSlots } from "./restaurant-time-picker";
 import { toLocalDateString, formatTime, dayBounds } from "@open-deltat/shared/time";
+import { askedOrFirst, askedTime } from "../../lib/asked-time";
 import { formatError } from "../../lib/format-error";
 import type { Resource, AvailabilitySlot, Booking } from "../../lib/schemas";
 
@@ -42,7 +43,8 @@ interface ReservationProps {
 
 export function RestaurantReservation({ restaurantId }: ReservationProps) {
   const [partySize, setPartySize] = useState(2);
-  const [date, setDate] = useState(toLocalDateString(new Date()));
+  const [asked] = useState(askedTime);
+  const [date, setDate] = useState(() => toLocalDateString(new Date(asked?.at ?? Date.now())));
   const [isPending, startTransition] = useTransition();
 
   const [resources, setResources] = useState<Resource[]>([]);
@@ -78,13 +80,13 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
       .then((slots: AvailabilitySlot[]) => {
         const discrete = restaurantTimeSlots(slots);
         setTimeSlots(discrete);
-        setSlot(discrete.length > 0 ? discrete[0] : null);
+        setSlot(askedOrFirst(discrete, asked));
       })
       .catch(() => {
         setTimeSlots([]);
         setSlot(null);
       });
-  }, [restaurantId, date]);
+  }, [restaurantId, date, asked]);
 
   // For the chosen slot: which tables are free (a table closed by the blocking rule for
   // tonight's service shows unavailable) and how many bar seats remain.

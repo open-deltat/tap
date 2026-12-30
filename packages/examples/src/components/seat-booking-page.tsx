@@ -22,6 +22,7 @@ import { getResources } from "../actions/resources";
 import { getAvailability } from "../actions/availability";
 import { bookHeldSeats, cancelBooking, cancelBookingWithMirror } from "../actions/bookings";
 import { getSeatState } from "../actions/seat-state";
+import { askedOrFirst, askedTime } from "../lib/asked-time";
 import { formatError } from "../lib/format-error";
 
 export function SeatBookingPage({
@@ -66,7 +67,7 @@ export function SeatBookingPage({
     getAvailability(venueId, dayStart, dayEnd)
       .then((slots) => {
         setVenueSlots(slots);
-        setSelectedSlot(slots.length > 0 ? { start: slots[0].start, end: slots[0].end } : null);
+        setSelectedSlot(askedOrFirst(slots, askedTime()));
         setAvailability(new Map());
         setBookings(new Map());
         setHolds(new Map());
@@ -137,7 +138,9 @@ export function SeatBookingPage({
         const all = await getResources();
         setResources(all);
         setVenueIds(ids);
-        if (ids.length > 0) setVenueId(ids[0]);
+        const asked = askedTime();
+        if (asked) setDate(toLocalDateString(new Date(asked.at)));
+        if (ids.length > 0) setVenueId(ids.find((id) => id === asked?.on) ?? ids[0]);
       } catch (err) {
         console.error("Failed to seed:", err);
         toast.error("Failed to connect to Δt. Is it running?");

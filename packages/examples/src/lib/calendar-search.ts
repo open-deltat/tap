@@ -96,6 +96,8 @@ export interface SearchHit {
   readonly slots: readonly FreeSlot[];
   /** Free times in the window beyond those. */
   readonly moreSlots: number;
+  /** All of them, for the search page, which draws the day. */
+  readonly times: readonly Slot[];
 }
 
 export interface SearchResult {
@@ -223,6 +225,7 @@ async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: Se
         takesRequests: record.bookingMode === "request",
         slots: slots.slice(0, SLOTS_PER_RESULT),
         moreSlots: Math.max(0, slots.length - SLOTS_PER_RESULT),
+        times: slots.map(({ start, end }) => ({ start, end })),
       },
     ];
   });

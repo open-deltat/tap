@@ -29,6 +29,8 @@ export interface HitElsewhere {
   readonly bookingLink: string;
   readonly slots: readonly SlotElsewhere[];
   readonly moreSlots: number;
+  /** All of them, as in SearchHit. */
+  readonly times: readonly Slot[];
 }
 
 export interface SlotElsewhere extends Slot {
@@ -63,6 +65,7 @@ function hit(state: ServerState, { listing }: Copy, km: number, windows: readonl
       bookingLink: bookingLinkOf(listing, day, first.people === null ? null : asked),
       slots: slots.slice(0, SLOTS_PER_RESULT),
       moreSlots: Math.max(0, slots.length - SLOTS_PER_RESULT),
+      times: slots.map(({ start, end }) => ({ start, end })),
     },
   ];
 }
