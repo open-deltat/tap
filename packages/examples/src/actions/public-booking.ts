@@ -9,7 +9,8 @@ import * as service from "../lib/bookable-service";
 import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
-import { getSessionPrincipal } from "../lib/auth-session";
+import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
+import { createHoldBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
@@ -19,8 +20,8 @@ const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails }
 
 const HOUR_MS = 3_600_000;
 
-const perCallerHolds = createRateLimiter({ limit: 20, windowMs: HOUR_MS });
-const siteWideHolds = createRateLimiter({ limit: 600, windowMs: HOUR_MS });
+const holdBudget = createHoldBudget();
+const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -57,14 +58,15 @@ export async function holdPublicSlot(
   start: number,
   end: number
 ): Promise<Outcome<{ holdId: string; expiresAt: number }>> {
-  if (!perCallerHolds.check(await callerIp()).allowed || !siteWideHolds.check("site").allowed) {
-    return { ok: false, error: "Too many holds from here just now. Give it a minute." };
-  }
+  const person = await getSessionPrincipal();
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
-  // the actual gate. The session is read only when the calendar asks for one.
-  const record = publicRegistry.get(id);
-  if (record?.requireLoginToBook && service.holdNeedsSignIn(record, (await getSessionPrincipal()) !== null)) {
-    return { ok: false, error: "SIGN_IN_REQUIRED" };
+  // the actual gate.
+  if (service.holdNeedsSignIn(publicRegistry.get(id), person !== null)) return SIGN_IN_REQUIRED;
+  const verdict = holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() });
+  // Where sign-in is not set up, asking for it would lead nowhere.
+  if (verdict === "sign-in" && authEnabled()) return SIGN_IN_REQUIRED;
+  if (verdict !== "allowed") {
+    return { ok: false, error: "Too many holds just now. Try again later." };
   }
   return service.holdSlot(deps, id, start, end);
 }

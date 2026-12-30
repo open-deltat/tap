@@ -1,0 +1,27 @@
+import { createRateLimiter } from "./rate-limit";
+
+const HOUR_MS = 3_600_000;
+const PER_CALLER = 20;
+const ALL_ANONYMOUS = 600;
+
+export type HoldCaller = { principalId: string } | { address: string };
+export type HoldVerdict = "allowed" | "wait" | "sign-in";
+
+/**
+ * Who may place another hold. A hold is free to ask for and takes a real time off sale, so each
+ * caller gets a budget: an account by its id, a visitor by address.
+ *
+ * Addresses can be forged or rented, so visitors also share one budget. Signed-in people are never
+ * charged to it: if they were, whoever emptied it would have stopped all booking for an hour. With
+ * it empty, a visitor is asked to sign in, and booking stays open for everyone who does.
+ */
+export function createHoldBudget(now: () => number = Date.now): (caller: HoldCaller) => HoldVerdict {
+  const perAccount = createRateLimiter({ limit: PER_CALLER, windowMs: HOUR_MS, now });
+  const perAddress = createRateLimiter({ limit: PER_CALLER, windowMs: HOUR_MS, now });
+  const anonymous = createRateLimiter({ limit: ALL_ANONYMOUS, windowMs: HOUR_MS, now });
+  return (caller) => {
+    if ("principalId" in caller) return perAccount.check(caller.principalId).allowed ? "allowed" : "wait";
+    if (!perAddress.check(caller.address).allowed) return "wait";
+    return anonymous.check("all").allowed ? "allowed" : "sign-in";
+  };
+}
