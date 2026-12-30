@@ -1,4 +1,5 @@
 import type { DeltaT } from "@open-deltat/client";
+import { costsMore, priceNow } from "./agreed-price";
 import {
   MAX_QUERY_WINDOW_MS,
   REQUESTS_ONLY,
@@ -62,13 +63,11 @@ const HOLD_GONE = "That hold is not open any more. Look at what is free and hold
 export function createDirectBookings(deps: DirectBookingDeps) {
   const { registry, openHolds, payments, now } = deps;
 
-  const priceOf = (ids: readonly string[]) => ids.reduce((sum, id) => sum + (registry.get(id)?.priceCents ?? 0), 0);
-
-  /** Why this may not go on, when it costs more now than the person agreed to. Less is fine. */
+  /** Why this may not go on, when it costs more now than the person agreed to. */
   const priceRose = (ids: readonly string[], agreedCents: number, currency: string): string | null => {
-    const cents = priceOf(ids);
-    if (cents <= agreedCents) return null;
-    return `The price is ${formatMoney(cents, currency)} now, more than the person agreed to. Ask them, then try again with expected_price_cents ${cents}.`;
+    const price = priceNow(registry, ids);
+    if (!costsMore(price, { amountCents: agreedCents, currency })) return null;
+    return `The price is ${formatMoney(price.amountCents, currency)} now, more than the person agreed to. Ask them, then try again with expected_price_cents ${price.amountCents}.`;
   };
 
   /** The hold, if this account placed it. */
@@ -135,7 +134,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
           calendar,
           start,
           end,
-          totalCents: priceOf(ids),
+          totalCents: priceNow(registry, ids).amountCents,
           paidByCard: ids.some((id) => payments.takesPayment(id)),
         },
       };

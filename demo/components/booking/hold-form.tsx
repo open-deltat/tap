@@ -6,25 +6,24 @@ import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { formatPrice } from "./price";
-import type { Hold } from "./use-hold";
+import type { Price } from "@open-deltat/examples/lib/agreed-price";
+import type { Held, Hold } from "./use-hold";
 
 /** What is held and for how long, who it is for, and the button that books it. */
 export function HoldForm({
   hold,
+  held,
   title,
   when,
-  priceCents,
-  currency,
   paidByCard,
   autoPayCard,
   mailOn,
   autoFocus,
 }: {
   hold: Hold;
+  held: Held;
   title: string;
   when: string;
-  priceCents: number | null;
-  currency: string;
   /** The owner takes card payments here, so a held time is paid for, not just confirmed. */
   paidByCard: boolean;
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
@@ -34,14 +33,16 @@ export function HoldForm({
   autoFocus: boolean;
 }) {
   const { secondsLeft, pending } = hold;
-  const priceLabel = formatPrice(priceCents, currency);
+  const labelOf = ({ amountCents, currency }: Price) => formatPrice(amountCents, currency);
+  const priceLabel = labelOf(held.price);
+  const costs = held.price.amountCents > 0;
   const mmss = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`;
   return (
     <>
       <div className="flex flex-col items-center gap-1 text-center">
         <p className="text-muted-foreground text-sm">{title}</p>
         <p className="text-lg font-semibold">{when}</p>
-        {priceCents ? <p className="font-medium tabular-nums">{priceLabel}</p> : null}
+        {costs ? <p className="font-medium tabular-nums">{priceLabel}</p> : null}
         <Badge variant={secondsLeft <= 60 ? "destructive" : "secondary"} className="mt-1 gap-1 tabular-nums">
           <Clock className="size-3" />
           {mmss} left
@@ -71,20 +72,21 @@ export function HoldForm({
           autoComplete="email"
         />
       </div>
+      {held.before ? (
+        <p role="alert" className="rounded-lg bg-dt-held-soft px-3 py-2 text-sm text-pretty text-dt-held-ink">
+          The owner has just changed the price from {labelOf(held.before)} to {priceLabel}. Nothing is booked yet.
+        </p>
+      ) : null}
       <div className="flex gap-2">
         {paidByCard ? (
-          <Button
-            onClick={() => hold.pay(autoPayCard !== null && priceCents !== null ? { amountCents: priceCents, currency } : null)}
-            disabled={pending}
-            className="h-11 flex-1 sm:h-9"
-          >
+          <Button onClick={() => hold.pay(autoPayCard !== null)} disabled={pending} className="h-11 flex-1 sm:h-9">
             {pending ? <Loader2 className="animate-spin" /> : <CreditCard />}
             {autoPayCard === null ? "Pay" : "Book and pay"} {priceLabel}
           </Button>
         ) : (
           <Button onClick={hold.confirm} disabled={pending} className="h-11 flex-1 sm:h-9">
             {pending ? <Loader2 className="animate-spin" /> : <CalendarCheck />}
-            Confirm booking
+            {held.before ? `Book for ${priceLabel}` : "Confirm booking"}
           </Button>
         )}
         <Button variant="ghost" onClick={hold.letGo} disabled={pending} className="h-11 sm:h-9">
@@ -95,7 +97,7 @@ export function HoldForm({
         <p className="text-muted-foreground text-center text-xs">
           {autoPayCard === null ? "You pay on Stripe's page." : `Auto-pay charges ${autoPayCard}.`} Cancel before it starts and you get everything back.
         </p>
-      ) : priceCents ? (
+      ) : costs ? (
         <p className="text-muted-foreground text-center text-xs">Nothing is charged now. You pay them directly.</p>
       ) : null}
     </>

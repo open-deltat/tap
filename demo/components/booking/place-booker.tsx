@@ -201,7 +201,7 @@ export function PlaceBooker({
     const [first, ...more] = picked;
     if (!slot || !first) return;
     setPicks(picked);
-    hold.pick({ ids: [first, ...more], start: slot.start, end: slot.end });
+    hold.pick({ ids: [first, ...more], price: { amountCents: totalOf(picked), currency: place.currency }, start: slot.start, end: slot.end });
   };
 
   const toneOf = (item: FloorItem): ItemTone => {
@@ -327,10 +327,9 @@ export function PlaceBooker({
               <HoldForm
                 key={held.holdId}
                 hold={hold}
+                held={held}
                 title={`Holding ${namesOf(held.ids)}${seatsOf(held.ids)}`}
                 when={at(held.start)}
-                priceCents={totalOf(held.ids)}
-                currency={place.currency}
                 paidByCard={held.ids.some((id) => paidIds.includes(id))}
                 autoPayCard={autoPayCard}
                 mailOn={mailOn}

@@ -154,10 +154,9 @@ export function AppointmentsBooker({
             <div className="bg-muted/40 flex flex-1 flex-col justify-center gap-4 rounded-lg border p-6">
               <HoldForm
                 hold={hold}
+                held={held}
                 title="Holding your slot"
                 when={`${dateLabel.split(",")[0]} at ${time(held.start)}`}
-                priceCents={record.priceCents}
-                currency={record.currency}
                 paidByCard={paidByCard}
                 autoPayCard={autoPayCard}
                 mailOn={mailOn}
@@ -217,7 +216,7 @@ export function AppointmentsBooker({
               {slots.map((s) => (
                 <button
                   key={s.start}
-                  onClick={() => hold.pick({ ids: [record.id], ...s })}
+                  onClick={() => hold.pick({ ids: [record.id], price: { amountCents: record.priceCents ?? 0, currency: record.currency }, ...s })}
                   disabled={hold.pending}
                   className="hover:border-primary/40 hover:bg-accent rounded-md border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50"
                 >

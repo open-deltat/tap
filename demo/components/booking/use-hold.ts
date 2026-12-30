@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import type { Price } from "@open-deltat/examples/lib/agreed-price";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
@@ -16,10 +18,14 @@ import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 export interface Wanted extends Slot {
   /** What is held: the calendar, or the tables or seats picked on its plan. */
   readonly ids: readonly [string, ...string[]];
+  /** What the page says all of it costs together. */
+  readonly price: Price;
 }
 export interface Held extends Wanted {
   readonly holdId: string;
   readonly expiresAt: number;
+  /** The price this visitor saw first, when the owner has raised it since. */
+  readonly before: Price | null;
 }
 
 export type Hold = ReturnType<typeof useHold>;
@@ -37,6 +43,7 @@ export function useHold({
   reload: () => Promise<void>;
   onBooked: (confirmed: Confirmed) => void;
 }) {
+  const router = useRouter();
   const [held, setHeld] = useState<Held | null>(null);
   /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
@@ -188,17 +195,23 @@ export function useHold({
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
-      setHeld({ ...wanted, holdId, expiresAt });
+      setHeld({ ...wanted, holdId, expiresAt, before: null });
     });
   };
 
   const confirm = () => {
     if (!held) return;
     start(async () => {
-      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null);
+      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null, held.price);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        return;
+      }
+      if (result.value.kind === "costs_more") {
+        // Still held. The form asks again with the new price, and the rest of the page learns it too.
+        setHeld({ ...held, price: result.value.price, before: held.before ?? held.price });
+        router.refresh();
         return;
       }
       // Drop, never release: committing spends the hold id, so anything that swept it later would
@@ -211,11 +224,11 @@ export function useHold({
     });
   };
 
-  /** Pay for the held time. `agreed` is the price a saved card may be charged, or null to pay on Stripe's page. */
-  const pay = (agreed: { amountCents: number; currency: string } | null) => {
+  /** Pay for the held time: with the saved card, at the price shown here, or on Stripe's page, which shows its own. */
+  const pay = (withSavedCard: boolean) => {
     if (!held) return;
     start(async () => {
-      const result = await startPayment(held.ids[0], held.holdId, name.trim(), email.trim() || null, agreed).catch(
+      const result = await startPayment(held.ids[0], held.holdId, name.trim(), email.trim() || null, withSavedCard ? held.price : null).catch(
         () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
       );
       if (!result.ok) {

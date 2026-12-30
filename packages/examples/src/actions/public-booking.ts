@@ -1,6 +1,7 @@
 "use server";
 
 import { z } from "zod";
+import { Price, priceToAsk } from "../lib/agreed-price";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
@@ -83,13 +84,16 @@ export async function holdPublicSlot(
   return held;
 }
 
-export async function commitPublicHold(
-  id: string,
-  holdId: string,
-  bookedBy: string,
-  email: string | null = null
-): Promise<Outcome<service.Booked>> {
-  return service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
+export type Confirmation = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };
+
+/** Book what is held at the price the visitor saw, or say what it costs now, with nothing booked, when that is more. */
+export async function commitPublicHold(id: string, holdId: string, bookedBy: string, email: string | null, seen: Price): Promise<Outcome<Confirmation>> {
+  const agreed = Price.safeParse(seen);
+  if (!agreed.success) return { ok: false, error: "Load this page again to see the price." };
+  const price = priceToAsk(deps, holdId, agreed.data);
+  if (price) return { ok: true, value: { kind: "costs_more", price } };
+  const booked = await service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
+  return booked.ok ? { ok: true, value: { kind: "booked", ...booked.value } } : booked;
 }
 
 /**
