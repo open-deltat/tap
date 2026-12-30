@@ -90,6 +90,18 @@ describe("the owner's webhook", () => {
     });
   });
 
+  test("a cancelled booking names the booking", async () => {
+    const { fetchImpl, calls } = answering({});
+    await webhookNotifier(new URL("https://hooks.example.com/x"), fetchImpl)({ kind: "booking_cancelled", text: "Anna cancelled Monday", calendarId: "c", bookingId: "b" });
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      kind: "booking_cancelled",
+      text: "Anna cancelled Monday",
+      content: "Anna cancelled Monday",
+      calendar_id: "c",
+      booking_id: "b",
+    });
+  });
+
   test("a webhook that refuses or is unreachable never fails the request", async () => {
     const refused = answering({}, { status: 500 });
     const down = (async () => {

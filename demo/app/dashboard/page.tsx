@@ -2,8 +2,8 @@ import { redirect } from "next/navigation";
 import { myBookables, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
-import { Button } from "@open-deltat/examples/components/ui/button";
-import { SignOutButton } from "@/components/dashboard/sign-out-button";
+import { DashboardHeader } from "@/components/dashboard/dashboard-header";
+import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
@@ -26,16 +26,7 @@ export default async function DashboardPage({
   if (!me) {
     if (!authEnabled()) redirect("/");
     if (!(await hasSessionCookie())) redirect("/auth/login?returnTo=/dashboard");
-    return (
-      <main className="mx-auto flex max-w-md flex-col gap-6 px-6 py-24">
-        <h1 className="text-2xl font-semibold">Your dashboard</h1>
-        <p className="text-muted-foreground">Your session ended. Sign in again to continue.</p>
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        <Button asChild className="w-fit">
-          <a href="/auth/login?returnTo=/dashboard">Sign in</a>
-        </Button>
-      </main>
-    );
+    return <SessionEnded title="Your dashboard" returnTo="/dashboard" error={error} />;
   }
 
   const mine = await myBookables();
@@ -50,10 +41,7 @@ export default async function DashboardPage({
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-12 sm:px-6">
       <AmbientBackground />
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-balance text-[1.75rem] font-semibold tracking-[-0.02em] text-dt-ink">Your calendars</h1>
-        <SignOutButton />
-      </div>
+      <DashboardHeader page="calendars" />
 
       {error ? (
         <p className="rounded-xl border border-dt-held/40 bg-dt-held-soft px-3.5 py-2.5 text-sm text-dt-held-ink">

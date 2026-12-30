@@ -8,6 +8,7 @@ const LABELS: Record<RequestView["status"], { text: string; variant: "secondary"
   declined: { text: "Declined", variant: "destructive" },
   unavailable: { text: "Taken before approval", variant: "muted" },
   withdrawn: { text: "Withdrawn", variant: "muted" },
+  cancelled: { text: "Cancelled", variant: "muted" },
   expired: { text: "Expired", variant: "muted" },
   unconfirmed: { text: "Not confirmed: check the calendar", variant: "secondary" },
 };

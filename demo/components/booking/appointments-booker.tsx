@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { CalendarCheck, Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
 import { Calendar } from "@open-deltat/examples/components/ui/calendar";
@@ -44,7 +44,8 @@ interface Held extends Slot {
   expiresAt: number;
 }
 
-export function AppointmentsBooker({ record, prefill }: { record: BookableRecord; prefill: Prefill }) {
+export function AppointmentsBooker({ record, prefill, signedIn }: { record: BookableRecord; prefill: Prefill; signedIn: boolean }) {
+  const router = useRouter();
   const slotMs = record.slotMinutes * 60_000;
   const [open, setOpen] = useState<OpenTime | null>(null);
   const [day, setDay] = useState<DayKey | null>(null);
@@ -226,7 +227,11 @@ export function AppointmentsBooker({ record, prefill }: { record: BookableRecord
         toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
         return;
       }
-      toast.success("Booked! You're confirmed.");
+      // Only an account's booking is on that page; a visitor's belongs to nobody.
+      toast.success(
+        "Booked! You're confirmed.",
+        signedIn ? { action: { label: "Your bookings", onClick: () => router.push("/dashboard/bookings") } } : undefined
+      );
       // Drop, never release: committing spends the hold id, so anything that swept it later would
       // be a round trip that can only fail.
       dropHold();

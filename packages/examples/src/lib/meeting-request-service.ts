@@ -126,6 +126,8 @@ export interface MeetingService {
   forOwner(input: { calendarId: string; owner: string }): Outcome<MeetingRequest[]>;
   approve(input: { requestId: string; owner: string }): Promise<Outcome<MeetingRequest>>;
   decline(input: { requestId: string; owner: string; reason?: string | null }): Outcome<MeetingRequest>;
+  /** The requester cancelled the booking an approval made, so the request no longer reads as booked. */
+  bookingCancelled(bookingId: string): void;
 }
 
 export function createMeetingService(deps: MeetingDeps): MeetingService {
@@ -216,6 +218,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
 
     mine(requester) {
       return deps.store.listForRequester(requester);
+    },
+
+    bookingCancelled(bookingId) {
+      deps.store.bookingCancelled(bookingId);
     },
 
     withdraw({ requestId, requester }) {

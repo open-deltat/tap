@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { AvailabilitySlot, DeltaT } from "@open-deltat/client";
+import type { AvailabilitySlot, Booking, DeltaT } from "@open-deltat/client";
 import { openBookableRegistry } from "../public-bookables";
 import { openMeetingRequestStore, type RequestContact } from "../meeting-requests";
 import { createMeetingService } from "../meeting-request-service";
@@ -48,6 +48,8 @@ export function fakeDeltaT() {
     releaseFails: null as "reset" | "gone" | null,
     /** Every read of bookings fails, as during an outage. */
     readsFail: false,
+    /** A cancel fails: it never reaches the kernel ("not_sent"), or it lands and the reply is lost ("reply_lost"). */
+    cancelFails: null as "not_sent" | "reply_lost" | null,
     latencyMs: 0,
     holds: [] as string[],
     placed: [] as { id: string; start: number; end: number; expiresAt: number }[],
@@ -166,9 +168,13 @@ export function fakeDeltaT() {
     },
     bookings: {
       cancel: async (id: string) => {
+        if (state.cancelFails === "not_sent") throw connectionReset();
         state.cancelled.push(id);
+        if (state.cancelFails === "reply_lost") throw connectionReset();
       },
-      get: async (resourceId: string, filter?: { start?: number; end?: number }) => {
+      getMany: async (resourceIds: string[]) =>
+        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.bookings.get(id)] as const))),
+      get: async (resourceId: string, filter?: { start?: number; end?: number }): Promise<Booking[]> => {
         readOrFail();
         const fromHolds = [...committed].flatMap(([holdId, bookingId]) => {
           const span = state.placed.find((h) => h.id === holdId);
