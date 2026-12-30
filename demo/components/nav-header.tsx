@@ -71,9 +71,10 @@ export function NavHeader({
           </button>
           {authEnabled && profile && <ProfileAvatar profile={profile} />}
           {signIn && (
-            <Link href="/auth/login?returnTo=/dashboard" className="hidden rounded-full px-3 py-1.5 text-[13.5px] text-dt-ink-2 transition-colors hover:text-dt-ink sm:inline-flex">
+            // Not a Link: a prefetch would take every visitor's browser to the sign-in provider, unasked.
+            <a href="/auth/login?returnTo=/dashboard" className="hidden rounded-full px-3 py-1.5 text-[13.5px] text-dt-ink-2 transition-colors hover:text-dt-ink sm:inline-flex">
               Sign in
-            </Link>
+            </a>
           )}
           <Link
             href="/#pricing"
@@ -112,9 +113,9 @@ export function NavHeader({
               <Github className="h-[18px] w-[18px]" /> GitHub
             </a>
             {signIn && (
-              <Link href="/auth/login?returnTo=/dashboard" onClick={() => setOpen(false)} className="flex h-12 items-center border-b border-dt-line text-[17px] font-medium text-dt-ink">
+              <a href="/auth/login?returnTo=/dashboard" className="flex h-12 items-center border-b border-dt-line text-[17px] font-medium text-dt-ink">
                 Sign in
-              </Link>
+              </a>
             )}
             <button type="button" onClick={toggleTheme} className="flex h-12 items-center gap-2 text-left text-[17px] font-medium text-dt-ink">
               <Sun className="h-[18px] w-[18px] dark:hidden" />

@@ -1,0 +1,110 @@
+{
+  "uid": "tap",
+  "title": "Δt and TAP: where the time goes",
+  "schemaVersion": 41,
+  "time": { "from": "now-15m", "to": "now" },
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "One round trip to Δt, as TAP sees it", "gridPos": { "x": 0, "y": 0, "w": 15, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 2, "color": { "mode": "fixed", "fixedColor": "text" } }, "overrides": [{ "matcher": { "id": "byName", "options": "Round trips" }, "properties": [{ "id": "unit", "value": "locale" }, { "id": "decimals", "value": 0 }] }] },
+      "options": { "graphMode": "none", "colorMode": "value" },
+      "targets": [
+        { "refId": "A", "instant": true, "legendFormat": "Average", "expr": "histogram_avg(sum(increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range])))" },
+        { "refId": "B", "instant": true, "legendFormat": "p50", "expr": "histogram_quantile(0.5, sum(increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range])))" },
+        { "refId": "C", "instant": true, "legendFormat": "p95", "expr": "histogram_quantile(0.95, sum(increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range])))" },
+        { "refId": "D", "instant": true, "legendFormat": "p99", "expr": "histogram_quantile(0.99, sum(increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range])))" },
+        { "refId": "E", "instant": true, "legendFormat": "Round trips", "expr": "histogram_count(sum(increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range])))" }
+      ]
+    },
+    {
+      "id": 2, "type": "stat", "title": "Inside Δt", "gridPos": { "x": 15, "y": 0, "w": 9, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 2, "color": { "mode": "fixed", "fixedColor": "text" } } },
+      "options": { "graphMode": "none", "colorMode": "value" },
+      "targets": [
+        { "refId": "A", "instant": true, "legendFormat": "Average statement", "expr": "sum(increase(deltat_query_duration_seconds_sum[$__range])) / sum(increase(deltat_query_duration_seconds_count[$__range]))" },
+        { "refId": "B", "instant": true, "legendFormat": "Average disk flush", "expr": "sum(increase(deltat_wal_flush_duration_seconds_sum[$__range])) / sum(increase(deltat_wal_flush_duration_seconds_count[$__range]))" },
+        { "refId": "C", "instant": true, "legendFormat": "Worst p99 of a flush", "expr": "max(max_over_time(deltat_wal_flush_duration_seconds{quantile=\"0.99\"}[$__range]))" }
+      ]
+    },
+    {
+      "id": 3, "type": "table", "title": "Round trips by command", "gridPos": { "x": 0, "y": 4, "w": 15, "h": 9 },
+      "description": "Everything but the last two columns is measured in TAP: from the moment it asks until it has the answer. Outside Δt is the network, the driver, waiting for a free connection, and TAP being busy when the answer arrives. With few calls it can come out slightly below zero, because Δt's numbers are only read every 5 seconds.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 2, "custom": { "minWidth": 90 } }, "overrides": [
+        { "matcher": { "id": "byName", "options": "Count" }, "properties": [{ "id": "unit", "value": "locale" }, { "id": "decimals", "value": 0 }, { "id": "custom.width", "value": 90 }] },
+        { "matcher": { "id": "byName", "options": "Command" }, "properties": [{ "id": "custom.width", "value": 160 }] }
+      ] },
+      "options": { "cellHeight": "sm", "sortBy": [{ "displayName": "Count", "desc": true }] },
+      "targets": [
+        { "refId": "A", "instant": true, "format": "table", "expr": "histogram_count(sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) > 0" },
+        { "refId": "B", "instant": true, "format": "table", "expr": "histogram_avg(sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) > 0" },
+        { "refId": "C", "instant": true, "format": "table", "expr": "histogram_quantile(0.5, sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) > 0" },
+        { "refId": "D", "instant": true, "format": "table", "expr": "histogram_quantile(0.95, sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) > 0" },
+        { "refId": "E", "instant": true, "format": "table", "expr": "histogram_quantile(0.99, sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) > 0" },
+        { "refId": "F", "instant": true, "format": "table", "expr": "label_replace(sum by (statement) (increase(deltat_query_duration_seconds_sum{statement!=\"\"}[$__range])) / (sum by (statement) (increase(deltat_query_duration_seconds_count[$__range])) > 0), \"span_name\", \"$1\", \"statement\", \"(.+)\")" },
+        { "refId": "G", "instant": true, "format": "table", "expr": "histogram_avg(sum by (span_name) (increase(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[$__range]))) - on (span_name) label_replace(sum by (statement) (increase(deltat_query_duration_seconds_sum[$__range])) / (sum by (statement) (increase(deltat_query_duration_seconds_count[$__range])) > 0), \"span_name\", \"$1\", \"statement\", \"(.+)\")" }
+      ],
+      "transformations": [
+        { "id": "joinByField", "options": { "byField": "span_name", "mode": "outer" } },
+        { "id": "filterFieldsByName", "options": { "include": { "pattern": "span_name|Value.*" } } },
+        { "id": "organize", "options": { "renameByName": { "span_name": "Command", "Value #A": "Count", "Value #B": "Average", "Value #C": "p50", "Value #D": "p95", "Value #E": "p99", "Value #F": "Inside Δt", "Value #G": "Outside Δt" } } }
+      ]
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Average round trip over time", "gridPos": { "x": 15, "y": 4, "w": 9, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "interval": "15s",
+      "fieldConfig": { "defaults": { "unit": "s", "min": 0, "custom": { "lineWidth": 2, "spanNulls": true } } },
+      "targets": [
+        { "refId": "A", "legendFormat": "As TAP sees it", "expr": "histogram_avg(sum(rate(traces_span_metrics_duration_seconds{db_system_name=\"deltat\"}[30s])))" },
+        { "refId": "B", "legendFormat": "Inside Δt", "expr": "sum(rate(deltat_query_duration_seconds_sum[30s])) / sum(rate(deltat_query_duration_seconds_count[30s]))" },
+        { "refId": "C", "legendFormat": "Disk flush", "expr": "sum(rate(deltat_wal_flush_duration_seconds_sum[30s])) / sum(rate(deltat_wal_flush_duration_seconds_count[30s]))" }
+      ]
+    },
+    {
+      "id": 5, "type": "bargauge", "title": "Round trips to Δt per page or tool call, average", "gridPos": { "x": 0, "y": 13, "w": 8, "h": 8 },
+      "description": "Pages and tools that never ask Δt are left out.",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "fieldConfig": { "defaults": { "min": 0, "decimals": 1, "color": { "mode": "fixed", "fixedColor": "blue" } } },
+      "options": { "orientation": "horizontal", "displayMode": "basic", "showUnfilled": false, "text": { "titleSize": 12, "valueSize": 14 } },
+      "targets": [
+        { "refId": "A", "queryType": "traceql", "metricsQueryType": "instant", "query": "{span.tap.round_trips > 0 && (span.http.route != nil || span.tap.tool != nil) && span:name != \"POST /mcp\"} | avg_over_time(span.tap.round_trips) by (span:name)" }
+      ]
+    },
+    {
+      "id": 6, "type": "bargauge", "title": "Waiting for a free connection, average", "gridPos": { "x": 8, "y": 13, "w": 7, "h": 8 },
+      "description": "Part of the time outside Δt: the statement was ready, and every connection was busy.",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "fieldConfig": { "defaults": { "unit": "ms", "min": 0, "decimals": 2, "color": { "mode": "fixed", "fixedColor": "orange" } } },
+      "options": { "orientation": "horizontal", "displayMode": "basic", "showUnfilled": false, "text": { "titleSize": 12, "valueSize": 14 } },
+      "targets": [
+        { "refId": "A", "queryType": "traceql", "metricsQueryType": "instant", "query": "{span.tap.waited_ms != nil} | avg_over_time(span.tap.waited_ms) by (span:name)" }
+      ]
+    },
+    {
+      "id": 7, "type": "table", "title": "Slowest pages and tool calls (click a trace)", "gridPos": { "x": 15, "y": 13, "w": 9, "h": 8 },
+      "description": "Out of up to 1000 that took longer than 20 ms in this time range.",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "fieldConfig": { "defaults": {}, "overrides": [
+        { "matcher": { "id": "byName", "options": "Page or tool" }, "properties": [{ "id": "custom.hideFrom", "value": { "viz": false } }] },
+        { "matcher": { "id": "byName", "options": "Took" }, "properties": [{ "id": "decimals", "value": 1 }, { "id": "custom.width", "value": 90 }] },
+        { "matcher": { "id": "byName", "options": "Round trips" }, "properties": [{ "id": "custom.width", "value": 95 }] },
+        { "matcher": { "id": "byName", "options": "Trace" }, "properties": [{ "id": "custom.width", "value": 150 }] }
+      ] },
+      "options": { "cellHeight": "sm", "sortBy": [{ "displayName": "Took", "desc": true }] },
+      "targets": [
+        { "refId": "A", "queryType": "traceql", "tableType": "spans", "limit": 1000, "spss": 1, "query": "{(span.tap.tool != nil || (span.http.route != nil && span.http.route != \"/mcp\" && span.tap.round_trips != nil)) && duration > 20ms} | select(span.tap.round_trips, span:name)" }
+      ],
+      "transformations": [
+        { "id": "organize", "options": {
+          "includeByName": { "Name": true, "Duration": true, "tap.round_trips": true, "Span ID": true, "traceIdHidden": true },
+          "indexByName": { "Name": 0, "Duration": 1, "tap.round_trips": 2, "Span ID": 3, "traceIdHidden": 4 },
+          "renameByName": { "Name": "Page or tool", "Duration": "Took", "tap.round_trips": "Round trips", "Span ID": "Trace" }
+        } }
+      ]
+    }
+  ]
+}

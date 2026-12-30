@@ -1,0 +1,21 @@
+# Grafana, Prometheus, Tempo and an OpenTelemetry collector in one container, for this computer only.
+# Started by `bun run observe`; nothing here is part of a deploy.
+services:
+  observe:
+    image: grafana/otel-lgtm:0.44.0
+    container_name: tap-observe
+    ports:
+      - "127.0.0.1:3070:3000"
+      - "127.0.0.1:4318:4318"
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    environment:
+      OTELCOL_EXTRA_ARGS: --config=file:/observe/collector.yaml
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /observe/dashboard.json
+    volumes:
+      - .:/observe:ro
+      - ./grafana.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/tap.yaml:ro
+    healthcheck:
+      test: test -f /tmp/ready
+      interval: 2s
+      retries: 60
