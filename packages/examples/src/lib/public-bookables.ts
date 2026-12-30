@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -8,7 +7,6 @@ import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
 import { sharedRows } from "./shared-rows";
-import { temporaryName } from "./temporary-name";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -322,9 +320,12 @@ export function openBookableRegistry(
   }
 ): BookableRegistry {
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
-  const shared = sharedRows(path, () => {
-    dropIndexes();
-    return loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+  const shared = sharedRows<StoredRecord>(path, {
+    read() {
+      dropIndexes();
+      return loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+    },
+    content: (rows): RegistryFile => ({ version: 1, records: [...rows.values()].map(atRest) }),
   });
   const records = {
     get: (id: string) => shared.now().get(id),
@@ -351,20 +352,12 @@ export function openBookableRegistry(
     items.calendarOf = null;
   };
 
-  // Write to a sibling then rename. A crash during a direct writeFileSync truncates the file first,
-  // which would lose every bookable at once rather than the one being written.
   const write = (id: string, record: StoredRecord | null): void => {
     const next = new Map(shared.now());
     if (record) next.set(id, record);
     else next.delete(id);
     dropIndexes();
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = temporaryName(path);
-    const file: RegistryFile = { version: 1, records: [...next.values()].map(atRest) };
-    writeFileSync(tmp, JSON.stringify(file));
-    renameSync(tmp, path);
-    shared.wrote(next);
+    shared.write(next);
   };
 
   // Not a secret: the id is in the public booking URL, so an early return on an unknown id leaks

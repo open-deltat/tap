@@ -406,7 +406,9 @@ export function LiveSchedule({
         <div className="bg-muted/40 h-80 overflow-y-auto rounded-lg border font-mono text-xs">
           {visibleLog.length === 0 ? (
             <p className="text-muted-foreground p-3">
-              {log.length === 0
+              {!open
+                ? "Holds, bookings and cancellations appear here once the calendar is open."
+                : log.length === 0
                 ? "Watching… holds, bookings, and cancellations appear here the moment they happen."
                 : "Nothing in this window. Widen the time range or clear the filter."}
             </p>

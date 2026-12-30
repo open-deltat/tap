@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { openBookingDetailsStore, type BookingDetails } from "../booking-details";
 import { openBookableRegistry } from "../public-bookables";
+import { sharedRows } from "../shared-rows";
 import { BEN, OWNER, tmpPath } from "./meeting-fixtures";
 
 // While a new container takes over from an old one, two processes have the same files open.
@@ -28,6 +30,50 @@ test("the same for who booked", async () => {
   await newer.put(booking("b2"));
   await older.put(booking("b3"));
   expect((await newer.forCalendar("c1")).map((d) => d.bookingId).sort()).toEqual(["b1", "b2", "b3"]);
+});
+
+test("what the other process writes between a store's reading and its writing stays", () => {
+  const path = tmpPath(`rows_${crypto.randomUUID()}`);
+  const inFile = (): Record<string, string> => JSON.parse(readFileSync(path, "utf-8"));
+  const open = (meanwhile: () => void) =>
+    sharedRows<string>(path, {
+      read: () => new Map(Object.entries(inFile())),
+      content(rows) {
+        meanwhile();
+        return Object.fromEntries(rows);
+      },
+    });
+  const other = open(() => {});
+  other.write(new Map([["kept", "1"], ["changed", "1"], ["deleted", "1"], ["theirs", "1"]]));
+  const left = { times: 2 };
+  const frozen = open(() => {
+    if (left.times === 0) return;
+    left.times -= 1;
+    other.write(new Map([...other.now(), ["theirs", "2"], [`new ${left.times}`, "2"]]));
+  });
+  const next = new Map([...frozen.now(), ["changed", "mine"]]);
+  next.delete("deleted");
+  frozen.write(next);
+  const all = { kept: "1", changed: "mine", theirs: "2", "new 1": "2", "new 0": "2" };
+  expect(inFile()).toEqual(all);
+  expect(Object.fromEntries(frozen.now())).toEqual(all);
+});
+
+test("two processes that write all the time lose nothing of each other", async () => {
+  const path = tmpPath(`both_${crypto.randomUUID()}`);
+  const store = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
+  const writer = (who: string) =>
+    Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${store}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 200; i += 1) { await s.put({ ...${JSON.stringify(booking("b"))}, bookingId: "${who}" + i }); await Bun.sleep(0); }`]);
+  expect(await Promise.all([writer("older"), writer("newer")].map((p) => p.exited))).toEqual([0, 0]);
+  expect(await openBookingDetailsStore(path).forCalendar("c1")).toHaveLength(400);
+}, 30_000);
+
+test("a process that died while it had the file to itself holds nobody up for long", async () => {
+  const path = tmpPath(`died_${crypto.randomUUID()}`);
+  mkdirSync(`${path}.lock`);
+  await openBookingDetailsStore(path).put(booking("b1"));
+  expect(existsSync(`${path}.lock`)).toBe(false);
+  expect(await openBookingDetailsStore(path).get("b1")).toBeDefined();
 });
 
 test("a calendar that is not open yet has no hours in the file: a version from before imports would open it", () => {

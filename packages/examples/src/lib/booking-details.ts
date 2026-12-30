@@ -1,8 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { sharedRows } from "./shared-rows";
-import { temporaryName } from "./temporary-name";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -238,18 +236,8 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const shared = sharedRows(path, () => load(path));
-
-  // Sibling then rename, so a crash mid-write cannot truncate every row at once. The rows change here
-  // only once they are on the disk: after a write that failed, both have what was there before.
-  const save = (next: Map<string, BookingDetails>): void => {
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = temporaryName(path);
-    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...next.values()] }));
-    renameSync(tmp, path);
-    shared.wrote(next);
-  };
+  const shared = sharedRows<BookingDetails>(path, { read: () => load(path), content: (rows) => ({ version: 1, rows: [...rows.values()] }) });
+  const save = shared.write;
   const remove = (ids: ReadonlySet<string>): number => {
     const rows = shared.now();
     const next = new Map([...rows].filter(([id]) => !ids.has(id)));

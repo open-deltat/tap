@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readJsonFile, writeJsonFile } from "../json-file";
+import { readJsonFile } from "../json-file";
 import { sharedRows } from "../shared-rows";
 import { LABEL_KINDS } from "./source";
 import { ChoicesSchema } from "./understand";
@@ -109,27 +109,27 @@ export const forgetText = (record: ImportRecord): ImportRecord => ({ ...withoutT
 
 /** `canonicalOwner` maps a stored owner id to the one id its person has now, as in the registry: the two are compared. */
 export function openImports(path: string, { canonicalOwner = (owner) => owner }: { readonly canonicalOwner?: (owner: string) => string } = {}): Imports {
-  const shared = sharedRows(path, () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, { ...r, owner: canonicalOwner(r.owner) }])));
-  const write = (rows: ReadonlyMap<string, ImportRecord>) => {
-    writeJsonFile(path, { rows: [...rows.values()] });
-    shared.wrote(rows);
-  };
+  const shared = sharedRows<ImportRecord>(path, {
+    read: () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, { ...r, owner: canonicalOwner(r.owner) }])),
+    content: (rows) => ({ rows: [...rows.values()] }),
+    mode: 0o600,
+  });
   // One that cannot be read stops the server here, and not at somebody's switch.
   shared.now();
   return {
     list: () => [...shared.now().values()],
-    put: (record) => write(new Map([...shared.now(), [record.id, record]])),
+    put: (record) => shared.write(new Map([...shared.now(), [record.id, record]])),
     delete(id) {
       const rows = shared.now();
-      if (rows.has(id)) write(new Map([...rows].filter(([other]) => other !== id)));
+      if (rows.has(id)) shared.write(new Map([...rows].filter(([other]) => other !== id)));
     },
     erase(said) {
       const wanted = said.trim().toLowerCase();
       if (wanted === "") return 0;
-      const cleaned = [...shared.now().values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted)));
-      const deleted = cleaned.reduce((n, c) => n + c.deleted, 0);
-      if (deleted > 0) write(new Map(cleaned.map(({ record }) => [record.id, record])));
-      return deleted;
+      const rows = shared.now();
+      const cleaned = [...rows.values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted))).filter((c) => c.deleted > 0);
+      if (cleaned.length > 0) shared.write(new Map([...rows, ...cleaned.map(({ record }) => [record.id, record] as const)]));
+      return cleaned.reduce((n, c) => n + c.deleted, 0);
     },
   };
 }
