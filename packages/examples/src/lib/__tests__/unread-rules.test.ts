@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { commitHold, holdSlot, openTime } from "../bookable-service";
 import { DEFAULT_RULES, RULES_UNREAD, openingOf } from "../booking-rules";
+import { listingsDocument, openSigningKey } from "../network-publish";
 import { setOwnedBookingRules } from "../owned-calendar-service";
 import { openBookableRegistry } from "../public-bookables";
-import { ANNA, MIN, NOW, OWNER, T } from "./meeting-fixtures";
+import { ANNA, MIN, NOW, OWNER, T, tmpPath } from "./meeting-fixtures";
 import { GUEST, setupPasses } from "./pass-fixtures";
 
 // A rule that cannot be read may have been a limit. Booking by the usual rules would break it without
@@ -49,9 +50,20 @@ describe("rules that cannot be read", () => {
     expect((await holdSlot(s, "cal1", T, T + 30 * MIN, OWNER)).ok).toBe(true);
   });
 
+  test("other sites are not told of the calendar, as of one that is not open yet", async () => {
+    const s = await broken();
+    const listing = { kind: "sport/tennis-court", place: "Cologne", lat: 50.94, lon: 6.96, website: "https://club.example/" } as const;
+    s.registry.updateOwned("cal1", OWNER, { listing });
+    const key = await openSigningKey(tmpPath(`unread-key-${crypto.randomUUID()}`));
+    const listed = async () => (await listingsDocument({ ...s, key, address: "https://book.club.example", name: "Club", assistants: true, operatorsOnly: true })).listings.length;
+    expect(await listed()).toBe(0);
+    await setOwnedBookingRules(s, { id: "cal1", owner: OWNER, change: {} });
+    expect(await listed()).toBe(1);
+  });
+
   test("a hold from before does not become a booking", async () => {
     const s = await broken();
-    expect(await commitHold(s, "cal1", "hold1", "Anna", null, ANNA)).toEqual(RULES_UNREAD);
+    expect(await commitHold(s, "cal1", "hold1", "Anna", null, ANNA)).toEqual({ ...RULES_UNREAD, isLost: true });
   });
 
   test("nobody asks for a time either", async () => {

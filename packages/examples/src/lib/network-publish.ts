@@ -47,7 +47,7 @@ export interface PublishDeps {
 }
 
 type Published = BookableRecord & { readonly listing: Listing & { readonly website: string } };
-const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined && !record.notOpenYet;
+const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined && !record.notOpenYet && !record.rulesUnread;
 
 const tablesOf = (record: BookableRecord) => (record.floor?.items ?? []).map((i) => i.id);
 

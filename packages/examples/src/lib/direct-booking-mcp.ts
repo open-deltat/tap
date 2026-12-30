@@ -111,7 +111,7 @@ export function registerDirectBookingTools(
     {
       title: "Book what is held",
       description:
-        "Use this after hold_time, once the person has said yes. Everything under the hold is booked, or nothing. The owner sees the person's name and email from their sign-in, and their answers: pass one to each question that hold_time said is required, after asking the person. If something is missing, nothing is booked, the time stays held, and the answer names each field. When the time is paid by card it answers with pay_at instead: give the person that link, since only they can pay, and it is booked when they have paid; my_bookings shows it then.",
+        "Use this after hold_time, once the person has said yes. Everything under the hold is booked, or nothing. The owner sees the person's name and email, from their sign-in or as you pass them where it shares none, and their answers: pass one to each question that hold_time said is required, after asking the person. If something is missing, nothing is booked, the time stays held, and the answer names each field. When the time is paid by card it answers with pay_at instead: give the person that link, since only they can pay, and it is booked when they have paid; my_bookings shows it then.",
       inputSchema: {
         hold_id: z.string().max(64),
         expected_price_cents: PriceCents.describe("The price the person agreed to: price_cents from hold_time. If the owner has raised it since, nothing is booked"),
