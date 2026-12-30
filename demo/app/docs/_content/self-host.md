@@ -57,7 +57,7 @@ A new password signs that person out everywhere and disconnects their assistants
 MAIL_URL=smtps://user:password@smtp.example.org:465?from=bookings@example.org
 ```
 
-The site never checks whether an address belongs to the person who typed it. So a guest's email has the day, the time and a link to your booking page, but no names. How often you hear from it is a setting on the dashboard.
+The site never checks whether an address belongs to the person who typed it. So a guest's email has the day, the time and a link to your booking page, but no names, and at most 50 confirmations go out in a day. After that people can still book, the booking page tells them that no email will come, and you see it on your dashboard. How often you hear from it is a setting on the dashboard.
 
 **Money.** A price is shown to whoever books. The site does not collect it yet; people pay you as they do today.
 

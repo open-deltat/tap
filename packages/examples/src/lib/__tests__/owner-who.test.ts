@@ -18,8 +18,8 @@ test("a booking shows its booker from booking-details; an old one with a name la
   const read = await getOwnedCalendar({ dt, registry, details }, { id: "cal1", owner: OWNER });
   if (!read.ok) throw new Error(read.error);
   expect(read.value.bookings.map((b) => [b.id, b.who])).toEqual([
-    [booked.value.bookingId, { name: "Wendy Web", email: "wendy@example.com", note: null, legacy: false }],
-    ["old1", { name: "Seeded", email: null, note: null, legacy: true }],
+    [booked.value.bookingId, { name: "Wendy Web", email: "wendy@example.com", note: null, legacy: false, guestUntold: false }],
+    ["old1", { name: "Seeded", email: null, note: null, legacy: true, guestUntold: false }],
   ]);
   // The account decides whose booking it is; the owner has no use for it and never gets it.
   expect(JSON.stringify(read.value)).not.toContain(ANNA);

@@ -288,14 +288,14 @@ describe("never, and whose address it is", () => {
     await f.mail.run();
     expect(f.sent).toEqual([]);
     f.mail.signedIn(BEN, "ben@owner.test");
-    expect(f.mail.owners.get(BEN)).toEqual({ email: "ben@owner.test", confirmed: true, when: "daily" });
+    expect(f.mail.owners.get(BEN)).toMatchObject({ email: "ben@owner.test", confirmed: true, when: "daily" });
     // And both survive a restart.
-    expect(f.open().owners.get(BEN)).toEqual({ email: "ben@owner.test", confirmed: true, when: "daily" });
+    expect(f.open().owners.get(BEN)).toMatchObject({ email: "ben@owner.test", confirmed: true, when: "daily" });
   });
 
   test("on a site that checks no addresses the owner hears at the one they typed, and their own bookings elsewhere count as typed", async () => {
     const f = setup(undefined, (account) => (account === OWNER ? EMAIL : null));
-    expect(f.mail.owners.get(OWNER)).toEqual({ email: EMAIL, confirmed: false, when: "each" });
+    expect(f.mail.owners.get(OWNER)).toMatchObject({ email: EMAIL, confirmed: false, when: "each" });
     f.book(1);
     f.book(2, { calendarOwner: BEN, owner: null, guest: { email: EMAIL, account: OWNER, refunded: false } });
     await f.mail.run();
@@ -349,7 +349,7 @@ describe("where the address comes from", () => {
     keepAddress(mail, OWNER, null);
     expect(mail.owners.get(OWNER).email).toBeNull();
     keepAddress(mail, OWNER, { email: EMAIL, emailVerified: true });
-    expect(mail.owners.get(OWNER)).toEqual({ email: EMAIL, confirmed: true, when: "each" });
+    expect(mail.owners.get(OWNER)).toMatchObject({ email: EMAIL, confirmed: true, when: "each" });
   });
 
   test("a first calendar made by an agent brings it along, and a provider that does not answer stops nothing", async () => {

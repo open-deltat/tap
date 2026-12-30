@@ -55,7 +55,7 @@ describe("who booked on my calendars", () => {
           timezone: "UTC",
           start: T,
           end: T + HOUR,
-          who: { name: "Anna", email: "anna@example.com", note: "By the window", legacy: false },
+          who: { name: "Anna", email: "anna@example.com", note: "By the window", legacy: false, guestUntold: false },
           source: "web",
         },
       ],

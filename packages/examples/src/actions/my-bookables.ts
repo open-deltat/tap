@@ -132,11 +132,10 @@ export async function renameCalendar(id: string, name: string): Promise<Outcome<
   return owned.renameOwnedCalendar(deps, { id, owner: o, name });
 }
 
-export async function cancelCalendarBooking(id: string, bookingId: string): Promise<Outcome<null>> {
+export async function cancelCalendarBooking(id: string, bookingId: string): Promise<Outcome<{ guestIsMailed: boolean }>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to cancel a booking." };
-  const cancelled = await owned.cancelOwnedBooking(deps, { id, owner: o, bookingId });
-  return cancelled.ok ? { ok: true, value: null } : cancelled;
+  return owned.cancelOwnedBooking(deps, { id, owner: o, bookingId });
 }
 
 export async function deleteCalendar(id: string): Promise<Outcome<null>> {

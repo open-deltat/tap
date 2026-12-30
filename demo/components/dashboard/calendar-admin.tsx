@@ -44,7 +44,7 @@ export function DeleteCalendarButton({ id, name, mailOn }: { id: string; name: s
   return (
     <AskFirst
       label="Delete calendar"
-      question={`Delete “${name}” and all its bookings? ${mailOn ? "Guests who left an email get a message." : "No message goes out, so tell your guests yourself."}`}
+      question={`Delete “${name}” and all its bookings? ${mailOn ? "Guests who booked with an email get a message. So do people you entered yourself, if they got a confirmation. Call the others first." : "No message goes out, so tell your guests yourself."}`}
       yes="Yes, delete it"
       run={async () => {
         const result = await deleteCalendar(id);

@@ -360,7 +360,7 @@ export function LiveSchedule({
                     </p>
                     <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
                   </div>
-                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn ? b.email : null} onCancelled={cancelled} />
+                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
                 </li>
               ))}
             </ul>

@@ -36,6 +36,8 @@ export function HoldForm({
   const labelOf = ({ amountCents, currency }: Price) => formatPrice(amountCents, currency);
   const priceLabel = labelOf(held.price);
   const costs = held.price.amountCents > 0;
+  const { mail } = held;
+  const mailComes = mailOn && (mail.kind === "any" || mail.email?.toLowerCase() === hold.email.trim().toLowerCase());
   const mmss = `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")}`;
   return (
     <>
@@ -61,16 +63,24 @@ export function HoldForm({
         />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="booker-email">{mailOn ? "Email for the confirmation (optional)" : "Email (optional)"}</Label>
+        <Label htmlFor="booker-email">{mailComes ? "Email for the confirmation (optional)" : "Email (optional)"}</Label>
         <Input
           id="booker-email"
           type="email"
           value={hold.email}
           onChange={(e) => hold.setEmail(e.target.value)}
-          placeholder={mailOn ? "The owner sees it too" : "Only the owner sees it"}
+          placeholder={mailComes ? "The owner sees it too" : "Only the owner sees it"}
           maxLength={254}
           autoComplete="email"
+          aria-describedby="booker-email-note"
         />
+        {mailOn && mail.kind === "only" && !mailComes ? (
+          <p id="booker-email-note" className="text-sm text-pretty text-dt-ink-2 [overflow-wrap:anywhere]">
+            {mail.email === null
+              ? "No confirmation email will come: too many went out today. Once it is booked, you can add it to your calendar."
+              : `No confirmation email will come today, unless you use ${mail.email}, the address you sign in with.`}
+          </p>
+        ) : null}
       </div>
       {held.before ? (
         <p role="alert" className="rounded-lg bg-dt-held-soft px-3 py-2 text-sm text-pretty text-dt-held-ink">

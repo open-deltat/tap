@@ -5,6 +5,7 @@ import { Price, priceToAsk } from "../lib/agreed-price";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { aboutCalendars, type MailReach } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
 import { openHolds } from "../lib/open-holds-live";
 import { payments } from "../lib/payments-live";
@@ -58,12 +59,15 @@ export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]>
   return readPlaceDay(deps, id, day);
 }
 
-/** Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. */
+/**
+ * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
+ * who a confirmation can still go to, so that the form can say before booking when none will come.
+ */
 export async function holdPublicSlot(
   picked: readonly string[],
   start: number,
   end: number
-): Promise<Outcome<{ holdId: string; expiresAt: number }>> {
+): Promise<Outcome<{ holdId: string; expiresAt: number; mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
   if (!parsed.success) return { ok: false, error: `Pick between one and ${MAX_TOGETHER}.` };
   const ids = parsed.data;
@@ -80,8 +84,11 @@ export async function holdPublicSlot(
     return { ok: false, error: "Too many holds just now. Try again later." };
   }
   const held = await service.holdTogether(deps, ids, start, end, account);
-  if (counted && !held.ok) holdBudget.refused(counted, ids.length);
-  return held;
+  if (!held.ok) {
+    if (counted) holdBudget.refused(counted, ids.length);
+    return held;
+  }
+  return { ok: true, value: { ...held.value, mail: guestMail.reach(aboutCalendars(publicRegistry, ids), account) } };
 }
 
 export type Confirmation = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };

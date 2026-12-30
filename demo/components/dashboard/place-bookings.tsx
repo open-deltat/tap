@@ -134,7 +134,7 @@ export function PlaceBookings({
             {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
             {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
           </div>
-          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} tells={mailOn ? b.email : null} onCancelled={refresh} />
+          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={refresh} />
         </li>
       ))}
     </ul>

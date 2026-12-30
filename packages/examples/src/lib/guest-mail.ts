@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DeltaT } from "@open-deltat/client";
@@ -9,7 +10,6 @@ import { renderBooking } from "./ics";
 import type { Mail, MailServer } from "./mail-server";
 import { dayAndTime, describeSpan } from "./meeting-request-service";
 import { nameTogether, type BookableRegistry } from "./public-bookables";
-import { createRateLimiter } from "./rate-limit";
 
 /**
  * Messages about a booking. The guest hears that it is booked, and that the owner cancelled it. The
@@ -26,7 +26,8 @@ import { createRateLimiter } from "./rate-limit";
  * - It is never sent for a booking that does not exist any more, or a cancel that did not happen.
  *
  * A row holds an address or a name, so it goes as soon as it is sent. What stays for a day is an id
- * without a person, so that a step that is run again does not send again.
+ * without a person, so that a step that is run again does not send again, and the counts for the daily
+ * limits, so that a restart does not start them over.
  *
  * Anyone can type somebody else's address, and anyone can name a calendar. So that nobody writes to
  * strangers in our name, only the address that the person's own sign-in confirmed is told what was
@@ -95,7 +96,12 @@ export interface OwnerSetting {
   /** False when it is only what they typed to make an account on a site that checks no addresses. */
   readonly confirmed: boolean;
   readonly when: OwnerMail;
+  /** When typed addresses get confirmations again, while today's for this owner's calendars are used up. */
+  readonly guestsWaitUntil: number | null;
 }
+
+/** Who a confirmation can still go to: any address, or only the one the person's sign-in confirmed (null: none). */
+export type MailReach = { readonly kind: "any" } | { readonly kind: "only"; readonly email: string | null };
 
 type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | "timezone" | "title" | "pageId">;
 
@@ -132,6 +138,8 @@ export const tellOwner = (owner: string | undefined, by: { account: string | nul
 export interface GuestNotes {
   /** Whether messages go out at all here, so that a screen can say so. */
   readonly on: boolean;
+  /** Asked before this account (null for none) books, so that a screen can say when no email will come. */
+  reach(about: Pick<GuestNote, "calendarOwner" | "pageId">, account: string | null): MailReach;
   /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
 }
@@ -169,10 +177,14 @@ export function keepAddress(
 }
 
 /** For a site without a mail server. */
-export const noGuestNotes = { on: false, begin: () => ({ willSend: false, done: () => {} }) } satisfies GuestNotes;
+export const noGuestNotes = {
+  on: false,
+  reach: () => ({ kind: "only", email: null }),
+  begin: () => ({ willSend: false, done: () => {} }),
+} satisfies GuestNotes;
 export const noGuestMail: GuestMail = {
   ...noGuestNotes,
-  owners: { get: () => ({ ...NEW_ACCOUNT, confirmed: false }), choose: () => {} },
+  owners: { get: () => ({ ...NEW_ACCOUNT, confirmed: false, guestsWaitUntil: null }), choose: () => {} },
   signedIn: () => {},
   run: async () => {},
   erase: () => 0,
@@ -192,7 +204,7 @@ const A_DAY_PER_ADDRESS = 10;
  * calendars of one owner. More for cancels, because an owner who deletes a calendar cancels weeks of
  * bookings at once, and all these guests have to know.
  */
-const TYPED_A_DAY = { account: 20, owner: { booked: 300, cancelled: 1_000 } } as const;
+export const TYPED_A_DAY = { account: 20, owner: { booked: 50, cancelled: 1_000 } } as const;
 /** Anyone can book. Past this the rest comes in the daily message. */
 const SINGLE_A_DAY_PER_OWNER = 100;
 const WAITING_PER_OWNER = 500;
@@ -202,6 +214,8 @@ const Stored = z.object({
   rows: z.array(Row),
   sent: z.array(z.object({ id: z.string(), at: z.number() })),
   accounts: z.record(z.string(), Account),
+  /** How many messages count against a daily limit, by its key, and since when. Not in files from before it was kept. */
+  used: z.record(z.string(), z.object({ since: z.number(), count: z.number() })).default({}),
 });
 type Stored = z.infer<typeof Stored>;
 
@@ -296,11 +310,30 @@ function nextMorning(now: number, timeZone: string): number {
 
 const sameAddress = (a: string | null, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** Where it arrives: most servers put anna+cinema@ in the inbox of anna@. */
+/** Where it arrives: most servers put anna+cinema@ in the inbox of anna@, and Gmail reads a.nna@ as anna@. */
 function inboxOf(email: string): string {
   const [name = "", domain = ""] = email.trim().toLowerCase().split("@");
-  return `${name.split("+")[0]}@${domain}`;
+  const [box = ""] = name.split("+");
+  return domain === "gmail.com" || domain === "googlemail.com" ? `${box.replaceAll(".", "")}@gmail.com` : `${box}@${domain}`;
 }
+
+type About = Omit<GuestNote, "guest" | "owner">;
+/** So many messages a day under one key. */
+interface Limit {
+  readonly key: string;
+  readonly most: number;
+}
+/** The inbox as a hash, because the count outlives the row that had the address. */
+const inboxLimit = (kind: Row["kind"], email: string): Limit => ({
+  key: `to ${kind} ${createHash("sha256").update(inboxOf(email)).digest("base64url")}`,
+  most: A_DAY_PER_ADDRESS,
+});
+const calendarsLimit = (kind: Row["kind"], owner: string): Limit => ({ key: `for ${kind} ${owner}`, most: TYPED_A_DAY.owner[kind] });
+/** An owner books for everybody who phones, so only the limit of their calendars holds for them. */
+const typedLimits = ({ kind, calendarOwner, pageId }: Pick<About, "kind" | "calendarOwner" | "pageId">, account: string | null): Limit[] => [
+  ...(account === null || account === calendarOwner ? [] : [{ key: `by ${kind} ${account}`, most: TYPED_A_DAY.account }]),
+  calendarsLimit(kind, calendarOwner ?? pageId),
+];
 
 export function openGuestMail(
   path: string,
@@ -316,7 +349,7 @@ export function openGuestMail(
   const { server, dt, site, typedAddressOf = () => null } = deps;
   const now = deps.now ?? Date.now;
   const load = (): Stored => {
-    const empty = { rows: [], sent: [], accounts: {} };
+    const empty = { rows: [], sent: [], accounts: {}, used: {} };
     if (!existsSync(path)) return empty;
     try {
       return Stored.parse(JSON.parse(readFileSync(path, "utf-8")));
@@ -328,11 +361,17 @@ export function openGuestMail(
     }
   };
   const kept = load();
-  const aDay = (limit: number) => createRateLimiter({ limit, windowMs: DAY_MS, now });
-  const toAddress = aDay(A_DAY_PER_ADDRESS);
-  const byAccount = aDay(TYPED_A_DAY.account);
-  const forCalendarsOf = { booked: aDay(TYPED_A_DAY.owner.booked), cancelled: aDay(TYPED_A_DAY.owner.cancelled) };
-  const singles = aDay(SINGLE_A_DAY_PER_OWNER);
+  /** When a used-up limit starts again, or null while it has room. */
+  const fullUntil = ({ key, most }: Limit): number | null => {
+    const used = kept.used[key];
+    return used && used.count >= most && now() < used.since + DAY_MS ? used.since + DAY_MS : null;
+  };
+  const haveRoom = (limits: readonly Limit[]) => limits.every((l) => fullUntil(l) === null);
+  /** One more on each of these, without the days that are over. */
+  const countedOn = (limits: readonly Limit[]): Stored["used"] => {
+    const today = Object.fromEntries(Object.entries(kept.used).filter(([, { since }]) => now() < since + DAY_MS));
+    return { ...today, ...Object.fromEntries(limits.map(({ key }) => [key, { since: today[key]?.since ?? now(), count: (today[key]?.count ?? 0) + 1 }])) };
+  };
   /** Steps running right now, whose outcome deltat cannot tell yet. */
   const underway = new Set<string>();
   const turn: { running: Promise<void> | null; again: boolean; serverRestsUntil: number } = { running: null, again: false, serverRestsUntil: 0 };
@@ -369,19 +408,14 @@ export function openGuestMail(
   const withChange = (account: string, change: Partial<Account>) => ({ ...kept.accounts, [account]: { ...accountOf(account), ...change } });
   const settingOf = (owner: string): OwnerSetting => {
     const { email, when } = accountOf(owner);
-    return { email: email ?? typedAddressOf(owner), confirmed: email !== null, when };
+    return { email: email ?? typedAddressOf(owner), confirmed: email !== null, when, guestsWaitUntil: fullUntil(calendarsLimit("booked", owner)) };
   };
 
-  /** Whether one more message about this may go to this guest today. */
-  function mayWrite({ kind, calendarOwner, pageId }: Omit<GuestNote, "guest" | "owner">, { email, account }: NonNullable<GuestNote["guest"]>, confirmed: boolean): boolean {
-    if (confirmed) return kind === "cancelled" || toAddress.check(`${kind} ${inboxOf(email)}`).allowed;
-    return (
-      toAddress.check(`${kind} ${inboxOf(email)}`).allowed &&
-      // An owner books for everybody who phones, and the next limit is theirs.
-      (account === null || account === calendarOwner || byAccount.check(`${kind} ${account}`).allowed) &&
-      forCalendarsOf[kind].check(calendarOwner ?? pageId).allowed
-    );
-  }
+  /** What a message about this to this guest counts against. */
+  const guestLimits = (about: About, { email, account }: NonNullable<GuestNote["guest"]>, confirmed: boolean): Limit[] => {
+    if (confirmed) return about.kind === "cancelled" ? [] : [inboxLimit(about.kind, email)];
+    return [inboxLimit(about.kind, email), ...typedLimits(about, account)];
+  };
 
   /** Whether what the message says is so. "unknown" until deltat can tell. */
   async function happened(row: Row): Promise<"yes" | "no" | "unknown"> {
@@ -462,27 +496,33 @@ export function openGuestMail(
   };
 
   /** The message in which the owner reads about it, or null when they do not. */
-  function forOwner(owner: string, timezone: string): { digest: string | null; notBefore: number } | null {
+  function forOwner(owner: string, timezone: string): { digest: string | null; notBefore: number; limits: Limit[] } | null {
     const { email, when } = settingOf(owner);
     const waiting = kept.rows.filter(isOf(owner));
     if (email === null || when === "never" || waiting.length >= WAITING_PER_OWNER) return null;
-    if (when === "each" && singles.check(owner).allowed) return { digest: null, notBefore: now() };
+    const single = [{ key: `single ${owner}`, most: SINGLE_A_DAY_PER_OWNER }];
+    if (when === "each" && haveRoom(single)) return { digest: null, notBefore: now(), limits: single };
     const notBefore = nextMorning(now(), timezone);
     const open = waiting.find((r) => r.notBefore === notBefore && messageOf(r) !== r.id);
-    return { digest: open ? messageOf(open) : `digest:${opaqueRef()}`, notBefore };
+    return { digest: open ? messageOf(open) : `digest:${opaqueRef()}`, notBefore, limits: [] };
   }
 
   const isKnown = (id: string) => kept.rows.some((r) => r.id === id) || kept.sent.some((s) => s.id === id);
 
   return {
     on: true,
+    reach: (about, account) =>
+      haveRoom(typedLimits({ kind: "booked", ...about }, account)) ? { kind: "any" } : { kind: "only", email: account === null ? null : accountOf(account).email },
     begin({ guest, owner, ...about }) {
       const { calendarOwner, ...what } = about;
       const [guestId, ownerId] = [`${what.kind}:${what.label}`, `owner:${what.kind}:${what.label}`];
       const fresh = { ...what, createdAt: now(), refusals: 0, copies: 0 };
       const added: Row[] = [];
+      const counted: Limit[] = [];
       const confirmed = guest !== null && guest.account !== null && sameAddress(accountOf(guest.account).email, guest.email);
-      if (guest && !isKnown(guestId) && mayWrite(about, guest, confirmed)) {
+      const limits = guest ? guestLimits(about, guest, confirmed) : [];
+      if (guest && !isKnown(guestId) && haveRoom(limits)) {
+        counted.push(...limits);
         const { email, account, refunded } = guest;
         const hasAccount = account !== null && account !== calendarOwner;
         added.push({ ...fresh, id: guestId, reader: { who: "guest", email, confirmed, hasAccount, refunded }, notBefore: now(), giveUpAt: Math.min(what.end, now() + GIVE_UP_MS) });
@@ -490,11 +530,12 @@ export function openGuestMail(
       const place = owner && !isKnown(ownerId) ? forOwner(owner.owner, what.timezone) : null;
       if (owner && place) {
         const { digest, notBefore } = place;
+        counted.push(...place.limits);
         added.push({ ...fresh, id: ownerId, reader: { who: "owner", ...owner, digest }, notBefore, giveUpAt: notBefore + GIVE_UP_MS });
       }
       if (added.length > 0 && kept.rows.length + added.length <= MAX_ROWS) {
         try {
-          write({ rows: [...kept.rows, ...added] });
+          write({ rows: [...kept.rows, ...added], used: countedOn(counted) });
         } catch (err) {
           // A full disk must not stop anyone from booking or cancelling.
           console.error(`A message about a booking could not be written down: ${String(err)}`);
@@ -525,8 +566,10 @@ export function openGuestMail(
       const isAbout = ({ reader }: Row) =>
         reader.who === "guest" ? sameAddress(reader.email, email) : sameAddress(reader.guestEmail, email) || sameAddress(settingOf(reader.owner).email, email);
       const theirs = kept.rows.filter(isAbout);
-      if (theirs.length + accounts.length > 0) {
+      const counts = [inboxLimit("booked", email), inboxLimit("cancelled", email)].map((l) => l.key);
+      if (theirs.length + accounts.length > 0 || counts.some((key) => kept.used[key])) {
         write({
+          used: Object.fromEntries(Object.entries(kept.used).filter(([key]) => !counts.includes(key))),
           rows: kept.rows.filter((r) => !theirs.includes(r)),
           accounts: { ...kept.accounts, ...Object.fromEntries(accounts.map((a) => [a, { ...accountOf(a), email: null }])) },
         });

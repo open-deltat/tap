@@ -70,7 +70,7 @@ describe("a message is only sent for what happened", () => {
     await mail.run();
     await mail.run();
     expect(f.sent).toHaveLength(1);
-    expect(f.onDisk()).not.toContain("anna");
+    expect(f.onDisk()).not.toContain("anna@");
   });
 
   test("a refused booking sends nothing, and its address goes after a while", async () => {
@@ -81,7 +81,7 @@ describe("a message is only sent for what happened", () => {
     f.clock.now += 16 * MIN;
     await mail.run();
     expect(f.sent).toEqual([]);
-    expect(f.onDisk()).not.toContain("anna");
+    expect(f.onDisk()).not.toContain("anna@");
   });
 
   test("half a group is never confirmed, and half a cancel never announced", async () => {
@@ -143,7 +143,7 @@ describe("crashes and mail servers", () => {
     };
     for (let i = 0; i < 4; i += 1) await f.open().run().catch(() => {});
     expect(f.world.asked).toBe(2);
-    expect(f.onDisk()).not.toContain("anna");
+    expect(f.onDisk()).not.toContain("anna@");
   });
 
   test("a connection that broke while sending: two copies at most, and they look the same", async () => {
@@ -189,7 +189,7 @@ describe("crashes and mail servers", () => {
     }
     expect(f.world.asked).toBeGreaterThan(5);
     expect(f.world.asked).toBeLessThan(20);
-    expect(f.onDisk()).not.toContain("anna");
+    expect(f.onDisk()).not.toContain("anna@");
   });
 
   test("a file that cannot be read is put aside, and the site still starts", () => {
@@ -228,20 +228,77 @@ describe("whose address it is", () => {
     expect(goOut(mail, 12, () => ({ kind: "cancelled" }))).toBe(12);
   });
 
+  test("a Gmail inbox is one inbox, wherever the dots are, and dots elsewhere make another one", () => {
+    const mail = setup().open();
+    const ways = ["annakeller@gmail.com", "anna.keller@gmail.com", "A.n.n.a.keller+x@googlemail.com", "annakeller@googlemail.com"];
+    expect(goOut(mail, 40, (i) => ({ calendarOwner: `o#${i}`, guest: typed(ways[i % ways.length] ?? "") }))).toBe(10);
+    expect(goOut(mail, 1, () => ({ guest: typed("anna.keller@example.com") }))).toBe(1);
+    expect(goOut(mail, 10, () => ({ guest: typed("annakeller@example.com") }))).toBe(10);
+  });
+
   test("one account writes to twenty typed addresses a day, but an owner to everybody who phones", () => {
     const mail = setup().open();
     expect(goOut(mail, 50, (i) => ({ guest: typed(`p${i}@example.com`, ANNA) }))).toBe(20);
-    expect(goOut(mail, 50, (i) => ({ guest: typed(`q${i}@example.com`, OWNER) }))).toBe(50);
+    expect(goOut(mail, 40, (i) => ({ guest: typed(`q${i}@example.com`, OWNER) }))).toBe(30);
   });
 
-  test("the calendars of one owner write to 300 a day, and when they are all cancelled, to 1,000", () => {
+  test("the calendars of one owner write to 50 a day, and when they are all cancelled, to 1,000", () => {
     const f = setup();
     const mail = f.open();
     const from = (kind: GuestNote["kind"]) => (i: number) => ({ kind, pageId: `calendar${i % 9}`, guest: typed(`p${i}@example.com`) });
-    expect(goOut(mail, 310, from("booked"))).toBe(300);
+    expect(goOut(mail, 60, from("booked"))).toBe(50);
     expect(goOut(mail, 1_010, from("cancelled"))).toBe(1_000);
     expect(goOut(mail, 1, () => ({ calendarOwner: "https://issuer.test#other", guest: typed("a@example.com") }))).toBe(1);
   }, 30_000);
+
+  test("a restart does not start the day over, and a day later everything is open again", () => {
+    const f = setup();
+    const anna = (i: number) => ({ guest: typed(`p${i}@example.com`, ANNA) });
+    expect(goOut(f.open(), 15, anna)).toBe(15);
+    expect(goOut(f.open(), 15, anna)).toBe(5);
+    expect(goOut(f.open(), 40, (i) => ({ guest: typed(`q${i}@example.com`) }))).toBe(30);
+    f.clock.now += 24 * 60 * MIN - 1;
+    expect(goOut(f.open(), 1, anna)).toBe(0);
+    f.clock.now += 1;
+    expect(goOut(f.open(), 21, (i) => ({ guest: typed(`r${i}@example.com`, ANNA) }))).toBe(20);
+  });
+
+  test("what is refused for one limit does not count against another", () => {
+    const mail = setup().open();
+    expect(goOut(mail, 90, (i) => ({ guest: typed(`p${i}@example.com`, ANNA) }))).toBe(20);
+    expect(goOut(mail, 90, (i) => ({ guest: typed(`q${i}@example.com`) }))).toBe(30);
+    // The seventy that were refused above cost these addresses nothing.
+    expect(goOut(mail, 10, () => ({ calendarOwner: "o#2", guest: typed("p89@example.com") }))).toBe(10);
+  });
+
+  test("once the 50 are used up a page can say so before anyone books, and the owner sees until when", () => {
+    const f = setup();
+    const mail = f.open();
+    mail.signedIn(ANNA, EMAIL);
+    const here = { calendarOwner: OWNER, pageId: "trattoria" };
+    expect(goOut(mail, 49, (i) => ({ guest: typed(`p${i}@example.com`) }))).toBe(49);
+    expect(mail.reach(here, null)).toEqual({ kind: "any" });
+    expect(mail.owners.get(OWNER).guestsWaitUntil).toBeNull();
+    f.clock.now += 60 * MIN;
+    expect(goOut(mail, 1, () => ({ guest: typed("last@example.com") }))).toBe(1);
+    expect(mail.reach(here, null)).toEqual({ kind: "only", email: null });
+    expect(mail.reach(here, OWNER)).toEqual({ kind: "only", email: null });
+    expect(mail.reach({ ...here, calendarOwner: "o#2" }, null)).toEqual({ kind: "any" });
+    // The address a sign-in confirmed is no stranger's, so it still gets one.
+    expect(mail.reach(here, ANNA)).toEqual({ kind: "only", email: EMAIL });
+    expect(goOut(mail, 1, () => ({}))).toBe(1);
+    expect(f.open().owners.get(OWNER).guestsWaitUntil).toBe(f.clock.now + 23 * 60 * MIN);
+    f.clock.now += 23 * 60 * MIN;
+    expect(mail.reach(here, null)).toEqual({ kind: "any" });
+    expect(mail.owners.get(OWNER).guestsWaitUntil).toBeNull();
+  });
+
+  test("somebody whose own twenty are used up is told so too", () => {
+    const mail = setup().open();
+    expect(goOut(mail, 20, (i) => ({ calendarOwner: `o#${i}`, guest: typed(`p${i}@example.com`, ANNA) }))).toBe(20);
+    expect(mail.reach({ calendarOwner: OWNER, pageId: "trattoria" }, ANNA)).toEqual({ kind: "only", email: null });
+    expect(mail.reach({ calendarOwner: OWNER, pageId: "trattoria" }, null)).toEqual({ kind: "any" });
+  });
 
   test("erased, also while it is being sent", async () => {
     const f = setup();
@@ -254,7 +311,7 @@ describe("whose address it is", () => {
     f.clock.now += 5 * MIN;
     await mail.run();
     expect(f.sent).toHaveLength(1);
-    expect(f.onDisk()).not.toContain("anna");
+    expect(f.onDisk()).not.toContain("anna@");
   });
 
   test("erased while the one before it is being sent: it is not sent any more", async () => {
@@ -280,6 +337,17 @@ describe("whose address it is", () => {
     expect(f.onDisk()).toContain(EMAIL);
     mail.erase(EMAIL);
     expect(f.onDisk()).not.toContain(EMAIL);
+  });
+
+  test("erasing also forgets that anything was ever sent there", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    const mail = f.open();
+    mail.begin(note).done();
+    await mail.run();
+    expect(f.onDisk()).toContain('"to booked ');
+    mail.erase(` ${EMAIL.toUpperCase()}`);
+    expect(f.onDisk()).not.toContain('"to booked ');
   });
 });
 
@@ -371,6 +439,29 @@ describe("from booking to message", () => {
     }
     await f.mail.run();
     expect(f.mailed.map((m) => [m.text.includes("/dashboard/bookings"), m.text.includes("Simon's week")])).toEqual([[false, false], [true, true]]);
+  });
+
+  test("a cancel goes to guests who booked, and not to strangers an owner entered after the 50 were used up", async () => {
+    const f = instant();
+    const enter = async (i: number, account: string | null) => {
+      const start = T + i * 30 * MIN;
+      const held = await holdSlot(f.deps, "cal1", start, start + 30 * MIN, account);
+      if (!held.ok) throw new Error(held.error);
+      const booked = await commitHold(f.deps, "cal1", held.value.holdId, "X", `p${i}@example.com`, account);
+      if (!booked.ok) throw new Error(booked.error);
+      return booked.value;
+    };
+    const told = await enter(0, OWNER);
+    for (let i = 0; i < 49; i++) {
+      f.mail.begin({ ...note, label: `ref_${i}`, calendarOwner: OWNER, guest: { email: `other${i}@example.com`, account: null, refunded: false } }).done();
+    }
+    const [stranger, guest] = [await enter(1, OWNER), await enter(2, null)];
+    expect([told, stranger, guest].map((b) => b.mailed)).toEqual([true, false, false]);
+    const cancelled = [];
+    for (const b of [told, stranger, guest]) cancelled.push(await cancelOwnedBooking(f.deps, { id: "cal1", owner: OWNER, bookingId: b.bookingId }));
+    expect(cancelled.map((c) => c.ok && c.value.guestIsMailed)).toEqual([true, false, true]);
+    await f.mail.run();
+    expect(f.mailed.filter((m) => m.subject.startsWith("Cancelled")).map((m) => m.to)).toEqual(["p0@example.com", "p2@example.com"]);
   });
 
   test("without an address the page is told that nothing is sent", async () => {

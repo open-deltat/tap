@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "sonner";
 import { cancelCalendarBooking } from "@open-deltat/examples/actions/my-bookables";
 import { AskFirst } from "./ask-first";
 
@@ -28,6 +29,10 @@ export function CancelBooking({
         const result = await cancelCalendarBooking(calendarId, bookingId);
         // After a refusal too: the list on screen may be the thing that is out of date.
         await onCancelled();
+        // It stays until it is closed: the booking has left the list, and the address with it.
+        if (result.ok && tells && !result.value.guestIsMailed) {
+          toast.warning(`Cancelled, but no message went to ${tells}. Tell them yourself.`, { duration: Infinity, closeButton: true });
+        }
         return result;
       }}
     />

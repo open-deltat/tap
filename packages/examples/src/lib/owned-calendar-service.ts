@@ -392,7 +392,7 @@ async function tellCancelled(
     start: first.start,
     end: first.end,
     ...aboutCalendars(deps.registry, together.map((b) => b.resourceId)),
-    guest: who.email === null ? null : { email: who.email, account: who.account, refunded: deps.payments.paidFor(first.id) !== null },
+    guest: who.email === null || who.guestUntold ? null : { email: who.email, account: who.account, refunded: deps.payments.paidFor(first.id) !== null },
     owner: null,
   });
 }

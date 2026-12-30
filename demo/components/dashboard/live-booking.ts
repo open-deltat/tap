@@ -13,6 +13,8 @@ export interface LiveBooking {
   /** Who booked, from booking-details (never the kernel); null when no one is on record. */
   name: string | null;
   email: string | null;
+  /** Nobody hears by email that it is cancelled, although there is an address. */
+  guestUntold: boolean;
   /** The other tables or seats booked in one go with it. Cancelling one cancels them all. */
   alongWith: readonly string[];
 }
@@ -25,5 +27,6 @@ export const liveBooking = (b: BookingWithWho): LiveBooking => ({
   end: b.end,
   name: b.who?.name ?? null,
   email: b.who?.email ?? null,
+  guestUntold: b.who?.guestUntold ?? false,
   alongWith: b.alongWith,
 });

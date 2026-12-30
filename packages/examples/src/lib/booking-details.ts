@@ -37,6 +37,11 @@ export interface BookingDetails {
   readonly note: string | null;
   readonly source: BookingSource;
   readonly createdAt: number;
+  /**
+   * The owner entered it and no message went to this address, so none goes there when it is cancelled:
+   * nothing shows that whoever has the address knows of it.
+   */
+  readonly guestUntold?: boolean;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */
@@ -87,13 +92,15 @@ export interface Who {
   readonly note: string | null;
   /** Read from an old kernel label, written before names left the kernel. */
   readonly legacy: boolean;
+  /** No message goes to this address about a cancel (BookingDetails). */
+  readonly guestUntold: boolean;
 }
 
 /** Who booked, for the owner: the details row, else a legacy name in the label, else nobody known. */
 export function whoBooked(booking: { label: string | null }, details: BookingDetails | undefined): Who | null {
-  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false };
+  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false, guestUntold: details.guestUntold ?? false };
   const label = booking.label?.trim();
-  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true } : null;
+  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true, guestUntold: false } : null;
 }
 
 /** A kernel booking as an authorized reader sees it: its time, and who booked it. The label stays behind. */

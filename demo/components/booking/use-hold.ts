@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { Price } from "@open-deltat/examples/lib/agreed-price";
+import type { MailReach } from "@open-deltat/examples/lib/guest-mail";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
@@ -24,6 +25,8 @@ export interface Wanted extends Slot {
 export interface Held extends Wanted {
   readonly holdId: string;
   readonly expiresAt: number;
+  /** Who a confirmation can go to. */
+  readonly mail: MailReach;
   /** The price this visitor saw first, when the owner has raised it since. */
   readonly before: Price | null;
 }
@@ -189,13 +192,13 @@ export function useHold({
         void refresh();
         return;
       }
-      const { holdId, expiresAt } = result.value;
+      const { holdId, expiresAt, mail } = result.value;
       void giveBack();
       // Recorded before the render, so a teardown one tick later already finds it.
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
-      setHeld({ ...wanted, holdId, expiresAt, before: null });
+      setHeld({ ...wanted, holdId, expiresAt, mail, before: null });
     });
   };
 
