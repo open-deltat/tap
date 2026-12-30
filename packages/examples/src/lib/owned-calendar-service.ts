@@ -3,9 +3,10 @@ import { withWho, type BookingDetailsStore, type BookingWithWho } from "./bookin
 import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
-import { MAX_PUBLIC_BOOKABLES, normalizeBookableName } from "./public-bookables";
+import { MAX_PUBLIC_BOOKABLES, normalizeBookableName, resourceIdsOf } from "./public-bookables";
 import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
+import { inUse, whileClosing } from "./closing";
 import { checkListing, type ListingInput } from "./listings";
 import type { Purchases } from "./purchase-service";
 import {
@@ -63,7 +64,8 @@ export interface CalendarView {
   record: BookableRecord;
   /** Each booking's time and who booked it (booking-details; a legacy label for old bookings). */
   bookings: BookingWithWho[];
-  holds: HeldSpan[];
+  /** `resourceId` says which table or seat, on a calendar with a plan. */
+  holds: (HeldSpan & { resourceId: string })[];
 }
 
 const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
@@ -245,9 +247,13 @@ export async function getOwnedCalendar(
 ): Promise<Outcome<CalendarView>> {
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
-  const [kernelBookings, held] = await Promise.all([deps.dt.bookings.get(input.id), deps.dt.holds.get(input.id)]);
+  const ids = resourceIdsOf(record);
+  const [booked, held] = await Promise.all([deps.dt.bookings.getMany(ids), deps.dt.holds.getMany(ids)]);
+  const kernelBookings = Object.values(booked).flat();
   // The id is left behind on purpose: it is what release and commit accept as authority.
-  const holds = held.map(({ start, end, expiresAt }) => ({ start, end, expiresAt }));
+  const holds = Object.values(held)
+    .flat()
+    .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
   return { ok: true, value: { record, bookings: await withWho(deps.details, kernelBookings), holds } };
 }
 
@@ -275,14 +281,34 @@ export async function setOwnedCalendarShape(
   deps: OwnedDeps,
   input: { id: string; owner: string; capacity: number; bufferMinutes: number }
 ): Promise<Outcome<null>> {
-  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
-    return { ok: false, error: "You do not own this calendar." };
-  }
-  await deps.dt.resources.update(input.id, {
-    capacity: input.capacity,
-    bufferAfter: input.bufferMinutes ? input.bufferMinutes * 60_000 : null,
+  // In the queue a plan is saved in, so neither writes over the other's copy of the turnover.
+  return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    const { floor } = record;
+    if (floor && input.capacity !== 1) {
+      return { ok: false, error: "On a plan every table or seat is booked by itself. Draw another one instead of raising the capacity." };
+    }
+    const bufferAfter = input.bufferMinutes ? input.bufferMinutes * 60_000 : null;
+    await Promise.all((floor?.items ?? []).map((i) => deps.dt.resources.update(i.id, { bufferAfter })));
+    await deps.dt.resources.update(input.id, { capacity: input.capacity, bufferAfter });
+    if (floor) deps.registry.updateOwned(input.id, input.owner, { floor: { ...floor, turnoverMinutes: input.bufferMinutes } });
+    return { ok: true, value: null };
   });
-  return { ok: true, value: null };
+}
+
+/** Book directly, or have every meeting approved first. */
+export function setOwnedBookingMode(
+  deps: Pick<OwnedDeps, "registry">,
+  input: { id: string; owner: string; mode: BookingMode }
+): Outcome<BookableRecord> {
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  if (!record) return { ok: false, error: "You do not own this calendar." };
+  if (record.floor && input.mode === "request") {
+    return { ok: false, error: "People book tables and seats directly. A calendar with a plan cannot take meeting requests." };
+  }
+  const updated = deps.registry.updateOwned(input.id, input.owner, { bookingMode: input.mode });
+  return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
 }
 
 /**
@@ -307,14 +333,13 @@ export async function cancelOwnedBooking(
   deps: OwnedDeps & { details: BookingDetailsStore; payments: Pick<Purchases, "refundBooking"> },
   input: { id: string; owner: string; bookingId: string }
 ): Promise<Outcome<null>> {
-  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
-    return { ok: false, error: "You do not own this calendar." };
-  }
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  if (!record) return { ok: false, error: "You do not own this calendar." };
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
-  const bookings = await deps.dt.bookings.get(input.id);
-  const booking = bookings.find((b) => b.id === input.bookingId);
+  const bookings = await deps.dt.bookings.getMany(resourceIdsOf(record));
+  const booking = Object.values(bookings).flat().find((b) => b.id === input.bookingId);
   if (!booking) return { ok: false, error: "That booking is not on this calendar." };
   // Written down first, so a booking that was paid for is never gone without its refund.
   await deps.payments.refundBooking(booking);
@@ -326,21 +351,34 @@ export async function cancelOwnedBooking(
 
 /**
  * Delete the calendar: the deltat resource (and everything on it) and the registry record. Whoever
- * paid for a time still ahead gets the money back.
+ * paid for a time still ahead gets the money back. With `onlyIfFree` it is refused instead while
+ * somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
   deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar"> },
-  input: { id: string; owner: string }
+  input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
-  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
-    return { ok: false, error: "You do not own this calendar." };
-  }
-  await deps.payments.refundCalendar(input.id);
-  await deps.dt.resources.delete(input.id);
-  // Again, for someone whose card went through while the calendar was being deleted.
-  await deps.payments.refundCalendar(input.id);
-  deps.registry.unregisterOwned(input.id, input.owner);
-  return { ok: true, value: null };
+  // In the queue a plan is saved in, so no table is added while its calendar goes.
+  return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    const ids = resourceIdsOf(record);
+    return whileClosing(ids, async (): Promise<Outcome<null>> => {
+      const busy = input.onlyIfFree ? await inUse(deps.dt, ids, (deps.now ?? Date.now)()) : null;
+      if (busy) {
+        return { ok: false, error: busy.why === "held" ? "Someone is booking a time on it right now." : "Someone has just booked a time on it." };
+      }
+      const refundAll = () => Promise.all(ids.map((id) => deps.payments.refundCalendar(id)));
+      await refundAll();
+      // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
+      for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
+      await deps.dt.resources.delete(input.id);
+      // Again, for someone whose card went through while the calendar was being deleted.
+      await refundAll();
+      deps.registry.unregisterOwned(input.id, input.owner);
+      return { ok: true, value: null };
+    });
+  });
 }
 
 export { MAX_PUBLIC_BOOKABLES };

@@ -3,6 +3,8 @@ import { z } from "zod";
 import { dateRangeInZone } from "../examples/builder/schedule";
 import { HORIZON_DAYS, type Outcome } from "./bookable-service";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
+import type { FloorItem } from "./floor-plan";
+import { freeAtEach, isPlace, timesBetween, turnoverMs } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
 import { sliceIntoSlots, slotReadStart, type Slot } from "./slots";
 
@@ -20,9 +22,14 @@ export const MAX_SEARCH_DAYS = 7;
 export const MAX_RESULTS = 20;
 /** Free times named per calendar. The rest are counted; its page shows them all. */
 export const SLOTS_PER_RESULT = 6;
-/** One read of free time covers this many calendars, and a search makes at most four. */
+/** Tables or seats named per free time. The rest are counted. */
+export const SPOTS_PER_SLOT = 3;
+/** One read of free time covers this many calendars. */
 const READ_TOGETHER = 50;
 export const MAX_LOOKED_AT = 200;
+/** A restaurant is one calendar but a read for every table, so a search has a budget of reads as well. */
+export const MAX_READS = 1_200;
+const READS_TOGETHER = 300;
 
 const DAY_MS = 86_400_000;
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
@@ -39,6 +46,8 @@ export const SearchInput = z
     kind: z.enum(KIND_FILTERS, `Pick a kind from the list: ${KIND_FILTERS.join(", ")}.`).nullable(),
     /** The most one slot may cost, in the calendar's own currency. 0 finds only what is free; null, any price. */
     maxPriceCents: z.number("The price is a number.").int("The price is in whole cents.").min(0, "A price is 0 or more.").max(100_000_000, "That price is too high.").nullable(),
+    /** How many people one table or seat has to be for. Calendars without a plan do not say, so they stay in. */
+    people: z.number("The people are a whole number.").int("The people are a whole number.").min(1, "Search for at least one person.").max(1_000, "That is too many people.").nullable().default(null),
     /** The first day. null: today, where the calendar is. */
     day: z.iso.date("A day is written YYYY-MM-DD.").nullable(),
     days: z.number("The days are a whole number.").int("The days are a whole number.").min(1, "Search at least one day.").max(MAX_SEARCH_DAYS, `Search at most ${MAX_SEARCH_DAYS} days at once.`),
@@ -50,6 +59,14 @@ export const SearchInput = z
 
 export type SearchQuery = z.infer<typeof SearchInput>;
 
+/** A table or seat, with its own booking page at /b/<id>. */
+export type Spot = Pick<FloorItem, "id" | "name" | "people"> & { readonly priceCents: number | null };
+
+export interface FreeSlot extends Slot {
+  /** On a calendar with a plan: which fitting tables or seats are free then. Null where the calendar itself is booked. */
+  readonly spots: { readonly free: number; readonly first: readonly Spot[] } | null;
+}
+
 export interface SearchHit {
   readonly id: string;
   /** Written by the calendar's owner, as is `place`. */
@@ -59,13 +76,15 @@ export interface SearchHit {
   readonly km: number;
   readonly timezone: string;
   readonly slotMinutes: number;
-  /** Per slot; null is free of charge. */
+  /** Per slot, the lowest where tables or seats cost different amounts; null is free of charge. */
   readonly priceCents: number | null;
+  /** Some of its fitting tables or seats cost more than that. */
+  readonly pricesDiffer: boolean;
   readonly currency: string;
   /** The owner answers each request, so nothing is booked at once. */
   readonly takesRequests: boolean;
   /** The first free times in the window, soonest first. Never empty. */
-  readonly slots: readonly Slot[];
+  readonly slots: readonly FreeSlot[];
   /** Free times in the window beyond those. */
   readonly moreSlots: number;
 }
@@ -101,19 +120,76 @@ function inReach(query: SearchQuery, now: number): Outcome<null> {
   return { ok: true, value: null };
 }
 
-async function hitsAmong(deps: SearchDeps, near: readonly ListedNear[], query: SearchQuery, now: number): Promise<SearchHit[]> {
-  const asked = near.map((found) => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
-  const ends = asked.flatMap(({ windows }) => windows.map((w) => w.end));
+/** A calendar near enough, with the tables or seats on it that fit the question. `spots` is null without a plan. */
+interface Candidate extends ListedNear {
+  readonly spots: readonly Spot[] | null;
+}
+
+const idsOf = ({ record, spots }: Candidate): string[] => [record.id, ...(spots ?? []).map((s) => s.id)];
+
+/** The calendar as a candidate, or nothing when neither it nor any table on it fits the price and the people. */
+function candidate(found: ListedNear, { maxPriceCents, people }: SearchQuery): Candidate[] {
+  const { record } = found;
+  const affordable = (cents: number | null) => maxPriceCents === null || (cents ?? 0) <= maxPriceCents;
+  if (!record.floor) return affordable(record.priceCents) ? [{ ...found, spots: null }] : [];
+  const spots = record.floor.items
+    .map(({ id, name, people, priceCents }): Spot => ({ id, name, people, priceCents: priceCents ?? record.priceCents }))
+    .filter((s) => affordable(s.priceCents) && s.people >= (people ?? 1))
+    // The smallest that fits first, so two people are not offered the table for ten.
+    .sort((a, b) => a.people - b.people);
+  return spots.length > 0 ? [{ ...found, spots }] : [];
+}
+
+/** Groups to read together, nearest first, within the budget. A calendar that does not fit any more ends it. */
+function readsOf(matching: readonly Candidate[]): Candidate[][] {
+  const groups: Candidate[][] = [];
+  let [reads, together] = [0, 0];
+  for (const one of matching.slice(0, MAX_LOOKED_AT)) {
+    const cost = idsOf(one).length;
+    if (reads + cost > MAX_READS) break;
+    const group = groups.at(-1);
+    if (group && group.length < READ_TOGETHER && together + cost <= READS_TOGETHER) {
+      group.push(one);
+      together += cost;
+    } else {
+      groups.push([one]);
+      together = cost;
+    }
+    reads += cost;
+  }
+  return groups;
+}
+
+/** A calendar with the asked hours of the asked days there. */
+interface Asked extends Candidate {
+  readonly windows: readonly Slot[];
+}
+
+function freeSlots({ record, spots, windows }: Asked, free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  if (!isPlace(record) || !spots) return sliceIntoSlots(free[record.id] ?? [], record.slotMinutes * 60_000, now).map((s) => ({ ...s, spots: null }));
+  const byId = new Map(spots.map((s) => [s.id, s]));
+  const times = windows.flatMap((w) => timesBetween(record, Math.max(now, w.start), w.end));
+  return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) =>
+    ids.length === 0 ? [] : [{ ...time, spots: { free: ids.length, first: ids.slice(0, SPOTS_PER_SLOT).flatMap((id) => byId.get(id) ?? []) } }]
+  );
+}
+
+async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
+  const asked = near.map((found): Asked => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
+  const ends = asked.flatMap(({ record, windows }) => windows.map((w) => w.end + (isPlace(record) ? turnoverMs(record) : 0)));
   const free = await deps.dt.availability.getMany({
-    resourceIds: asked.map(({ record }) => record.id),
+    resourceIds: asked.flatMap(idsOf),
     start: slotReadStart(now),
     end: Math.max(now, ...ends),
   });
-  return asked.flatMap(({ record, listing, km, windows }) => {
-    const slots = sliceIntoSlots(free[record.id] ?? [], record.slotMinutes * 60_000, now)
+  return asked.flatMap((one) => {
+    const { record, listing, km, windows, spots } = one;
+    const slots = freeSlots(one, free, now)
       .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
       .sort((a, b) => a.start - b.start);
     if (slots.length === 0) return [];
+    const prices = spots ? spots.map((s) => s.priceCents ?? 0) : [record.priceCents ?? 0];
+    const lowest = Math.min(...prices);
     return [
       {
         id: record.id,
@@ -123,7 +199,8 @@ async function hitsAmong(deps: SearchDeps, near: readonly ListedNear[], query: S
         km,
         timezone: record.timezone,
         slotMinutes: record.slotMinutes,
-        priceCents: record.priceCents,
+        priceCents: lowest || null,
+        pricesDiffer: prices.some((p) => p !== lowest),
         currency: record.currency,
         takesRequests: record.bookingMode === "request",
         slots: slots.slice(0, SLOTS_PER_RESULT),
@@ -141,25 +218,26 @@ export async function searchCalendars(deps: SearchDeps, input: unknown): Promise
   const reach = inReach(query, now);
   if (!reach.ok) return reach;
 
-  const { kind, maxPriceCents } = query;
+  const { kind } = query;
   const matching = deps.registry
     .listedNear({ lat: query.lat, lon: query.lon }, query.km)
     .filter(({ listing }) => kind === null || kindMatches(listing.kind, kind))
-    .filter(({ record }) => maxPriceCents === null || (record.priceCents ?? 0) <= maxPriceCents);
+    .flatMap((found) => candidate(found, query));
 
   // Nearest first, a group at a time, until the list is full: most searches need one read.
   const hits: SearchHit[] = [];
-  for (let from = 0; from < Math.min(matching.length, MAX_LOOKED_AT); from += READ_TOGETHER) {
-    const found = await hitsAmong(deps, matching.slice(from, Math.min(from + READ_TOGETHER, MAX_LOOKED_AT)), query, now).catch((err: unknown) => {
+  let lookedAt = 0;
+  for (const group of readsOf(matching)) {
+    const found = await hitsAmong(deps, group, query, now).catch((err: unknown) => {
       console.error("search could not read free time:", err);
       return null;
     });
     if (found === null) return { ok: false, error: "The free times could not be read just now. Try again." };
     hits.push(...found);
-    const lookedAt = Math.min(from + READ_TOGETHER, matching.length);
-    if (hits.length >= MAX_RESULTS) return done(hits, matching.length - lookedAt);
+    lookedAt += group.length;
+    if (hits.length >= MAX_RESULTS) break;
   }
-  return done(hits, Math.max(0, matching.length - MAX_LOOKED_AT));
+  return done(hits, matching.length - lookedAt);
 }
 
 const done = (hits: readonly SearchHit[], beyond: number): Outcome<SearchResult> => ({

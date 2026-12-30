@@ -4,6 +4,7 @@ import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
 import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
+import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 
@@ -242,7 +243,9 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     async approve({ requestId, owner }) {
       const found = owned(requestId, owner);
       if (!found) return fail("No such request on a calendar you own.");
-      const { request } = found;
+      const { request, record } = found;
+      // Asked for before the owner drew a plan. Booking the calendar itself would close every table.
+      if (record.floor) return fail("This calendar has a floor plan now, so people book a table or seat. Decline the request and send its booking link instead.");
       const status = effectiveStatus(request, now());
       if (status !== "pending") return fail(`That request is already ${status}.`);
       if (approving.has(requestId)) return fail("That request is already being approved.");
@@ -255,6 +258,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         if (!hold) {
           deps.store.decide(requestId, { status: "unavailable", decidedAt: now() });
           return fail("That time was taken after the request came in, so nothing was booked. The request now shows as unavailable.");
+        }
+        if (takenAway(deps.registry, request.calendarId)) {
+          await deps.dt.holds.release(hold.id).catch(() => {});
+          return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }
         const outcome = await commitAndConfirm(deps.dt, {
           resourceId: request.calendarId,

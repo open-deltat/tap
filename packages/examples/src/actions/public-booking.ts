@@ -14,6 +14,8 @@ import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
 import { createHoldBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
+import { readPlaceDay } from "../lib/place-service";
+import type { PlaceTime } from "../lib/place-times";
 import { slotReadStart } from "../lib/slots";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
@@ -54,6 +56,11 @@ export async function getPublicOpenTime(id: string): Promise<{ horizonDays: numb
   const now = Date.now();
   const spans = await service.listSlots(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
   return { horizonDays: service.HORIZON_DAYS, spans };
+}
+
+/** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */
+export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]> {
+  return readPlaceDay(deps, id, day);
 }
 
 export async function holdPublicSlot(

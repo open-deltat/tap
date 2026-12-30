@@ -2,8 +2,12 @@
 // render, the schedule in the browser for every read after it. A function exported from a
 // "use client" file cannot be called on the server.
 
+import type { BookingWithWho } from "@open-deltat/examples/lib/booking-details";
+
 export interface LiveBooking {
   id: string;
+  /** What is booked: the calendar, or a table or seat on its plan. */
+  resourceId: string;
   start: number;
   end: number;
   /** Who booked, from booking-details (never the kernel); null when no one is on record. */
@@ -12,8 +16,9 @@ export interface LiveBooking {
 }
 
 /** The owner's view of a booking from the calendar read: time from the kernel, person from booking-details. */
-export const liveBooking = (b: { id: string; start: number; end: number; who: { name: string; email: string | null } | null }): LiveBooking => ({
+export const liveBooking = (b: BookingWithWho): LiveBooking => ({
   id: b.id,
+  resourceId: b.resourceId,
   start: b.start,
   end: b.end,
   name: b.who?.name ?? null,

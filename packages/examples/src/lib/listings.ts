@@ -47,6 +47,13 @@ export const LISTING_KINDS = {
     label: "Food",
     kinds: { "food/restaurant-table": "Restaurant table" },
   },
+  culture: {
+    label: "Cinema and theatre",
+    kinds: {
+      "culture/cinema-seat": "Cinema seat",
+      "culture/theatre-seat": "Theatre seat",
+    },
+  },
   service: {
     label: "Services",
     kinds: {

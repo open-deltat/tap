@@ -1,6 +1,7 @@
 import { HORIZON_DAYS, ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { MAX_BUFFER_MINUTES, MAX_CAPACITY, MAX_CALENDARS_PER_OWNER } from "./my-calendars";
 import { DISPLAY_NAMES, DISPLAYS, NOT_YET } from "./calendar-displays";
+import { restaurantPlan, screenPlan } from "./example-plans";
 import type { ExampleId } from "../examples/config";
 import type { DaySchedule } from "../actions/schedule-window";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -53,14 +54,20 @@ export interface ExampleGuide {
 
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
-/** A seed schedule as create_calendar's weekly_hours. No example is open past midnight in one block. */
-const weeklyHours = (schedule: DaySchedule): WeeklyHours =>
-  Object.fromEntries(
+const MIDNIGHT = 24 * 60;
+
+/** A seed schedule as create_calendar's weekly_hours. A block past midnight is two: the rest is the next day's. */
+const weeklyHours = (schedule: DaySchedule): WeeklyHours => {
+  const blocks = (dow: number) => (schedule[dow] ?? []).map((s) => ({ from: s.h * 60 + s.m, to: s.h * 60 + s.m + s.dur }));
+  return Object.fromEntries(
     DAY_NAMES.flatMap((day, dow) => {
-      const shows = schedule[dow];
-      return shows?.length ? [[day, shows.map((s) => ({ from: hhmm(s.h * 60 + s.m), to: hhmm(s.h * 60 + s.m + s.dur) }))]] : [];
+      const fromDayBefore = blocks((dow + 6) % 7).filter((b) => b.to > MIDNIGHT).map((b) => ({ from: 0, to: b.to - MIDNIGHT }));
+      const own = blocks(dow).map((b) => ({ from: b.from, to: Math.min(b.to, MIDNIGHT) }));
+      const all = [...fromDayBefore, ...own];
+      return all.length ? [[day, all.map((b) => ({ from: hhmm(b.from), to: hhmm(b.to) }))]] : [];
     })
   );
+};
 
 /** The builder's week shape (dow -> [{start, end}]) as weekly_hours. */
 const fromWeek = (week: WeekHours): WeeklyHours =>
@@ -80,30 +87,27 @@ const create = (args: Record<string, unknown>): GuideStep => ({ tool: "create_ca
 const seats = (rows: readonly unknown[], numbers: readonly unknown[]) => rows.length * numbers.length;
 
 function restaurantGuide(): ExampleGuide {
-  const tables = restaurant.SECTIONS.flatMap((s) => s.tables);
-  const bySize = [...new Set(tables.map((t) => t.maxGuests))].sort((a, b) => a - b).map((size) => ({
-    size,
-    count: tables.filter((t) => t.maxGuests === size).length,
-  }));
-  const hours = weeklyHours(restaurant.SERVICE_HOURS);
-  const common = { slot_minutes: restaurant.SEATING_MINUTES, buffer_minutes: restaurant.TURNOVER_MINUTES, weekly_hours: hours };
   return {
     example: "restaurant",
     title: "Restaurant tables",
     what: `${restaurant.NAME}: tables of different sizes in three rooms, plus a walk-up bar.`,
     organised: [
-      `The restaurant is the top calendar; each room is a calendar under it (${restaurant.SECTIONS.map((s) => s.name).join(", ")}).`,
-      ...restaurant.SECTIONS.map((s) => `${s.name}: one calendar per table, ${s.tables.map((t) => `${t.name} for ${t.maxGuests}`).join(", ")}.`),
-      `The bar is one calendar with ${restaurant.BAR.capacity} places, not ${restaurant.BAR.capacity} tables: a party takes as many places as it has guests.`,
+      "The restaurant is one calendar with a floor plan. Every table on it is booked by itself and shares the restaurant's hours.",
+      ...restaurant.SECTIONS.map((s) => `${s.name}, a label on the plan: ${s.tables.map((t) => `${t.name} for ${t.maxGuests}`).join(", ")}.`),
+      `The bar is a label with a row of ${restaurant.BAR.capacity} stools, each for one person.`,
     ],
     settings: `${restaurant.SEATING_MINUTES}-minute seatings, ${restaurant.TURNOVER_MINUTES} minutes to reset a table, open every day 11:00 to 22:00.`,
     mcp_can_build: "partly",
     steps: [
-      ...bySize.map(({ size, count }) => create({ name: `Tables for ${size}`, capacity: count, ...common })),
-      create({ name: restaurant.BAR.name, capacity: restaurant.BAR.capacity, ...common }),
+      create({
+        name: restaurant.NAME,
+        slot_minutes: restaurant.SEATING_MINUTES,
+        buffer_minutes: restaurant.TURNOVER_MINUTES,
+        weekly_hours: weeklyHours(restaurant.SERVICE_HOURS),
+        floor_plan: restaurantPlan(),
+      }),
     ],
-    cannot_yet:
-      "The MCP cannot build rooms above the tables yet (sub-calendars), so the steps group identical tables into one calendar per size, with capacity as the number of such tables. Picking one specific table, and closing one table for an evening, are not possible through the MCP yet.",
+    cannot_yet: "One booking takes one table or stool: a party at the bar books its stools one by one. Closing one table for an evening is not possible yet.",
   };
 }
 
@@ -192,8 +196,24 @@ function hotelGuide(): ExampleGuide {
   };
 }
 
-/** A venue sold seat by seat: one calendar per seat, grouped under sections. */
-function seatMapGuide(example: ExampleId, title: string, what: string, organised: string[], settings: string, minutes: number): ExampleGuide {
+/** One seat per booking; everything else a seat map needs is there. */
+const ONE_SEAT_EACH = "One booking takes one seat, so friends who sit together book one after the other.";
+
+/** Every screen of the cinema: its own calendar, its own showings, the same seats. */
+const screenSteps = (screens: typeof cinema.SCREENS): GuideStep[] =>
+  screens.map((s, i) =>
+    create({
+      name: `Screen ${i + 1}: ${s.film}`,
+      slot_minutes: cinema.RUNTIME,
+      buffer_minutes: cinema.BUFFER_MINUTES,
+      price: { amount: s.price },
+      weekly_hours: weeklyHours(cinema.showtimes(s.firstShow)),
+      floor_plan: screenPlan(),
+    })
+  );
+
+/** A venue whose show is longer than the longest booking. */
+function longShowGuide(example: ExampleId, title: string, what: string, organised: string[], settings: string, minutes: number): ExampleGuide {
   return {
     example,
     title,
@@ -202,9 +222,7 @@ function seatMapGuide(example: ExampleId, title: string, what: string, organised
     settings,
     mcp_can_build: "no",
     steps: [],
-    cannot_yet: `The MCP cannot build this shape yet: a seat map is a calendar per seat under sections (sub-calendars), and a ${minutes}-minute ${
-      slotFits(minutes) ? "booking fits" : "booking does not fit the slot lengths"
-    }. Use a single calendar with capacity if people do not need to choose their seat.`,
+    cannot_yet: `The seats can be drawn as a floor plan, but ${minutes} minutes is not one of the slot lengths (${ALLOWED_SLOT_MINUTES.join(", ")}).`,
   };
 }
 
@@ -250,7 +268,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     cannot_yet: `The MCP cannot build this shape yet: it needs sections under tiers (sub-calendars), more than ${MAX_CALENDARS_PER_OWNER} calendars, capacities above ${MAX_CAPACITY}, and ${stadium.EVENT_DUR}-minute bookings.`,
   }),
   airline: () =>
-    seatMapGuide(
+    longShowGuide(
       "airline",
       "Flight seats",
       `${airline.FLIGHTS.length} flights, each sold seat by seat.`,
@@ -262,7 +280,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
       airline.FLIGHTS[0].durationMinutes
     ),
   theater: () =>
-    seatMapGuide(
+    longShowGuide(
       "theater",
       "Theater seats",
       `${theater.NAME}: seats in three sections, sold per performance.`,
@@ -273,27 +291,29 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
       `${theater.SHOW_MINUTES}-minute performances on a weekly grid, ${theater.BUFFER_MINUTES} minutes between them.`,
       theater.SHOW_MINUTES
     ),
-  cinema: () =>
-    seatMapGuide(
-      "cinema",
-      "Movie seats",
-      `${cinema.NAME}: ${cinema.SCREENS.length} screens, each with its own film and showtimes.`,
-      [
-        "The cinema is the top calendar; each screen is a calendar under it, with its own showtimes; each seat is a calendar under its screen.",
-        `Every screen: rows ${cinema.SEAT_ROWS.join(", ")}, seats 1 to ${cinema.SEAT_NUMBERS.length} (${seats(cinema.SEAT_ROWS, cinema.SEAT_NUMBERS)} seats).`,
-      ],
-      `${cinema.RUNTIME}-minute showings, ${cinema.BUFFER_MINUTES} minutes to clean between them.`,
-      cinema.RUNTIME
-    ),
-  live: () =>
-    seatMapGuide(
-      "live",
-      "Seats that update live",
-      `One screen of ${live.REUSED_VENUE}, shown twice: a held seat appears on the other view at once.`,
-      [`The same shape as the cinema: a screen with rows ${live.SEAT_ROWS.join(", ")} and seats 1 to ${live.SEAT_NUMBERS.length}, one calendar per seat.`],
-      "Holds and bookings show up for everyone looking, the moment they happen.",
-      live.RUNTIME
-    ),
+  cinema: () => ({
+    example: "cinema",
+    title: "Movie seats",
+    what: `${cinema.NAME}: ${cinema.SCREENS.length} screens, each with its own film and showtimes.`,
+    organised: [
+      "One calendar per screen, open only during its showings, with a floor plan. Every seat on it is booked by itself.",
+      `Every screen: rows ${cinema.SEAT_ROWS.join(", ")}, seats 1 to ${cinema.SEAT_NUMBERS.length} (${seats(cinema.SEAT_ROWS, cinema.SEAT_NUMBERS)} seats).`,
+    ],
+    settings: `${cinema.RUNTIME}-minute showings, ${cinema.BUFFER_MINUTES} minutes to clean between them.`,
+    mcp_can_build: "partly",
+    steps: screenSteps(cinema.SCREENS),
+    cannot_yet: `${ONE_SEAT_EACH} The screens are calendars side by side, with no page for the whole cinema.`,
+  }),
+  live: () => ({
+    example: "live",
+    title: "Seats that update live",
+    what: `One screen of ${live.REUSED_VENUE}, shown twice: a held seat appears on the other view at once.`,
+    organised: [`The same shape as the cinema: one calendar with rows ${live.SEAT_ROWS.join(", ")} and seats 1 to ${live.SEAT_NUMBERS.length} on its floor plan.`],
+    settings: "On the example, holds and bookings show up for everyone looking the moment they happen.",
+    mcp_can_build: "partly",
+    steps: screenSteps(cinema.SCREENS.slice(0, 1)),
+    cannot_yet: `The booking page of a created calendar looks again every few seconds instead. ${ONE_SEAT_EACH}`,
+  }),
 };
 
 export function calendarGuide() {
@@ -303,7 +323,8 @@ export function calendarGuide() {
     choosing: [
       "Make separate calendars when people choose which one they want (a named practitioner, a specific room), or when the things are not interchangeable.",
       `Use one calendar with capacity when the places are identical and people only need one of them: a class of 12 is capacity 12, five identical e-bikes are capacity 5 (up to ${MAX_CAPACITY}).`,
-      "The examples on delt.at also use calendars under calendars (a restaurant above its rooms above its tables). The MCP cannot build that yet; each example below says what it builds instead.",
+      "Use one calendar with a floor_plan when people pick their own table, seat or spot: a restaurant is one calendar, a cinema is one per screen. Each table or seat on the plan is booked by itself, and all of them share the calendar's hours, slot length and turnover.",
+      "The examples on delt.at also use calendars under calendars (a studio above its classes). The MCP cannot build that yet; each example below says what it builds instead.",
     ],
     turnover: `buffer_minutes keeps time free after each booking, for cleaning, resetting a table or charging (0 to ${MAX_BUFFER_MINUTES} minutes).`,
     hours_and_time_zones: `weekly_hours are in the calendar's own time zone, an IANA name; use the business's own (the steps below use ${ZONE}). They are written for the next ${HORIZON_DAYS} days. Without weekly_hours a calendar is open Monday to Friday, 09:00 to 17:00. The slot length is ${ALLOWED_SLOT_MINUTES.join(", ")} minutes; the booking link offers slots of that length inside the opening hours.`,
@@ -330,7 +351,7 @@ export function calendarGuide() {
       not_yet: NOT_YET,
     },
     changing_and_undoing:
-      "update_calendar changes a calendar's name, hours, slot length, places, turnover or whether it takes requests; bookings already made stay. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
+      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
     limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { dayKeyIn, firstOpenDay, keyOfPickerDate, noFreeTimesMessage, pickerDateOf, slotsByDay } from "./open-days";
+import type { Place } from "@open-deltat/examples/lib/place-times";
+import { dayKeyIn, firstOpenDay, keyOfPickerDate, noFreeTimesMessage, pickerDateOf, placeTimesByDay, slotsByDay } from "./open-days";
 
 // A calendar open only Monday and Tuesday 10:00 to 12:00 read as "nothing available": the page
 // opened on today (a closed Saturday) and every date in the month looked the same. Which days are
@@ -33,6 +34,28 @@ describe("days from the availability read", () => {
   test("the day is the calendar's, not the viewer's: 23:30 in Berlin is still that Berlin day", () => {
     const late = Date.UTC(2036, 0, 7, 22, 30); // Monday 23:30 Berlin, already Tuesday in UTC
     expect(dayKeyIn(late, TZ)).toBe("2036-01-07");
+  });
+});
+
+describe("the times of a place", () => {
+  const daily = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, [{ start: "00:00", end: "24:00" }]]));
+  const place: Place = {
+    id: "p", name: "Night kitchen", requireLoginToBook: true, timezone: TZ, week: daily, slotMinutes: 90, priceCents: null, currency: "EUR",
+    createdAt: 0, display: "appointments", bookingMode: "instant", listing: null, partOf: null,
+    floor: { width: 10, height: 10, items: [], marks: [], turnoverMinutes: 15, revision: 1 },
+  };
+  const always = [{ start: NOW, end: NOW + 72 * HOUR }];
+
+  test("open around the clock, a day has the same times whenever the page is opened", () => {
+    const [early, later] = [0, 5 * HOUR + 7 * 60_000].map((after) => placeTimesByDay(place, always, NOW + after, 2).get("2036-01-06"));
+    expect(early?.length).toBe(13);
+    expect(later).toEqual(early);
+  });
+
+  test("a time that deltat does not have open is not offered, and none that has begun", () => {
+    const times = [...placeTimesByDay(place, [{ start: NOW, end: NOW + 4 * HOUR }], NOW, 2).values()].flat();
+    expect(times.length).toBeGreaterThan(0);
+    expect(times.every((t) => t.start >= NOW && t.end <= NOW + 4 * HOUR)).toBe(true);
   });
 });
 

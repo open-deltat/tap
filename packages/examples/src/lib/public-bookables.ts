@@ -4,6 +4,7 @@ import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
+import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
 
@@ -47,7 +48,18 @@ export interface BookableRecord {
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
   readonly listing: Listing | null;
+  /** The tables or seats people pick from, as they stand in the room. null: the calendar itself is what they book. */
+  readonly floor: FloorPlan | null;
+  /**
+   * Set on the record of one table or seat: the calendar whose plan it is on. Such a record is never
+   * stored. It is the calendar's own rules under the item's id, name and price, so whatever holds,
+   * books or pays by an id works for a table as it does for a calendar.
+   */
+  readonly partOf: string | null;
 }
+
+/** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
+export const resourceIdsOf = (record: BookableRecord): string[] => [record.id, ...(record.floor?.items ?? []).map((i) => i.id)];
 
 export const BOOKING_MODES = ["instant", "request"] as const;
 export type BookingMode = (typeof BOOKING_MODES)[number];
@@ -58,7 +70,7 @@ export const isBookingMode = (value: unknown): value is BookingMode =>
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -79,6 +91,13 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  /** Checked once, on load. */
+  readonly floor?: FloorPlan;
+  /**
+   * The revision of the plan that was taken away last. The next plan counts on from it, or a drawing
+   * made from the old one would pass for one made from the new.
+   */
+  readonly removedFloorRevision?: number;
 }
 
 interface RegistryFile {
@@ -106,16 +125,17 @@ export interface BookableRegistry {
     bookingMode?: BookingMode;
     display?: Display;
   }): { record: BookableRecord; manageKey: string };
+  /** A calendar, or one table or seat on a calendar's plan (`partOf`). */
   get(id: string): BookableRecord | undefined;
-  /** Every bookable, for jobs that keep all of them current (the open-hours roll-forward). */
+  /** Every calendar, for jobs that keep all of them current (the open-hours roll-forward). */
   list(): BookableRecord[];
   /** Every bookable a signed-in principal created, newest first. */
   listOwned(owner: string): BookableRecord[];
   /** The calendars their owners listed for search within `km` of a point, nearest first. */
   listedNear(center: LatLon, km: number): ListedNear[];
-  /** The record if this principal owns it, otherwise undefined. Authorization for owned calendars. */
+  /** The calendar if this principal owns it, otherwise undefined. A table or seat is managed through its calendar. */
   authorizeOwner(id: string, owner: string): BookableRecord | undefined;
-  /** Whose calendar it is, for paying them. Never sent to a client. Undefined for the old anonymous ones. */
+  /** Whose calendar or table it is, for paying them. Never sent to a client. Undefined for the old anonymous ones. */
   ownerOf(id: string): string | undefined;
   /** Owner-gated update of the presentation fields. Returns the updated record, or undefined if not owned. */
   updateOwned(
@@ -132,8 +152,14 @@ export interface BookableRegistry {
       display?: Display;
       /** null takes the calendar out of search and deletes its place. */
       listing?: Listing | null;
+      /** null goes back to booking the calendar itself. */
+      floor?: FloorPlan | null;
     }
   ): BookableRecord | undefined;
+  /** The number the calendar's next plan gets. No two plans of one calendar have the same, also after one was taken away. */
+  nextFloorRevision(id: string): number;
+  /** How many tables and seats are on plans: this owner's, and everybody's. */
+  floorItems(owner: string): { owned: number; all: number };
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
   unregisterOwned(id: string, owner: string): boolean;
   /** The record if this key owns it, otherwise undefined. The single authorization point. */
@@ -159,7 +185,8 @@ function isStoredRecord(value: unknown): value is StoredRecord {
     typeof r.createdAt === "number" &&
     typeof r.keyHash === "string" &&
     (r.owner === undefined || typeof r.owner === "string") &&
-    (r.bookingMode === undefined || isBookingMode(r.bookingMode))
+    (r.bookingMode === undefined || isBookingMode(r.bookingMode)) &&
+    (r.removedFloorRevision === undefined || typeof r.removedFloorRevision === "number")
   );
 }
 
@@ -176,6 +203,11 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
     return new Map(
       records
         .filter(isStoredRecord)
+        .map((r) => {
+          const floor = readFloorPlan(r.floor) ?? undefined;
+          if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
+          return { ...r, floor };
+        })
         .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
     );
   } catch {
@@ -186,6 +218,7 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
 function toPublic({
   keyHash: _keyHash,
   owner: _owner,
+  removedFloorRevision: _removedFloorRevision,
   priceCents,
   currency,
   week,
@@ -193,6 +226,7 @@ function toPublic({
   bookingMode,
   display,
   listing,
+  floor,
   ...record
 }: StoredRecord): BookableRecord {
   return {
@@ -205,6 +239,24 @@ function toPublic({
     bookingMode: bookingMode ?? "instant",
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     listing: isListing(listing) ? listing : null,
+    floor: floor ?? null,
+    partOf: null,
+  };
+}
+
+/** One table or seat of a calendar, as something to book. */
+function itemRecord(stored: StoredRecord, itemId: string): BookableRecord | undefined {
+  const calendar = toPublic(stored);
+  const item = calendar.floor?.items.find((i) => i.id === itemId);
+  if (!item) return undefined;
+  return {
+    ...calendar,
+    id: item.id,
+    name: `${calendar.name}, ${item.name}`,
+    priceCents: item.priceCents ?? calendar.priceCents,
+    listing: null,
+    floor: null,
+    partOf: calendar.id,
   };
 }
 
@@ -225,10 +277,16 @@ export function openBookableRegistry(
     geoGrid([...records.values()].flatMap(({ id, listing }) => (isListing(listing) ? [{ id, lat: listing.lat, lon: listing.lon }] : [])));
   const map: { grid: ReturnType<typeof listedGrid> | null } = { grid: null };
 
+  // Which calendar each table or seat is on, by its id. Built and dropped the same way.
+  const items: { calendarOf: ReadonlyMap<string, StoredRecord> | null } = { calendarOf: null };
+  const calendarOfItem = (id: string): StoredRecord | undefined =>
+    (items.calendarOf ??= new Map([...records.values()].flatMap((r) => (r.floor?.items ?? []).map((i) => [i.id, r] as const)))).get(id);
+
   // Write to a sibling then rename. A crash during a direct writeFileSync truncates the file first,
   // which would lose every bookable at once rather than the one being written.
   const flush = (): void => {
     map.grid = null;
+    items.calendarOf = null;
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;
@@ -276,7 +334,9 @@ export function openBookableRegistry(
 
     get(id) {
       const record = records.get(id);
-      return record && toPublic(record);
+      if (record) return toPublic(record);
+      const calendar = calendarOfItem(id);
+      return calendar && itemRecord(calendar, id);
     },
 
     list() {
@@ -304,7 +364,18 @@ export function openBookableRegistry(
       return record && record.owner === owner ? toPublic(record) : undefined;
     },
 
-    ownerOf: (id) => records.get(id)?.owner,
+    ownerOf: (id) => (records.get(id) ?? calendarOfItem(id))?.owner,
+
+    nextFloorRevision(id) {
+      const record = records.get(id);
+      return (record?.floor?.revision ?? record?.removedFloorRevision ?? 0) + 1;
+    },
+
+    floorItems(owner) {
+      const count = (of: readonly StoredRecord[]) => of.reduce((n, r) => n + (r.floor?.items.length ?? 0), 0);
+      const all = [...records.values()];
+      return { owned: count(all.filter((r) => r.owner === owner)), all: count(all) };
+    },
 
     updateOwned(id, owner, patch) {
       const record = records.get(id);
@@ -320,6 +391,8 @@ export function openBookableRegistry(
         ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
+        ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+        ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };
       records.set(id, updated);
       flush();

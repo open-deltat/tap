@@ -1,6 +1,6 @@
 import { createAutoPay, type AutoPay } from "../auto-pay";
 import type { CardPayments, CardSetupState } from "../card-payments";
-import { commitHold, holdSlot } from "../bookable-service";
+import { PAID_HOLD_TTL_MS, commitHold, holdSlot } from "../bookable-service";
 import { createPurchases, type PurchaseDeps, type Purchases } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSavedCardStore } from "../saved-cards";
@@ -12,6 +12,8 @@ import { ANNA, BEN, MIN, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 export const PRICE = 2_000;
 export const SELLER = "acct_owner";
+/** Holds are timed by the wall clock, which runs on while a test's own clock stands still. A slow computer gets a minute of that. */
+export const PAST_THE_HOLD_MS = PAID_HOLD_TTL_MS + MIN;
 
 type Card = { seller: string; amountCents: number; status: "reserved" | "charged" | "released"; refunded: boolean };
 

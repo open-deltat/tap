@@ -8,6 +8,7 @@ import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
+import { setFloorPlan } from "../lib/place-service";
 import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
 import { getSessionPrincipal } from "../lib/auth-session";
@@ -66,9 +67,15 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   if (!isBookingMode(mode)) return { ok: false, error: "Unknown booking mode." };
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
-  const updated = publicRegistry.updateOwned(id, o, { bookingMode: mode });
-  if (!updated) return { ok: false, error: "You do not own this calendar." };
-  return { ok: true, value: updated };
+  return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
+}
+
+/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). Taking a plan away again is only in set_floor_plan. */
+export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change the plan." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return setFloorPlan(deps, { id, owner: o, plan });
 }
 
 /** Let search find the calendar: what it is, the words for its place, and where that is (a city or coordinates). */

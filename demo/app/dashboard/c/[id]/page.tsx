@@ -1,11 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
+import { Armchair, ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { isPlace } from "@open-deltat/examples/lib/place-times";
 import { CardPayments } from "@/components/dashboard/card-payments";
+import { PlaceBookings } from "@/components/dashboard/place-bookings";
+import { FloorEditor } from "@/components/floor/floor-editor";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
@@ -31,6 +35,9 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode === "request" || requests.length > 0;
+  // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
+  const drawable = record.bookingMode === "instant";
+  const mcp = liveProtectedResourceMetadata();
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -59,7 +66,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
       <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
-        <TabsList className="w-full sm:w-auto">
+        <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
               <Inbox /> Requests
@@ -69,6 +76,11 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           <TabsTrigger value="bookings">
             <ListChecks /> Bookings
           </TabsTrigger>
+          {drawable ? (
+            <TabsTrigger value="floor">
+              <Armchair /> Floor plan
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="availability">
             <CalendarClock /> Availability
           </TabsTrigger>
@@ -84,14 +96,25 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
         ) : null}
 
         <TabsContent value="bookings" className="pt-2">
-          <LiveSchedule
-            calendarId={id}
-            timezone={record.timezone}
-            week={record.week}
-            initialBookings={bookings.map(liveBooking)}
-            initialHolds={holds}
-          />
+          {isPlace(record) ? (
+            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} />
+          ) : (
+            <LiveSchedule
+              calendarId={id}
+              timezone={record.timezone}
+              week={record.week}
+              initialBookings={bookings.map(liveBooking)}
+              initialHolds={holds}
+            />
+          )}
         </TabsContent>
+
+        {/* Kept while another tab is open, so that a half-drawn room is not lost by looking something up. */}
+        {drawable ? (
+          <TabsContent value="floor" forceMount className="pt-2 data-[state=inactive]:hidden">
+            <FloorEditor calendarId={id} floor={record.floor} priceLabel={price ?? "Free"} currency={record.currency} mcpUrl={mcp?.resource ?? null} />
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="availability" className="pt-2">
           <AvailabilityEditor

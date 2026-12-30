@@ -11,7 +11,7 @@ test("the owner's read shows each active hold's span and expiry, never its id", 
   const placed = await dt.holds.place({ resourceId: "cal1", start: T, end: T + 30 * MIN, expiresAt: T });
   const read = await getOwnedCalendar({ dt, registry, details }, { id: "cal1", owner: OWNER });
   if (!read.ok) throw new Error(read.error);
-  expect(read.value.holds).toEqual([{ start: T, end: T + 30 * MIN, expiresAt: T }]);
+  expect(read.value.holds).toEqual([{ resourceId: "cal1", start: T, end: T + 30 * MIN, expiresAt: T }]);
   expect(JSON.stringify(read.value)).not.toContain(placed.id);
 });
 
