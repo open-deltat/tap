@@ -71,11 +71,21 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
 }
 
-/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). Taking a plan away again is only in set_floor_plan. */
+/** Take the plan away, so that people book the calendar itself. `revision` is the plan the owner was looking at. */
+export async function removeFloorPlan(id: string, revision: number): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change the plan." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return setFloorPlan(deps, { id, owner: o, plan: null, revision });
+}
+
+/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). */
 export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change the plan." };
   if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  // Null would take the plan away, which removeFloorPlan does with the revision it needs.
+  if (plan === null) return { ok: false, error: "That is not a plan." };
   return setFloorPlan(deps, { id, owner: o, plan });
 }
 

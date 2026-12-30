@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, useTransition, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Copy, Loader2, Plus, RotateCw, Trash2, Undo2 } from "lucide-react";
-import { saveFloorPlan } from "@open-deltat/examples/actions/my-bookables";
+import { removeFloorPlan, saveFloorPlan } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
@@ -16,6 +16,7 @@ import {
   checkFloorPlan,
   type FloorPlan,
 } from "@open-deltat/examples/lib/floor-plan";
+import { AskFirst } from "@/components/dashboard/ask-first";
 import { cn } from "@/lib/utils";
 import {
   TABLES,
@@ -65,10 +66,10 @@ interface EditorProps {
 export function FloorEditor(props: EditorProps) {
   const [start, setStart] = useState<Draft | null>(() => (props.floor ? draftOf(props.floor) : null));
   if (!start) return <FloorStart mcpUrl={props.mcpUrl} onStart={setStart} />;
-  return <Drawing {...props} start={start} />;
+  return <Drawing {...props} start={start} onGone={() => setStart(null)} />;
 }
 
-function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps & { start: Draft }) {
+function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: EditorProps & { start: Draft; onGone: () => void }) {
   const router = useRouter();
   const [draft, setDraft] = useState(start);
   const [past, setPast] = useState<readonly Draft[]>([]);
@@ -158,6 +159,14 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
       setRevision(stored?.revision ?? 0);
       router.refresh();
     });
+  };
+
+  const takeAway = async () => {
+    const result = await removeFloorPlan(calendarId, revision);
+    if (!result.ok) return result;
+    router.refresh();
+    onGone();
+    return result;
   };
 
   const pointAt = (e: PointerEvent) => {
@@ -329,7 +338,21 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
 
         <div className="flex flex-col gap-4">
           {chosen.length === 0 ? (
-            <Room draft={draft} edit={edit} />
+            <>
+              <Room draft={draft} edit={edit} />
+              {saved ? (
+                <AskFirst
+                  label="Remove plan"
+                  question="Remove the plan for good? People then book one time for the whole calendar, not a table or seat."
+                  yes="Yes, remove it"
+                  run={takeAway}
+                />
+              ) : (
+                <Button variant="outline" size="sm" className="self-start max-sm:h-11" onClick={onGone}>
+                  Start again
+                </Button>
+              )}
+            </>
           ) : (
             <Selected
               // Fields start over for another selection.
