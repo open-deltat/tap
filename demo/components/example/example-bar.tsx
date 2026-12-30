@@ -5,7 +5,7 @@ import { ExampleMark } from "./example-mark";
 /** Above the booking page of an example, which looks like a real one and is not. */
 export const ExampleBar = ({ id }: { id: string }) => (
   <div className="border-b border-dt-line bg-dt-surface">
-    <div className="mx-auto flex min-h-12 w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 sm:px-6">
+    <div className="mx-auto flex min-h-12 w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 pt-2 sm:px-6 sm:pt-0">
       <p className="flex items-center gap-2.5 text-[13.5px] text-dt-ink-2">
         <ExampleMark />
         Only you see this page
