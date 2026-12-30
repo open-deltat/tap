@@ -121,7 +121,7 @@ function freeWithin({ free, slotMinutes }: NetworkListing, now: number): Network
 }
 
 /** What `body`, fetched from `address`, says. Null when it is no such document or speaks for another address. */
-export async function readDocument(body: string, address: string, now: number): Promise<ReadDocument | null> {
+export async function readDocument(body: string,address: string, now: number): Promise<ReadDocument | null> {
   const json = ((): unknown => {
     try {
       return JSON.parse(body);

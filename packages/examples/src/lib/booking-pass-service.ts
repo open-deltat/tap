@@ -461,7 +461,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         const expiresAt = Math.min(now() + HOLD_TTL_MS, pass.expiresAt);
         const placed = await deps.dt.holds.place({ resourceId: pass.calendarId, start, end, expiresAt }).catch(holdRefusalText);
         if (typeof placed === "string") return refuseAndGiveBack(placed);
-        if (takenAway(deps.registry, pass.calendarId)) {
+        if (await takenAway(deps, [pass.calendarId], { start, end })) {
           await deps.dt.holds.release(placed.id).catch(() => {});
           return refuseAndGiveBack(CHANGED_BY_OWNER);
         }

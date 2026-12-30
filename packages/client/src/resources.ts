@@ -11,15 +11,17 @@ export class Resources {
 
   /**
    * Create a single resource under an optional parent. `capacity` defaults to 1 (a booking takes the
-   * whole resource); a higher capacity lets that many bookings overlap. Use `createMany` for batches.
+   * whole resource); a higher capacity lets that many bookings overlap. `id` is made here when left
+   * out. Use `createMany` for batches.
    */
   async create(opts?: {
+    id?: string;
     parentId?: string | null;
     name?: string | null;
     capacity?: number;
     bufferAfter?: number | null;
   }): Promise<Resource> {
-    const id = ulid();
+    const id = opts?.id ?? ulid();
     const parentId = opts?.parentId ?? null;
     const name = opts?.name ?? null;
     const capacity = opts?.capacity ?? 1;

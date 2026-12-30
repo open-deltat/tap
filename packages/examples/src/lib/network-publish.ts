@@ -45,7 +45,7 @@ export interface PublishDeps {
 }
 
 type Published = BookableRecord & { readonly listing: Listing & { readonly website: string } };
-const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined;
+const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined && !record.notOpenYet;
 
 const tablesOf = (record: BookableRecord) => (record.floor?.items ?? []).map((i) => i.id);
 
@@ -77,7 +77,7 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
   const until = now + FREE_DAYS * DAY_MS;
   const records = registry.list().filter(isPublished).slice(0, MAX_LISTINGS);
   const shapes = (await inParts(records, (part) => Promise.all(part.map((r) => shapesOf(deps.dt, r, tablesOf(r)))))).flat(2);
-  const free: Record<string, Slot[]> = Object.assign({},...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
+  const free: Record<string, Slot[]> = Object.assign({}, ...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
   const signer = await importJWK(key, "EdDSA");
   if (!(signer instanceof CryptoKey)) throw new Error("The key for listings is not a key pair.");
   const listings = records.map((record): NetworkListing => {

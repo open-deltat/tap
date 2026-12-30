@@ -1,5 +1,5 @@
 import type { DeltaT } from "@open-deltat/client";
-import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
+import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry, type NotOpenYet } from "./public-bookables";
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
@@ -19,6 +19,7 @@ import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { BookingDetailsStore } from "./booking-details";
 import type { Cancelling } from "./cancelling";
+import type { StillTaken } from "./import/still-taken";
 import { keepAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
@@ -27,9 +28,10 @@ import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
-// Calendars are created only here (the website shows calendars, it never creates one), so they can be
-// changed and undone here too. Every write goes through the same owned-calendar path the dashboard
-// edits with, so a calendar made by an agent is the same thing the owner then manages on the site.
+// Calendars are created only here (the website creates none, except by bringing over an old calendar,
+// which also comes through here: lib/import), so they can be changed and undone here too. Every write
+// goes through the same owned-calendar path the dashboard edits with, so a calendar made by an agent
+// is the same thing the owner then manages on the site.
 //
 // Capacity and turnover are read back from the kernel, which is the only place they are kept.
 
@@ -48,7 +50,7 @@ const READ_FAILED = "That calendar could not be read just now. Try again.";
 const PLACE_BASED_ZONE = "Use a place-based zone such as Europe/Berlin.";
 
 /** IANA's place-based areas. Legacy names (CET, EST, US/Eastern, Etc/GMT+1) are refused: their rules are not a place's. */
-const ZONE_AREAS = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] as const;
+export const ZONE_AREAS = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] as const;
 
 export interface MyCalendarsDeps {
   dt: DeltaT;
@@ -60,6 +62,7 @@ export interface MyCalendarsDeps {
   payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
   meetings: Pick<MeetingService, "bookingCancelled">;
   cancelling: Pick<Cancelling, "cancel">;
+  stillTaken: Pick<StillTaken, "after">;
   details: BookingDetailsStore;
   mail: GuestNotes & Pick<GuestMail, "signedIn">;
   /** Left out: everybody signed in may. Somebody's own site lets only its owners (accounts-live.ts). */
@@ -89,6 +92,8 @@ export interface MyCalendar {
   readonly listing: Listing | null;
   /** The public page where people book (or ask for) a time. */
   readonly bookingLink: string | null;
+  /** Why nobody can book on it yet, or null. */
+  readonly notOpenYet: NotOpenYet | null;
   readonly createdAt: number;
 }
 
@@ -106,6 +111,8 @@ export interface CreateCalendarInput {
   display?: string;
   /** A FloorPlanInput (floor-plan.ts), checked like everything from outside. */
   floor?: unknown;
+  /** Only from lib/import: made, but closed to everybody until openOwnedCalendar. */
+  notOpenYet?: NotOpenYet;
 }
 
 export interface PriceInput {
@@ -257,6 +264,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     floor: record.floor,
     listing: record.listing,
     bookingLink: deps.bookingBase ? `${deps.bookingBase}/b/${record.id}` : null,
+    notOpenYet: record.notOpenYet,
     createdAt: record.createdAt,
   });
 
@@ -337,6 +345,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           bufferMinutes,
           bookingMode: input.takesMeetingRequests ? "request" : "instant",
           display,
+          notOpenYet: input.notOpenYet,
         });
         if (!made.ok) return made;
         const { id } = made.value;
