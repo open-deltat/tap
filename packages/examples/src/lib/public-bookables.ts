@@ -373,6 +373,18 @@ export function openBookableRegistry(
     return verifyManageKey(key, record.keyHash) ? record : undefined;
   };
 
+  /**
+   * Read an entry and write it anew as one step. Otherwise another process could give the calendar to
+   * somebody else in between, and writing the entry back would undo that.
+   */
+  const inOneStep = <T>(id: string, work: (record: StoredRecord) => T): T | undefined => {
+    if (!records.has(id)) return undefined;
+    return shared.inOneGo(() => {
+      const record = records.get(id);
+      return record && work(record);
+    });
+  };
+
   return {
     register(input) {
       const name = normalizeBookableName(input.name);
@@ -448,25 +460,26 @@ export function openBookableRegistry(
     },
 
     updateOwned(id, owner, patch) {
-      const record = records.get(id);
-      if (!record || record.owner !== owner) return undefined;
-      const updated: StoredRecord = {
-        ...record,
-        ...(patch.name !== undefined && { name: normalizeBookableName(patch.name) }),
-        ...(patch.slotMinutes !== undefined && { slotMinutes: patch.slotMinutes }),
-        ...(patch.priceCents !== undefined && { priceCents: patch.priceCents }),
-        ...(patch.currency !== undefined && { currency: patch.currency }),
-        ...(patch.week !== undefined && { week: patch.week }),
-        ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
-        ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
-        ...(patch.display !== undefined && { display: patch.display }),
-        ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
-        ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
-        ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
-        ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
-      };
-      write(id, updated);
-      return toPublic(updated);
+      return inOneStep(id, (record) => {
+        if (record.owner !== owner) return undefined;
+        const updated: StoredRecord = {
+          ...record,
+          ...(patch.name !== undefined && { name: normalizeBookableName(patch.name) }),
+          ...(patch.slotMinutes !== undefined && { slotMinutes: patch.slotMinutes }),
+          ...(patch.priceCents !== undefined && { priceCents: patch.priceCents }),
+          ...(patch.currency !== undefined && { currency: patch.currency }),
+          ...(patch.week !== undefined && { week: patch.week }),
+          ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
+          ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
+          ...(patch.display !== undefined && { display: patch.display }),
+          ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
+          ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+          ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
+          ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
+        };
+        write(id, updated);
+        return toPublic(updated);
+      });
     },
 
     handedOver(id) {
@@ -480,12 +493,10 @@ export function openBookableRegistry(
     },
 
     handOver(id, step) {
-      if (!records.has(id)) return null;
-      return shared.inOneGo(() => {
-        const record = records.get(id);
-        const now = record && handedOver(record);
+      const changed = inOneStep(id, (record) => {
+        const now = handedOver(record);
         const next = now && step(now);
-        if (!record || !next) return null;
+        if (!next) return null;
         const updated: StoredRecord = {
           ...record,
           handover: next.handover ?? undefined,
@@ -496,13 +507,16 @@ export function openBookableRegistry(
         write(id, updated);
         return toPublic(updated);
       });
+      return changed ?? null;
     },
 
     unregisterOwned(id, owner) {
-      const record = records.get(id);
-      if (!record || record.owner !== owner) return false;
-      write(id, null);
-      return true;
+      const isGone = inOneStep(id, (record) => {
+        if (record.owner !== owner) return false;
+        write(id, null);
+        return true;
+      });
+      return isGone ?? false;
     },
 
     authorize(id, key) {
@@ -512,17 +526,22 @@ export function openBookableRegistry(
 
     rename(id, key, name) {
       // Authorize before validating: an unauthorized caller learns nothing about the name rules.
-      const record = ownedRecord(id, key);
-      if (!record) return undefined;
-      const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
-      write(id, renamed);
-      return toPublic(renamed);
+      return inOneStep(id, () => {
+        const record = ownedRecord(id, key);
+        if (!record) return undefined;
+        const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
+        write(id, renamed);
+        return toPublic(renamed);
+      });
     },
 
     unregister(id, key) {
-      if (!ownedRecord(id, key)) return false;
-      write(id, null);
-      return true;
+      const isGone = inOneStep(id, () => {
+        if (!ownedRecord(id, key)) return false;
+        write(id, null);
+        return true;
+      });
+      return isGone ?? false;
     },
 
     count() {

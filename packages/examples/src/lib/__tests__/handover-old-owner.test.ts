@@ -1,9 +1,11 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { join } from "node:path";
 import { calendarWrites } from "../calendar-writes";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, renameOwnedCalendar, saveAvailability, setOwnedCalendarListing } from "../owned-calendar-service";
+import { openBookableRegistry } from "../public-bookables";
 import { CARLA, CARLAS_SELLER, setupHandover } from "./handover-fixtures";
-import { ANNA, BEN, MIN, NOW, T, annaContact } from "./meeting-fixtures";
+import { ANNA, BEN, MIN, NOW, T, annaContact, tmpPath } from "./meeting-fixtures";
 import { MANY_WRITES_MS, SELLER } from "./purchase-fixtures";
 
 // The owner before has nothing left from the moment the calendar is somebody else's, and no money goes
@@ -63,6 +65,26 @@ describe("the old owner", () => {
     await Promise.all([writing, taking]);
     expect(await saving).toMatchObject({ ok: false });
     expect(f.state.openHours.get("court")).toBeUndefined();
+  });
+
+  test("cannot undo it by saving something in another process at that moment", async () => {
+    const path = tmpPath(`both_${crypto.randomUUID()}`);
+    const registry = openBookableRegistry(path);
+    const ids = Array.from({ length: 60 }, (_, i) => `cal${i}`);
+    ids.forEach((id) => registry.register({ id, name: "Tables", slotMinutes: 60, timezone: "UTC", owner: BEN }));
+    const file = JSON.stringify(join(import.meta.dir, "../public-bookables.ts"));
+    // Goes on renaming each one until it is told that it is no longer Ben's.
+    const saving = Bun.spawn(
+      [process.execPath, "-e", `const { openBookableRegistry } = await import(${file}); const r = openBookableRegistry(${JSON.stringify(path)}); console.log("ready"); for (let i = 0; i < ${ids.length}; i += 1) while (r.updateOwned("cal" + i, ${JSON.stringify(BEN)}, { name: "Still mine" }));`],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    await saving.stdout.getReader().read();
+    for (const id of ids) {
+      await Bun.sleep(1);
+      registry.handOver(id, () => ({ handover: null, owner: CARLA }));
+    }
+    expect(await saving.exited).toBe(0);
+    expect(ids.filter((id) => registry.ownerOf(id) !== CARLA)).toEqual([]);
   });
 
   test("has no secret link that still opens it", async () => {

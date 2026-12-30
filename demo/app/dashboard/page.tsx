@@ -36,7 +36,7 @@ export default async function DashboardPage({
   const mine = await myBookables();
   const calendars: CalendarRow[] = await Promise.all(
     mine.map(async (b) => {
-      const row = { id: b.id, name: b.name, timezone: b.timezone, open: b.notOpenYet === null };
+      const row = { id: b.id, name: b.name, timezone: b.timezone, open: b.notOpenYet === null, prepared: b.notOpenYet === "prepared" };
       if (b.bookingMode !== "request") return { ...row, waiting: null };
       const inbox = await calendarMeetingRequests(b.id);
       return { ...row, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };

@@ -25,17 +25,27 @@ import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
 import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
+import { gaveAwayOn, offerOf } from "@open-deltat/examples/actions/handover";
+import { GaveAway } from "@/components/dashboard/gave-away";
+import { GiveAway } from "@/components/dashboard/give-away";
+import { NotLiveYet } from "@/components/dashboard/not-live-yet";
 
 export const metadata = { title: "Manage calendar" };
 
 export default async function ManageCalendarPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const result = await getCalendar(id);
-  if (!result.ok) notFound();
+  if (!result.ok) {
+    const at = await gaveAwayOn(id);
+    if (at === null) notFound();
+    return <GaveAway at={at} />;
+  }
   const { record, holds, closed } = result.value;
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
+  const offer = (await offerOf(id)) ?? { kind: "none" };
+  const isPrepared = record.notOpenYet === "prepared";
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
@@ -70,9 +80,10 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
       </div>
 
       {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
+      {isPrepared ? <NotLiveYet id={id} offer={offer} deleteIt={<DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />} /> : null}
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
+      <Tabs defaultValue={isPrepared && offer.kind === "taken" ? "availability" : offer.kind === "refused" ? "settings" : record.bookingMode === "request" ? "requests" : "bookings"}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -165,6 +176,10 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
             browser at creation.
           </p>
+          <div className="flex flex-col gap-2 border-t pt-6">
+            <h3 className="text-sm font-medium">Give this calendar to somebody else</h3>
+            <GiveAway id={id} name={record.name} timezone={record.timezone} offer={offer} isClosed={record.notOpenYet !== null} />
+          </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
             <p className="text-muted-foreground text-xs">
