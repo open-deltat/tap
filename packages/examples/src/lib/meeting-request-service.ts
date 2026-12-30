@@ -7,7 +7,7 @@ import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-serv
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
-import type { GuestNotes } from "./guest-mail";
+import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
@@ -86,7 +86,8 @@ export function describeInstant(ms: number, timeZone: string): string {
   return `${at.day}, ${at.time} (${timeZone})`;
 }
 
-function dayAndTime(ms: number, timeZone: string): { day: string; time: string } {
+/** "Thu 2 Oct" and "10:00". */
+export function dayAndTime(ms: number, timeZone: string): { day: string; time: string } {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     weekday: "short",
@@ -256,11 +257,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       approving.add(requestId);
       const label = opaqueRef();
       const { calendarId, start, end } = request;
-      const { timezone, name: title } = record;
       const { email } = request.contact;
       const message = deps.mail.begin({
-        ...{ kind: "booked", label, calendarIds: [calendarId], start, end, timezone, title },
-        guest: email === null ? null : { email, hasAccount: true, refunded: false },
+        ...{ kind: "booked", label, start, end, ...aboutCalendars(deps.registry, [calendarId]) },
+        guest: email === null ? null : { email, account: request.requester, refunded: false },
         owner: null,
       });
       try {

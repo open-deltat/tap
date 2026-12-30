@@ -9,7 +9,7 @@ import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builde
 import { calendarWrites } from "./calendar-writes";
 import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
-import { noGuestNotes, type GuestNotes } from "./guest-mail";
+import { aboutCalendars, noGuestNotes, type GuestNotes } from "./guest-mail";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
@@ -386,16 +386,13 @@ async function tellCancelled(
   const [first] = together;
   const who = first && (await deps.details.get(first.id).catch(() => undefined));
   if (!first?.label || !who) return noGuestNotes.begin();
-  const calendarIds = together.map((b) => b.resourceId);
   return deps.mail.begin({
     kind: "cancelled",
     label: first.label,
-    calendarIds,
     start: first.start,
     end: first.end,
-    timezone: record.timezone,
-    title: nameTogether(deps.registry, calendarIds),
-    guest: who.email === null ? null : { email: who.email, hasAccount: who.account !== null, refunded: deps.payments.paidFor(first.id) !== null },
+    ...aboutCalendars(deps.registry, together.map((b) => b.resourceId)),
+    guest: who.email === null ? null : { email: who.email, account: who.account, refunded: deps.payments.paidFor(first.id) !== null },
     owner: null,
   });
 }

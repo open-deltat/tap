@@ -39,7 +39,7 @@ If the browser warns about the certificate, the name does not point at the serve
 
 On the dashboard, or by telling an assistant. Any assistant that speaks MCP can do it: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough.
 
-Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site sends no email:
+Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site does not email such links:
 
 ```bash
 docker compose exec site bun run scripts/welcome-link.ts ada@example.org --owner
@@ -50,6 +50,14 @@ Leave out `--owner` for a guest. The link works once, for a day. Whoever has it 
 A new password signs that person out everywhere and disconnects their assistants, so this is also what to do when somebody else got into an account. If a guest becomes an owner, they get a new, empty account: the site cannot know who made the old one, and what was booked with it no longer shows under "Your bookings". The bookings themselves stay.
 
 **Your legal notice.** In many countries a site needs one, and one about privacy: you now keep people's names and emails. Put its address in `.env` as `LEGAL_NOTICE_URL` and run `docker compose up -d`. It is then linked on every page.
+
+**Emails about bookings.** Give the site a mail server and it writes to guests who leave an address, and to you when somebody books or cancels. Put the server in `.env` as `MAIL_URL`, in this form, with special characters in the password percent-encoded, and run `docker compose up -d`:
+
+```
+MAIL_URL=smtps://user:password@smtp.example.org:465?from=bookings@example.org
+```
+
+The site never checks whether an address belongs to the person who typed it. So a guest's email has the day, the time and a link to your booking page, but no names. How often you hear from it is a setting on the dashboard.
 
 **Money.** A price is shown to whoever books. The site does not collect it yet; people pay you as they do today.
 

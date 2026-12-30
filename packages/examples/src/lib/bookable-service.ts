@@ -1,13 +1,13 @@
 import { ulid } from "ulid";
 import { counterOffer, type DeltaT } from "@open-deltat/client";
-import { nameTogether, normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
+import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_TOGETHER, mostHeldAt } from "./floor-plan";
-import { tellOwner, type GuestNotes } from "./guest-mail";
+import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
@@ -409,15 +409,11 @@ export async function commitHold(
   const { start, end, more } = hold;
   const label = opaqueRef();
   const calendarIds = records.map((r) => r.id);
-  const timezone = records[0]?.timezone ?? "UTC";
-  const title = nameTogether(deps.registry, calendarIds);
-  // An owner who books takes it for a guest, on the phone or at the door, and it is in the owner's list.
-  const owner = deps.registry.ownerOf(id);
-  const hasAccount = hold.account !== null && hold.account !== owner;
+  const about = aboutCalendars(deps.registry, calendarIds);
   const message = deps.mail.begin({
-    ...{ kind: "booked", label, calendarIds, start, end, timezone, title },
-    guest: mail === null ? null : { email: mail, hasAccount, refunded: false },
-    owner: tellOwner(owner, { account: hold.account, name, email: mail }),
+    ...{ kind: "booked", label, start, end, ...about },
+    guest: mail === null ? null : { email: mail, account: hold.account, refunded: false },
+    owner: tellOwner(deps.registry.ownerOf(id), { account: hold.account, name, email: mail }),
   });
   try {
     const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
@@ -431,7 +427,7 @@ export async function commitHold(
     // A failed write loses the person on the owner's side, never the booking they were told about.
     const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now() } as const;
     await deps.details.put(...[{ bookingId, calendarId: id }, ...more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }))).catch(() => {});
-    return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title, mailed: message.willSend } };
+    return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title: about.title, mailed: message.willSend } };
   } finally {
     message.done();
   }

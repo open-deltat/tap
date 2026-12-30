@@ -24,12 +24,17 @@ export function stillSignedIn(verify: (token: string) => Promise<VerifiedPrincip
   };
 }
 
+/** The account behind a principal (`iss#id`), on a site that signs people in by itself. */
+function accountOf(principalId: string) {
+  const at = principalId.indexOf("#");
+  return at >= 0 ? accounts().get(principalId.slice(at + 1)) : undefined;
+}
+
+/** What somebody typed to make their account here, which nobody checked. Null where another provider signs people in. */
+export const typedAddressOf = (principalId: string): string | null => (signsInByItself() ? (accountOf(principalId)?.email ?? null) : null);
+
 /**
  * On a site that signs people in by itself, only its owners set up calendars: anybody may make an
  * account to book, and a stranger's calendar would be published under the operator's address.
  */
-export function maySetUpCalendars(principalId: string): boolean {
-  if (!signsInByItself()) return true;
-  const at = principalId.indexOf("#");
-  return at >= 0 && accounts().get(principalId.slice(at + 1))?.owner === true;
-}
+export const maySetUpCalendars = (principalId: string): boolean => !signsInByItself() || accountOf(principalId)?.owner === true;

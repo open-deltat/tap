@@ -19,7 +19,7 @@ import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { BookingDetailsStore } from "./booking-details";
 import type { Cancelling } from "./cancelling";
-import { keepOwnerAddress, type GuestMail, type GuestNotes } from "./guest-mail";
+import { keepAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { RequestContact } from "./meeting-requests";
@@ -61,7 +61,7 @@ export interface MyCalendarsDeps {
   meetings: Pick<MeetingService, "bookingCancelled">;
   cancelling: Pick<Cancelling, "cancel">;
   details: BookingDetailsStore;
-  mail: GuestNotes & Pick<GuestMail, "owners">;
+  mail: GuestNotes & Pick<GuestMail, "signedIn">;
   /** Left out: everybody signed in may. Somebody's own site lets only its owners (accounts-live.ts). */
   mayCreate?: (principalId: string) => boolean;
   now?: () => number;
@@ -353,7 +353,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           await discardHalfMade(id, owner);
           return saved;
         }
-        if (deps.mail.on && contact) keepOwnerAddress(deps, owner, await contact().catch(() => null));
+        if (deps.mail.on && contact) keepAddress(deps.mail, owner, await contact().catch(() => null));
         return ok(view(saved.value, { capacity, bufferAfter: bufferMinutes ? bufferMinutes * 60_000 : null }));
       } finally {
         adjustCreating(owner, -1);

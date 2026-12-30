@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { addressFromGrant } from "../auth-session";
 import { commitHold, holdSlot } from "../bookable-service";
-import { keepOwnerAddress, openGuestMail, type GuestNote } from "../guest-mail";
+import { keepAddress, openGuestMail, type GuestNote } from "../guest-mail";
 import type { Mail, SendOutcome } from "../mail-server";
 import { cancelMyBooking } from "../my-bookings";
 import { cancelOwnedBooking } from "../owned-calendar-service";
@@ -27,13 +27,15 @@ const about = (i: number, over: Partial<GuestNote> = {}): GuestNote => ({
   end: T + 60 * MIN,
   timezone: "Europe/Berlin",
   title: `Trattoria, Table ${i}`,
+  pageId: "trattoria",
+  calendarOwner: OWNER,
   guest: null,
   owner: { owner: OWNER, guestName: "Anna Keller", guestEmail: "anna@example.com" },
   ...over,
 });
 
 /** An outbox whose owner has signed in, over a deltat that has the bookings in `world.booked`. */
-function setup(start = T - 2 * DAY) {
+function setup(start = T - 2 * DAY, typedAddressOf?: (account: string) => string | null) {
   const path = tmpPath(`owner_mail_${crypto.randomUUID()}`);
   const clock = { now: start };
   const sent: Mail[] = [];
@@ -50,6 +52,7 @@ function setup(start = T - 2 * DAY) {
     openGuestMail(path, {
       dt,
       site: "https://tap.test",
+      typedAddressOf,
       now: () => clock.now,
       server: {
         from: "bookings@tap.test",
@@ -62,7 +65,7 @@ function setup(start = T - 2 * DAY) {
       },
     });
   const mail = open();
-  mail.owners.signedIn(OWNER, EMAIL);
+  if (!typedAddressOf) mail.signedIn(OWNER, EMAIL);
   /** Booked in deltat, with the message begun before and done after, as every way of booking does it. */
   const book = (i: number, over?: Partial<GuestNote>, box = mail) => {
     const step = box.begin(about(i, over));
@@ -99,7 +102,7 @@ describe("each one by email, which is what a new owner gets", () => {
 
   test("the guest and the owner each get their own message about one booking", async () => {
     const f = setup();
-    f.book(1, { guest: { email: "anna@example.com", hasAccount: false, refunded: false } });
+    f.book(1, { guest: { email: "anna@example.com", account: null, refunded: false } });
     await f.mail.run();
     expect(f.sent.map((m) => m.to).sort()).toEqual(["anna@example.com", EMAIL]);
     expect(new Set(f.sent.map((m) => m.messageId)).size).toBe(2);
@@ -284,17 +287,29 @@ describe("never, and whose address it is", () => {
     f.book(1, { owner: { owner: BEN, guestName: "Anna", guestEmail: null } });
     await f.mail.run();
     expect(f.sent).toEqual([]);
-    f.mail.owners.signedIn(BEN, "ben@owner.test");
-    expect(f.mail.owners.get(BEN)).toEqual({ email: "ben@owner.test", when: "daily" });
+    f.mail.signedIn(BEN, "ben@owner.test");
+    expect(f.mail.owners.get(BEN)).toEqual({ email: "ben@owner.test", confirmed: true, when: "daily" });
     // And both survive a restart.
-    expect(f.open().owners.get(BEN)).toEqual({ email: "ben@owner.test", when: "daily" });
+    expect(f.open().owners.get(BEN)).toEqual({ email: "ben@owner.test", confirmed: true, when: "daily" });
+  });
+
+  test("on a site that checks no addresses the owner hears at the one they typed, and their own bookings elsewhere count as typed", async () => {
+    const f = setup(undefined, (account) => (account === OWNER ? EMAIL : null));
+    expect(f.mail.owners.get(OWNER)).toEqual({ email: EMAIL, confirmed: false, when: "each" });
+    f.book(1);
+    f.book(2, { calendarOwner: BEN, owner: null, guest: { email: EMAIL, account: OWNER, refunded: false } });
+    await f.mail.run();
+    expect(f.sent.map((m) => [m.to, m.text.includes("Trattoria")])).toEqual([[EMAIL, true], [EMAIL, false]]);
+    f.mail.owners.choose(OWNER, "daily");
+    f.book(3);
+    expect(f.mail.erase(EMAIL)).toBe(1);
   });
 
   test("a message that waits goes to the address the owner has now", async () => {
     const f = setup();
     f.mail.owners.choose(OWNER, "daily");
     f.book(1);
-    f.mail.owners.signedIn(OWNER, "new@owner.test");
+    f.mail.signedIn(OWNER, "new@owner.test");
     f.clock.now = nextSeven(f.clock.now);
     await f.mail.run();
     expect(f.sent.map((m) => m.to)).toEqual(["new@owner.test"]);
@@ -328,15 +343,13 @@ describe("where the address comes from", () => {
     expect(addressFromGrant({ access_token })).toEqual({ email: null, emailVerified: false });
   });
 
-  test("it is kept for owners only, and never when nobody confirmed it", () => {
-    const f = setupMeetings();
-    keepOwnerAddress(f, OWNER, { email: EMAIL, emailVerified: false });
-    keepOwnerAddress(f, OWNER, null);
-    expect(f.mail.owners.get(OWNER).email).toBeNull();
-    keepOwnerAddress(f, ANNA, { email: "anna@example.com", emailVerified: true });
-    expect(f.mail.owners.get(ANNA).email).toBeNull();
-    keepOwnerAddress(f, OWNER, { email: EMAIL, emailVerified: true });
-    expect(f.mail.owners.get(OWNER)).toEqual({ email: EMAIL, when: "each" });
+  test("it is never kept when nobody confirmed it", () => {
+    const { mail } = setupMeetings();
+    keepAddress(mail, OWNER, { email: EMAIL, emailVerified: false });
+    keepAddress(mail, OWNER, null);
+    expect(mail.owners.get(OWNER).email).toBeNull();
+    keepAddress(mail, OWNER, { email: EMAIL, emailVerified: true });
+    expect(mail.owners.get(OWNER)).toEqual({ email: EMAIL, confirmed: true, when: "each" });
   });
 
   test("a first calendar made by an agent brings it along, and a provider that does not answer stops nothing", async () => {
@@ -393,7 +406,7 @@ describe("who hears about what", () => {
   const instant = () => {
     const f = setupMeetings({ mode: "instant" });
     f.registry.updateOwned("cal1", OWNER, { requireLoginToBook: false });
-    f.mail.owners.signedIn(OWNER, EMAIL);
+    f.mail.signedIn(OWNER, EMAIL);
     const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, meetings: f.service, notify: async () => {}, now: () => f.clock.now };
     const book = async (account: string | null) => {
       const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, account);
@@ -446,7 +459,7 @@ describe("who hears about what", () => {
 
   test("a paid booking is announced once it is charged", async () => {
     const f = setupPurchases();
-    f.mail.owners.signedIn(BEN, "ben@owner.test");
+    f.mail.signedIn(BEN, "ben@owner.test");
     const { payments } = f.server();
     const started = await f.start(payments, await f.hold(payments));
     if (!started.ok) throw new Error(started.error);
@@ -461,7 +474,7 @@ describe("who hears about what", () => {
 
   test("a booking made with a pass is announced too", async () => {
     const f = setupPasses();
-    f.mail.owners.signedIn(OWNER, EMAIL);
+    f.mail.signedIn(OWNER, EMAIL);
     const { token } = f.mint();
     const held = await f.passes.hold({ token, caller: GUEST, start: T });
     if (!held.ok) throw new Error(held.error);

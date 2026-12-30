@@ -7,8 +7,8 @@ import { dateRangeInZone } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef } from "./booking-details";
 import { renderBooking } from "./ics";
 import type { Mail, MailServer } from "./mail-server";
-import { describeSpan } from "./meeting-request-service";
-import type { BookableRegistry } from "./public-bookables";
+import { dayAndTime, describeSpan } from "./meeting-request-service";
+import { nameTogether, type BookableRegistry } from "./public-bookables";
 import { createRateLimiter } from "./rate-limit";
 
 /**
@@ -27,12 +27,18 @@ import { createRateLimiter } from "./rate-limit";
  *
  * A row holds an address or a name, so it goes as soon as it is sent. What stays for a day is an id
  * without a person, so that a step that is run again does not send again.
+ *
+ * Anyone can type somebody else's address, and anyone can name a calendar. So that nobody writes to
+ * strangers in our name, only the address that the person's own sign-in confirmed is told what was
+ * booked. Any other gets our words alone, and only so many a day.
  */
 
 const Reader = z.discriminatedUnion("who", [
   z.object({
     who: z.literal("guest"),
     email: z.string(),
+    /** The address that the sign-in of whoever booked confirmed. */
+    confirmed: z.boolean(),
     /** Booked with the guest's own account, so they can cancel it in "Your bookings". */
     hasAccount: z.boolean(),
     /** Cancelled, and what was paid by card goes back. */
@@ -40,7 +46,7 @@ const Reader = z.discriminatedUnion("who", [
   }),
   z.object({
     who: z.literal("owner"),
-    /** Their account. The address is looked up in `owners` when it is sent. */
+    /** Their account. The address is looked up when it is sent. */
     owner: z.string(),
     guestName: z.string(),
     /** Not in the message. It is here so that erasing the guest finds this row. */
@@ -62,6 +68,8 @@ const Row = z.object({
   timezone: z.string(),
   /** What was booked, in the owner's words. */
   title: z.string(),
+  /** The calendar whose booking page it was: the place, when tables or seats were booked. */
+  pageId: z.string(),
   reader: Reader,
   createdAt: z.number(),
   notBefore: z.number(),
@@ -75,19 +83,45 @@ type Row = z.infer<typeof Row>;
 
 export const OWNER_MAIL = ["each", "daily", "never"] as const;
 export type OwnerMail = (typeof OWNER_MAIL)[number];
-/** `email` is the one the owner's sign-in confirmed, or null while none did. */
-const OwnerSetting = z.object({ email: z.string().nullable(), when: z.enum(OWNER_MAIL) });
-export type OwnerSetting = Readonly<z.infer<typeof OwnerSetting>>;
+/** `email` is the one the account's sign-in confirmed, or null while none did. `when` matters to owners only. */
+const Account = z.object({ email: z.string().nullable(), when: z.enum(OWNER_MAIL) });
+type Account = z.infer<typeof Account>;
 /** A first calendar gets few bookings, and missing one costs more than a message too many. */
-const NEW_OWNER: OwnerSetting = { email: null, when: "each" };
+const NEW_ACCOUNT: Account = { email: null, when: "each" };
 
-type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | "timezone" | "title">;
+/** Where the owner hears about bookings, and how often. */
+export interface OwnerSetting {
+  readonly email: string | null;
+  /** False when it is only what they typed to make an account on a site that checks no addresses. */
+  readonly confirmed: boolean;
+  readonly when: OwnerMail;
+}
+
+type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | "timezone" | "title" | "pageId">;
 
 export interface GuestNote extends Happening {
-  /** Null when they left no address, or when it was they who cancelled. */
-  readonly guest: { readonly email: string; readonly hasAccount: boolean; readonly refunded: boolean } | null;
+  /** Who answers for the calendar, or null for one without an owner. */
+  readonly calendarOwner: string | null;
+  /** Null when they left no address, or when it was they who cancelled. `account` is the one that booked. */
+  readonly guest: { readonly email: string; readonly account: string | null; readonly refunded: boolean } | null;
   /** Null when there is no owner, or when it was the owner's own doing. */
   readonly owner: { readonly owner: string; readonly guestName: string; readonly guestEmail: string | null } | null;
+}
+
+/** What a message has to know about the calendar, or the tables of one place, that it is about. */
+export function aboutCalendars(
+  registry: Pick<BookableRegistry, "get" | "ownerOf">,
+  calendarIds: readonly string[]
+): Pick<GuestNote, "calendarIds" | "timezone" | "title" | "pageId" | "calendarOwner"> {
+  const [first = ""] = calendarIds;
+  const record = registry.get(first);
+  return {
+    calendarIds: [...calendarIds],
+    timezone: record?.timezone ?? "UTC",
+    title: nameTogether(registry, calendarIds),
+    pageId: record?.partOf ?? first,
+    calendarOwner: registry.ownerOf(first) ?? null,
+  };
 }
 
 /** The owner as a reader of what `by` did, or null when that is the owner. */
@@ -104,13 +138,13 @@ export interface GuestNotes {
 
 export interface OwnerSettings {
   get(owner: string): OwnerSetting;
-  /** The address the identity provider has confirmed for this account. Never one that was typed. */
-  signedIn(owner: string, email: string): void;
   choose(owner: string, when: OwnerMail): void;
 }
 
 export interface GuestMail extends GuestNotes {
   readonly owners: OwnerSettings;
+  /** The address the identity provider has confirmed for this account. Never one that was typed. */
+  signedIn(account: string, email: string): void;
   /** Send what is due. Runs one at a time; another call meanwhile makes it look once more. */
   run(): Promise<void>;
   /** Delete what waits for or names this address (a data-subject request). Returns how many. */
@@ -118,19 +152,19 @@ export interface GuestMail extends GuestNotes {
 }
 
 /**
- * Keep the address an owner's sign-in came with, if the identity provider says it is theirs. Not for
- * people without a calendar, who get no such mail. Best effort: nobody is kept from signing in by it.
+ * Keep the address a sign-in came with, if the identity provider says it is theirs. Best effort:
+ * nobody is kept from signing in by it.
  */
-export function keepOwnerAddress(
-  deps: { readonly registry: Pick<BookableRegistry, "listOwned">; readonly mail: Pick<GuestMail, "owners"> },
-  owner: string,
+export function keepAddress(
+  mail: Pick<GuestMail, "signedIn">,
+  account: string,
   contact: { readonly email: string | null; readonly emailVerified: boolean } | null
 ): void {
-  if (!contact?.email || !contact.emailVerified || deps.registry.listOwned(owner).length === 0) return;
+  if (!contact?.email || !contact.emailVerified) return;
   try {
-    deps.mail.owners.signedIn(owner, contact.email);
+    mail.signedIn(account, contact.email);
   } catch (err) {
-    console.error(`An owner's address could not be written down: ${String(err)}`);
+    console.error(`An address could not be written down: ${String(err)}`);
   }
 }
 
@@ -138,7 +172,8 @@ export function keepOwnerAddress(
 export const noGuestNotes = { on: false, begin: () => ({ willSend: false, done: () => {} }) } satisfies GuestNotes;
 export const noGuestMail: GuestMail = {
   ...noGuestNotes,
-  owners: { get: () => NEW_OWNER, signedIn: () => {}, choose: () => {} },
+  owners: { get: () => ({ ...NEW_ACCOUNT, confirmed: false }), choose: () => {} },
+  signedIn: () => {},
   run: async () => {},
   erase: () => 0,
 };
@@ -151,8 +186,13 @@ const GIVE_UP_MS = 2 * DAY_MS;
 const SERVER_REST_MS = 60_000;
 const MAX_COPIES = 2;
 const MAX_ROWS = 10_000;
-/** Anyone can type somebody else's address. */
-const BOOKINGS_A_DAY_PER_ADDRESS = 10;
+const A_DAY_PER_ADDRESS = 10;
+/**
+ * To addresses that were typed, all of them together: by one account that books, and for the
+ * calendars of one owner. More for cancels, because an owner who deletes a calendar cancels weeks of
+ * bookings at once, and all these guests have to know.
+ */
+const TYPED_A_DAY = { account: 20, owner: { booked: 300, cancelled: 1_000 } } as const;
 /** Anyone can book. Past this the rest comes in the daily message. */
 const SINGLE_A_DAY_PER_OWNER = 100;
 const WAITING_PER_OWNER = 500;
@@ -161,33 +201,43 @@ const waitAfter = (refusals: number) => Math.min(6 * 60, 4 ** refusals) * 60_000
 const Stored = z.object({
   rows: z.array(Row),
   sent: z.array(z.object({ id: z.string(), at: z.number() })),
-  owners: z.record(z.string(), OwnerSetting),
+  accounts: z.record(z.string(), Account),
 });
 type Stored = z.infer<typeof Stored>;
 
 type Text = Pick<Mail, "subject" | "text" | "calendarFile">;
 const asText = (paragraphs: readonly (string | false)[]) => `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`;
 
+const TAKE_IT_OUT = "If it is in your calendar, opening the attached file takes it out. Some calendars cannot do that: then delete it there yourself.";
+const PUT_IT_IN = "Open the attached file to put it in your calendar.";
+const NOT_YOU = "You did not book this? Then somebody typed your address by mistake, and you can ignore this message.";
+
 function guestMessage(row: Happening, reader: Extract<Reader, { who: "guest" }>, opts: { from: string; site: string | null; now: number }): Text {
   const cancelled = row.kind === "cancelled";
-  const what = [row.title, describeSpan(row.start, row.end, row.timezone)];
-  const event = { uid: calendarUid({ id: row.label, label: row.label }), start: row.start, end: row.end, summary: row.title };
-  const paragraphs = cancelled
-    ? [
-        "This booking was cancelled by the owner.",
-        what.join("\n"),
-        reader.refunded && "What you paid goes back to your card.",
-        "If it is in your calendar, opening the attached file takes it out. Some calendars cannot do that: then delete it there yourself.",
-      ]
-    : [
-        "Your booking is confirmed.",
-        what.join("\n"),
-        "Open the attached file to put it in your calendar.",
-        reader.hasAccount && opts.site ? `To cancel it, go to ${opts.site}/dashboard/bookings` : "To change or cancel it, contact the owner directly.",
-        "You did not book this? Then somebody typed your address by mistake, and you can ignore this message.",
-      ];
+  const when = describeSpan(row.start, row.end, row.timezone);
+  const { day, time } = dayAndTime(row.start, row.timezone);
+  const event = { uid: calendarUid({ id: row.label, label: row.label }), start: row.start, end: row.end, summary: reader.confirmed ? row.title : "Booking" };
+  const toPerson = () =>
+    cancelled
+      ? ["This booking was cancelled by the owner.", `${row.title}\n${when}`, reader.refunded && "What you paid goes back to your card.", TAKE_IT_OUT]
+      : [
+          "Your booking is confirmed.",
+          `${row.title}\n${when}`,
+          PUT_IT_IN,
+          reader.hasAccount && opts.site ? `To cancel it, go to ${opts.site}/dashboard/bookings` : "To change or cancel it, contact the owner directly.",
+          NOT_YOU,
+        ];
+  // Not a word of the owner's or the guest's: whoever typed this address may know neither.
+  const toTyped = () => [
+    cancelled ? "A booking made with this address was cancelled." : "A booking was made with this address.",
+    when,
+    opts.site !== null && `See where: ${opts.site}/b/${row.pageId}`,
+    cancelled ? TAKE_IT_OUT : PUT_IT_IN,
+    NOT_YOU,
+  ];
+  const paragraphs = reader.confirmed ? toPerson() : toTyped();
   return {
-    subject: `${cancelled ? "Cancelled" : "Booked"}: ${row.title}`,
+    subject: `${cancelled ? "Cancelled" : "Booked"}: ${day}, ${time}`,
     text: asText(paragraphs),
     calendarFile: { method: cancelled ? "CANCEL" : "PUBLISH", content: renderBooking(event, { cancelled, organizer: opts.from, now: opts.now }) },
   };
@@ -246,14 +296,27 @@ function nextMorning(now: number, timeZone: string): number {
 
 const sameAddress = (a: string | null, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** Where it arrives: most servers put anna+cinema@ in the inbox of anna@. */
+function inboxOf(email: string): string {
+  const [name = "", domain = ""] = email.trim().toLowerCase().split("@");
+  return `${name.split("+")[0]}@${domain}`;
+}
+
 export function openGuestMail(
   path: string,
-  deps: { readonly server: MailServer; readonly dt: Pick<DeltaT, "bookings">; readonly site: string | null; readonly now?: () => number }
+  deps: {
+    readonly server: MailServer;
+    readonly dt: Pick<DeltaT, "bookings">;
+    readonly site: string | null;
+    /** The address an account was made with, on a site that signs people in by itself and checks none. */
+    readonly typedAddressOf?: (account: string) => string | null;
+    readonly now?: () => number;
+  }
 ): GuestMail {
-  const { server, dt, site } = deps;
+  const { server, dt, site, typedAddressOf = () => null } = deps;
   const now = deps.now ?? Date.now;
   const load = (): Stored => {
-    const empty = { rows: [], sent: [], owners: {} };
+    const empty = { rows: [], sent: [], accounts: {} };
     if (!existsSync(path)) return empty;
     try {
       return Stored.parse(JSON.parse(readFileSync(path, "utf-8")));
@@ -265,8 +328,11 @@ export function openGuestMail(
     }
   };
   const kept = load();
-  const recipients = createRateLimiter({ limit: BOOKINGS_A_DAY_PER_ADDRESS, windowMs: DAY_MS, now });
-  const singles = createRateLimiter({ limit: SINGLE_A_DAY_PER_OWNER, windowMs: DAY_MS, now });
+  const aDay = (limit: number) => createRateLimiter({ limit, windowMs: DAY_MS, now });
+  const toAddress = aDay(A_DAY_PER_ADDRESS);
+  const byAccount = aDay(TYPED_A_DAY.account);
+  const forCalendarsOf = { booked: aDay(TYPED_A_DAY.owner.booked), cancelled: aDay(TYPED_A_DAY.owner.cancelled) };
+  const singles = aDay(SINGLE_A_DAY_PER_OWNER);
   /** Steps running right now, whose outcome deltat cannot tell yet. */
   const underway = new Set<string>();
   const turn: { running: Promise<void> | null; again: boolean; serverRestsUntil: number } = { running: null, again: false, serverRestsUntil: 0 };
@@ -299,8 +365,23 @@ export function openGuestMail(
   const isOf = (owner: string) => (row: Row) => row.reader.who === "owner" && row.reader.owner === owner;
   /** Rows with the same one go out as one message. */
   const messageOf = ({ id, reader }: Row) => (reader.who === "owner" && reader.digest) || id;
-  const settingOf = (owner: string) => kept.owners[owner] ?? NEW_OWNER;
-  const withSetting = (owner: string, change: Partial<OwnerSetting>) => ({ ...kept.owners, [owner]: { ...settingOf(owner), ...change } });
+  const accountOf = (account: string) => kept.accounts[account] ?? NEW_ACCOUNT;
+  const withChange = (account: string, change: Partial<Account>) => ({ ...kept.accounts, [account]: { ...accountOf(account), ...change } });
+  const settingOf = (owner: string): OwnerSetting => {
+    const { email, when } = accountOf(owner);
+    return { email: email ?? typedAddressOf(owner), confirmed: email !== null, when };
+  };
+
+  /** Whether one more message about this may go to this guest today. */
+  function mayWrite({ kind, calendarOwner, pageId }: Omit<GuestNote, "guest" | "owner">, { email, account }: NonNullable<GuestNote["guest"]>, confirmed: boolean): boolean {
+    if (confirmed) return kind === "cancelled" || toAddress.check(`${kind} ${inboxOf(email)}`).allowed;
+    return (
+      toAddress.check(`${kind} ${inboxOf(email)}`).allowed &&
+      // An owner books for everybody who phones, and the next limit is theirs.
+      (account === null || account === calendarOwner || byAccount.check(`${kind} ${account}`).allowed) &&
+      forCalendarsOf[kind].check(calendarOwner ?? pageId).allowed
+    );
+  }
 
   /** Whether what the message says is so. "unknown" until deltat can tell. */
   async function happened(row: Row): Promise<"yes" | "no" | "unknown"> {
@@ -395,12 +476,16 @@ export function openGuestMail(
 
   return {
     on: true,
-    begin({ guest, owner, ...what }) {
+    begin({ guest, owner, ...about }) {
+      const { calendarOwner, ...what } = about;
       const [guestId, ownerId] = [`${what.kind}:${what.label}`, `owner:${what.kind}:${what.label}`];
       const fresh = { ...what, createdAt: now(), refusals: 0, copies: 0 };
       const added: Row[] = [];
-      if (guest && !isKnown(guestId) && (what.kind === "cancelled" || recipients.check(guest.email.toLowerCase()).allowed)) {
-        added.push({ ...fresh, id: guestId, reader: { who: "guest", ...guest }, notBefore: now(), giveUpAt: Math.min(what.end, now() + GIVE_UP_MS) });
+      const confirmed = guest !== null && guest.account !== null && sameAddress(accountOf(guest.account).email, guest.email);
+      if (guest && !isKnown(guestId) && mayWrite(about, guest, confirmed)) {
+        const { email, account, refunded } = guest;
+        const hasAccount = account !== null && account !== calendarOwner;
+        added.push({ ...fresh, id: guestId, reader: { who: "guest", email, confirmed, hasAccount, refunded }, notBefore: now(), giveUpAt: Math.min(what.end, now() + GIVE_UP_MS) });
       }
       const place = owner && !isKnown(ownerId) ? forOwner(owner.owner, what.timezone) : null;
       if (owner && place) {
@@ -428,22 +513,22 @@ export function openGuestMail(
     run,
     owners: {
       get: settingOf,
-      signedIn(owner, email) {
-        if (settingOf(owner).email !== email) write({ owners: withSetting(owner, { email }) });
-      },
       choose(owner, when) {
-        write({ owners: withSetting(owner, { when }), ...(when === "never" && { rows: kept.rows.filter((r) => !isOf(owner)(r)) }) });
+        write({ accounts: withChange(owner, { when }), ...(when === "never" && { rows: kept.rows.filter((r) => !isOf(owner)(r)) }) });
       },
     },
+    signedIn(account, email) {
+      if (accountOf(account).email !== email) write({ accounts: withChange(account, { email }) });
+    },
     erase(email) {
-      const owners = Object.keys(kept.owners).filter((o) => sameAddress(settingOf(o).email, email));
+      const accounts = Object.keys(kept.accounts).filter((a) => sameAddress(accountOf(a).email, email));
       const isAbout = ({ reader }: Row) =>
-        reader.who === "guest" ? sameAddress(reader.email, email) : sameAddress(reader.guestEmail, email) || owners.includes(reader.owner);
+        reader.who === "guest" ? sameAddress(reader.email, email) : sameAddress(reader.guestEmail, email) || sameAddress(settingOf(reader.owner).email, email);
       const theirs = kept.rows.filter(isAbout);
-      if (theirs.length + owners.length > 0) {
+      if (theirs.length + accounts.length > 0) {
         write({
           rows: kept.rows.filter((r) => !theirs.includes(r)),
-          owners: { ...kept.owners, ...Object.fromEntries(owners.map((o) => [o, { ...settingOf(o), email: null }])) },
+          accounts: { ...kept.accounts, ...Object.fromEntries(accounts.map((a) => [a, { ...accountOf(a), email: null }])) },
         });
       }
       return theirs.length;

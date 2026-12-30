@@ -5,6 +5,8 @@ import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
 import { searchAs } from "./calendar-search-live";
 import { directBookings } from "./direct-booking-live";
+import { keepAddress } from "./guest-mail";
+import { guestMail } from "./guest-mail-live";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { fetchVerifiedContact } from "./userinfo";
@@ -35,10 +37,13 @@ function buildDeps(): McpEndpointDeps | null {
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
     direct: directBookings,
     bookingBase: publicBaseUrl,
-    contactFor: (token, principal) =>
-      principal.sub
-        ? fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub })
-        : Promise.resolve(null),
+    contactFor: async (token, principal) => {
+      if (!principal.sub) return null;
+      const contact = await fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub });
+      // So that what this agent books is confirmed to them in full (guest-mail.ts).
+      keepAddress(guestMail, principal.principalId, contact);
+      return contact;
+    },
     // A signed-in agent may be chatty; this bounds a runaway one, not a person.
     limiter: createRateLimiter({ limit: 600, windowMs: 3_600_000 }),
   };

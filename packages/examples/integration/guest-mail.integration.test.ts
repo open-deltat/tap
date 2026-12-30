@@ -46,7 +46,7 @@ async function restaurant() {
   const mailFile = file("mail");
   const sent: Mail[] = [];
   /** Over the file on the disk, so a second one is the site after a restart. */
-  const outbox = (now = Date.now) => openGuestMail(mailFile, { dt, site: null, now, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
+  const outbox = (now = Date.now) => openGuestMail(mailFile, { dt, site: "https://tap.test", now, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
   const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, cancelling: openCancelling(file("cancelling"), { dt }), mail: outbox(), meetings: { bookingCancelled: () => {} } };
   const calendars = createMyCalendars({ ...deps, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
@@ -83,10 +83,11 @@ describe.if(enabled)("messages about bookings against a live deltat", () => {
     const f = await restaurant();
     const booked = await f.book(f.tables.slice(0, 3), "anna@example.com");
     await f.deps.mail.run();
-    expect(f.sent.map((m) => m.subject)).toEqual(["Booked: Trattoria, T1, T2, T3"]);
     must(await cancelOwnedBooking(f.deps, { id: f.id, owner: OWNER, bookingId: booked.bookingId }));
     await f.deps.mail.run();
-    expect(f.sent.map((m) => m.subject)).toEqual(["Booked: Trattoria, T1, T2, T3", "Cancelled: Trattoria, T1, T2, T3"]);
+    expect(f.sent.map((m) => m.subject.split(":")[0])).toEqual(["Booked", "Cancelled"]);
+    // The address was typed, so the link to the place is all that says where.
+    for (const m of f.sent) expect([m.text.includes(`https://tap.test/b/${f.id}`), JSON.stringify(m).includes("Trattoria")]).toEqual([true, false]);
   });
 
   test("thirty people want one table: only the one who got it is told", async () => {
@@ -115,7 +116,7 @@ describe.if(enabled)("messages about bookings against a live deltat", () => {
 
   test("a full evening booked at once, then some cancel: the owner reads each booking once, in one message the next morning", async () => {
     const f = await restaurant();
-    f.deps.mail.owners.signedIn(OWNER, "owner@tap.test");
+    f.deps.mail.signedIn(OWNER, "owner@tap.test");
     f.deps.mail.owners.choose(OWNER, "daily");
     const times = Array.from({ length: 5 }, (_, i) => f.T + i * HOUR);
     const booked = await Promise.all(times.flatMap((at) => f.tables.map(async (t) => ({ at, t, ...(await f.book([t], null, at)) }))));
@@ -134,7 +135,7 @@ describe.if(enabled)("messages about bookings against a live deltat", () => {
 
   test("a guest cancels one table of three twenty times at once: the owner hears of one cancel, about all three", async () => {
     const f = await restaurant();
-    f.deps.mail.owners.signedIn(OWNER, "owner@tap.test");
+    f.deps.mail.signedIn(OWNER, "owner@tap.test");
     const { who, bookingId } = await f.book(f.tables.slice(0, 3), null);
     const mine = { ...f.deps, notify: async () => {}, now: Date.now };
     await Promise.allSettled(Array.from({ length: 20 }, () => cancelMyBooking(mine, who, bookingId)));

@@ -5,7 +5,7 @@ import { calendarUid, opaqueRef, type BookingDetailsStore } from "./booking-deta
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
 import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
-import { tellOwner, type GuestNotes } from "./guest-mail";
+import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { describeSpan } from "./meeting-request-service";
 import { nameTogether } from "./public-bookables";
 import type { Purchase, PurchaseStore } from "./purchases";
@@ -208,13 +208,12 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         if (await provider().charge(p.seller, paymentId)) {
           // Before "paid", which forgets the address. Run again after a crash, it is still one message.
           const { label, start, end } = p;
-          const calendarIds = [p.calendarId, ...p.more.map((m) => m.calendarId)];
-          const timezone = deps.registry.get(p.calendarId)?.timezone ?? "UTC";
+          const about = aboutCalendars(deps.registry, [p.calendarId, ...p.more.map((m) => m.calendarId)]);
           const { name, email } = p.booker ?? { name: "", email: null };
           deps.mail
             .begin({
-              ...{ kind: "booked", label, calendarIds, start, end, timezone, title: p.page.title },
-              guest: email === null ? null : { email, hasAccount: true, refunded: false },
+              ...{ kind: "booked", label, start, end, ...about, title: p.page.title },
+              guest: email === null ? null : { email, account: p.account, refunded: false },
               owner: tellOwner(deps.registry.ownerOf(p.calendarId), { account: p.account, name, email }),
             })
             .done();

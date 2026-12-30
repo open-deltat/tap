@@ -10,7 +10,7 @@ import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdR
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
-import { tellOwner, type GuestNotes } from "./guest-mail";
+import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
 import type { Slot } from "./slots";
 import { passStatus, usesLeft, type BookingPass, type BookingPassStore, type PassAction, type PassStatus } from "./booking-passes";
@@ -501,7 +501,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const { start, end } = hold;
       const label = opaqueRef();
       const message = deps.mail.begin({
-        ...{ kind: "booked", label, calendarIds: [calendarId], start, end, timezone: record.timezone, title: record.name },
+        ...{ kind: "booked", label, start, end, ...aboutCalendars(deps.registry, [calendarId]) },
         guest: null,
         owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name: name.value, email: null }),
       });

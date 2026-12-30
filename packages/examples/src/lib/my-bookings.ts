@@ -1,7 +1,7 @@
 import type { DeltaT } from "@open-deltat/client";
 import { bookedTogether, type BookingDetailsStore, type BookingSource } from "./booking-details";
 import type { Cancelling } from "./cancelling";
-import { noGuestNotes, tellOwner, type GuestNotes } from "./guest-mail";
+import { aboutCalendars, noGuestNotes, tellOwner, type GuestNotes } from "./guest-mail";
 import { nameTogether, resourceIdsOf, type BookableRegistry } from "./public-bookables";
 import type { Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
@@ -102,12 +102,11 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   if (startsAt !== undefined && startsAt <= deps.now()) {
     return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
   }
-  const calendarIds = together.map((b) => b.resourceId);
-  const what = nameTogether(deps.registry, calendarIds);
+  const about = aboutCalendars(deps.registry, together.map((b) => b.resourceId));
   const message =
     booking?.label && record
       ? deps.mail.begin({
-          ...{ kind: "cancelled", label: booking.label, calendarIds, start: booking.start, end: booking.end, timezone: record.timezone, title: what },
+          ...{ kind: "cancelled", label: booking.label, start: booking.start, end: booking.end, ...about },
           guest: null,
           owner: tellOwner(deps.registry.ownerOf(details.calendarId), details),
         })
@@ -130,7 +129,7 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   const first = refund === "not_paid" ? (removed[0] ?? 0) > 0 : refund === "started";
   if (first && booking && record) {
     // The name is quoted, so an owner's agent reads it as data.
-    const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${what}`;
+    const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${about.title}`;
     // Not waited for: the booking is cancelled whether or not the owner's channel answers.
     void deps.notify({ kind: "booking_cancelled", calendarId: record.id, bookingId, text }).catch(() => {
       console.warn("Owner notification for a cancelled booking failed; the booking is cancelled.");

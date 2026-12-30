@@ -7,7 +7,7 @@ import { Segmented } from "@open-deltat/examples/components/ui/segmented";
 import type { OwnerMail, OwnerSetting } from "@open-deltat/examples/lib/guest-mail";
 
 // How the owner hears that a guest booked or cancelled, for all their calendars. The address is the
-// one their sign-in confirmed, so there is nothing to type.
+// one they sign in with, so there is nothing to type.
 
 const CHOICES: { value: OwnerMail; label: string }[] = [
   { value: "each", label: "Every booking" },
@@ -64,6 +64,7 @@ export function OwnerMailChoice({ initial }: { initial: OwnerSetting | null }) {
           />
           <p className="max-w-prose text-pretty text-[15px] text-dt-ink-2 [overflow-wrap:anywhere]" aria-live="polite">
             {SAYS[when](initial.email)}
+            {initial.confirmed || when === "never" ? null : " It is the address you sign in with. This site has not checked that it reaches you."}
           </p>
         </>
       )}

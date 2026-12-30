@@ -351,6 +351,7 @@ describe("cancelling", () => {
   test("the owner deletes the calendar: everyone still ahead gets the money back, a past visit stays paid", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
+    f.mail.signedIn(ANNA, "anna@example.com");
     await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
     f.clock.now = T + 90 * MIN;
