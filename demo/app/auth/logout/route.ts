@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { ACCOUNT_COOKIE } from "@open-deltat/examples/lib/session-cookies";
 import {
   CONTACT_COOKIE,
   PROFILE_COOKIE,
@@ -16,5 +17,8 @@ export async function POST(req: NextRequest) {
   res.cookies.delete(REFRESH_COOKIE);
   res.cookies.delete(PROFILE_COOKIE);
   res.cookies.delete(CONTACT_COOKIE);
+  // Where the site is its own sign-in, this is what would let the next person in without a password.
+  res.cookies.delete(ACCOUNT_COOKIE);
+  res.cookies.delete(`${ACCOUNT_COOKIE}.sig`);
   return res;
 }
