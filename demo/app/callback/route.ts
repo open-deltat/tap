@@ -38,9 +38,10 @@ export async function GET(req: NextRequest) {
   const pkce = req.cookies.get(PKCE_COOKIE)?.value;
   const code = url.searchParams.get("code");
   if (!pkce || !code) return fail("missing_flow_state");
-  const [state, verifier, returnToRaw] = pkce.split(".");
+  // The path comes last because it can have dots of its own, as in the milliseconds of a chosen time.
+  const [state, verifier, ...path] = pkce.split(".");
   if (!state || !verifier || url.searchParams.get("state") !== state) return fail("state_mismatch");
-  const returnTo = safeReturnTo(returnToRaw);
+  const returnTo = safeReturnTo(path.join("."));
 
   const grant = await exchangeCode(code, verifier);
   if (!grant) return fail("exchange_failed");
