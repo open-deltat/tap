@@ -108,6 +108,7 @@ The dev script installs deltat via `cargo install` if it is missing or out of da
 ```
 packages/client/     @open-deltat/client, the TypeScript SDK over deltat's wire protocol
 packages/examples/   @open-deltat/examples, the booking modules (components + "use server" actions) shared by every app
+packages/own-data/   a Drizzle schema to copy, for the names, tickets and payments that deltat does not keep
 packages/shared/     date and week helpers shared by the apps
 demo/                Next.js gallery of the interactive examples above
 calendar/            standalone booking app with env-based owner login
