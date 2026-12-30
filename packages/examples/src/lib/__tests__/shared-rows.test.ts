@@ -44,17 +44,21 @@ test("what the other process writes between a store's reading and its writing st
       },
     });
   const other = open(() => {});
-  other.write(new Map([["kept", "1"], ["changed", "1"], ["deleted", "1"], ["theirs", "1"]]));
+  const theyAdd = (...rows: [string, string][]) => other.write(other.now(), new Map([...other.now(), ...rows]));
+  theyAdd(["kept", "1"], ["changed", "1"], ["deleted", "1"], ["theirs", "1"]);
   const left = { times: 2 };
   const frozen = open(() => {
     if (left.times === 0) return;
     left.times -= 1;
-    other.write(new Map([...other.now(), ["theirs", "2"], [`new ${left.times}`, "2"]]));
+    theyAdd(["theirs", "2"], [`new ${left.times}`, "2"]);
   });
-  const next = new Map([...frozen.now(), ["changed", "mine"]]);
+  const rows = frozen.now();
+  theyAdd(["seen on a second look", "2"]);
+  expect(frozen.now().has("seen on a second look")).toBe(true);
+  const next = new Map([...rows, ["changed", "mine"]]);
   next.delete("deleted");
-  frozen.write(next);
-  const all = { kept: "1", changed: "mine", theirs: "2", "new 1": "2", "new 0": "2" };
+  frozen.write(rows, next);
+  const all = { kept: "1", changed: "mine", theirs: "2", "seen on a second look": "2", "new 1": "2", "new 0": "2" };
   expect(inFile()).toEqual(all);
   expect(Object.fromEntries(frozen.now())).toEqual(all);
 });

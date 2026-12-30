@@ -286,8 +286,8 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       const added = details.filter((d) => !rows.has(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
       // Those that cannot be read don't count: after a rollback nobody could book otherwise.
-      if (added.length > 0 && readable().length + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
-      shared.write(new Map<string, Kept>([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
+      if (added.length > 0 && [...rows.values()].filter(isRead).length + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      shared.write(rows, new Map<string, Kept>([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
     },
     async get(bookingId) {
       const row = shared.now().get(bookingId);
@@ -313,14 +313,15 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
         return "email" in match ? typeof email === "string" && sameEmail(email, match.email) : ids?.has(bookingId) === true;
       };
       // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
-      const meant = [...shared.now()].filter(([, row]) => isMeant(row));
+      const rows = shared.now();
+      const meant = [...rows].filter(([, row]) => isMeant(row));
       if (meant.length === 0) return 0;
-      const next = new Map(shared.now());
+      const next = new Map(rows);
       for (const [key, row] of meant) {
         if ("email" in match && isRead(row) && row.oldEntry) next.set(key, { ...row, name: "Text deleted", email: null, note: null });
         else next.delete(key);
       }
-      shared.write(next);
+      shared.write(rows, next);
       return meant.length;
     },
     async sweep(liveIds) {
@@ -337,7 +338,8 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
         .map((d) => d.bookingId);
       if (orphans.length === 0) return 0;
       const gone = new Set(orphans);
-      shared.write(new Map([...shared.now()].filter(([key]) => !gone.has(key))));
+      const rows = shared.now();
+      shared.write(rows, new Map([...rows].filter(([key]) => !gone.has(key))));
       return gone.size;
     },
   };

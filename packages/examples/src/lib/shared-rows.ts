@@ -10,10 +10,14 @@ import { temporaryName } from "./temporary-name";
  * without this, the first thing the new one writes takes back everything the old one did since.
  */
 export interface SharedRows<V> {
-  /** As they are now. Whoever writes them changes a copy, and writes it before anything else can run. */
+  /** As they are now. The next call can have other rows: another process does not wait for this one. */
   now(): ReadonlyMap<string, V>;
-  /** Write the changed copy. What another process wrote since `now()` stays: only the rows that were changed here go on top of it. */
-  write(next: ReadonlyMap<string, V>): void;
+  /**
+   * Write `next`, a changed copy of `from`, the rows that `now()` gave. What another process wrote since
+   * then stays: only what differs between the two goes on top of it. A row that is only in `from` was
+   * deleted here, so `from` is what the copy was made of, not what `now()` says later.
+   */
+  write(from: ReadonlyMap<string, V>, next: ReadonlyMap<string, V>): void;
 }
 
 export interface SharedFile<V> {
@@ -43,27 +47,27 @@ export function sharedRows<V>(path: string, { read, content, mode }: SharedFile<
     },
     // Sibling, then rename, so that a crash or a full disk leaves the old file. The rows change here only
     // once they are on the disk: after a write that failed, both have what was there before.
-    write(next) {
+    write(from, next) {
       mkdirSync(dirname(path), { recursive: true });
       const tmp = temporaryName(path);
-      const from = { rows: next, stamp: last.stamp };
+      const mine = { rows: next, onTopOf: from === last.rows ? last.stamp : "older rows" };
       for (;;) {
-        writeFileSync(tmp, JSON.stringify(content(from.rows)), { mode });
+        writeFileSync(tmp, JSON.stringify(content(mine.rows)), { mode });
         const written = stamp(tmp);
         const there = alone(path, () => {
           const found = stamp(path);
-          const isAsRead = found === null || found === from.stamp;
+          const isAsRead = found === null || found === mine.onTopOf;
           if (isAsRead) renameSync(tmp, path);
           return isAsRead ? null : found;
         });
         if (there === null) {
-          last.rows = from.rows;
+          last.rows = mine.rows;
           last.stamp = written;
           return;
         }
         const theirs = read();
-        from.rows = theirs === null ? next : changedOnTop(theirs, last.rows, next);
-        from.stamp = there;
+        mine.rows = theirs === null ? next : changedOnTop(theirs, from, next);
+        mine.onTopOf = there;
       }
     },
   };
