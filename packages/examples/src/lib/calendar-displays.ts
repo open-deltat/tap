@@ -2,7 +2,8 @@ import type { ExampleId } from "../examples/config";
 import type { Outcome } from "./bookable-service";
 
 // How a calendar's public booking page looks: its display. The one list of views, read by the MCP
-// tool schema, the stored record, the public page's renderers and the modelling guide.
+// tool schema, the stored record, the public page's renderers and the modelling guide. A calendar
+// with a floor plan shows the plan, whatever its display says.
 //
 // A view is on the list only when the public page renders it and books correctly for every shape
 // create_calendar can make. Adding one is an entry here plus its renderer on the public page (whose
@@ -43,9 +44,7 @@ export const DISPLAYS: Record<Display, DisplayDef> = {
  * example's page reads the curated demo data, not a calendar someone created.
  */
 export const NOT_YET: readonly { display: string; examples: readonly ExampleId[]; why: string }[] = [
-  { display: "seats", examples: ["airline", "theater", "cinema", "live"], why: "A seat map is a calendar per seat under sections, a shape create_calendar cannot build yet." },
-  { display: "tables", examples: ["restaurant"], why: "Tables under rooms, a shape create_calendar cannot build yet." },
-  { display: "stays", examples: ["hotel"], why: "A stay lasts nights; the longest booking create_calendar offers is two hours." },
+  { display: "stays", examples: ["hotel"], why: "A stay lasts nights; the longest booking create_calendar offers is three hours." },
   { display: "class", examples: ["gym"], why: "The shape exists (a calendar with places), but the booking page has no view that shows places left yet. A class calendar books correctly as appointments today." },
   { display: "group", examples: ["meet"], why: "Finding the time several calendars share is not on the booking page yet." },
 ];

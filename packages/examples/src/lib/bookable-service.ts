@@ -2,10 +2,12 @@ import { ulid } from "ulid";
 import { counterOffer, type AvailabilitySlot, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
-import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
+import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
-import { MAX_OPEN_HOLDS, type OpenHolds } from "./open-holds";
+import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
+import { isPlace, offersTime } from "./place-times";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
@@ -23,20 +25,21 @@ export type Outcome<T> = { ok: true; value: T } | { ok: false; error: string };
 /** How far ahead a new bookable's open hours are written as concrete rules. */
 export const HORIZON_DAYS = 60;
 
-/** Matches the horizon, with slack for a timezone-shifted month view. */
-export const MAX_QUERY_WINDOW_MS = 62 * 24 * 60 * 60 * 1000;
+/** Matches the horizon, with slack for a timezone-shifted month view and for slotReadStart (slots.ts). */
+export const MAX_QUERY_WINDOW_MS = 63 * 24 * 60 * 60 * 1000;
 
 /** Server-assigned, per MCP-T7: long enough to survive someone leaving to check with a colleague. */
 export const HOLD_TTL_MS = 5 * 60_000;
 
-export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120];
+/** Where a card has to be typed and the bank may ask for a confirmation. */
+export const PAID_HOLD_TTL_MS = 10 * 60_000;
 
-/** Two blocks a day is a generous week. Uncapped, one form post becomes tens of thousands of rules. */
-const MAX_WEEK_RANGES = 14;
+export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120, 150, 180];
+
+/** Six blocks a day, a cinema screen with its showings. Uncapped, one form post becomes tens of thousands of rules. */
+const MAX_WEEK_RANGES = 42;
 
 const MAX_BOOKER_NAME_LENGTH = 60;
-
-const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export function isKnownTimeZone(timezone: string): boolean {
   try {
@@ -63,7 +66,7 @@ export function validateWeek(
   if (ranges.length > MAX_WEEK_RANGES) {
     return { ok: false, error: `That is more than ${MAX_WEEK_RANGES} blocks of open hours in a week.` };
   }
-  if (!ranges.every((r) => TIME_OF_DAY.test(r.startTime) && TIME_OF_DAY.test(r.endTime))) {
+  if (ranges.some((r) => minutesOf(r.startTime) === null || minutesOf(r.endTime) === null)) {
     return { ok: false, error: "Those opening times are not readable as HH:MM." };
   }
   return { ok: true, value: ranges };
@@ -161,9 +164,24 @@ export interface HoldDeps extends BookableDeps {
   openHolds: OpenHolds;
 }
 
+/** Whether a calendar's times are paid by card here (purchase-service.ts). */
+export interface PaidCalendars {
+  takesPayment(calendarId: string): boolean;
+}
+
+/** The price is for one slot, so a paid time is exactly one: never ten hours at the price of one. */
+export function isOneSlot(record: Pick<BookableRecord, "slotMinutes">, start: number, end: number): boolean {
+  return end - start === record.slotMinutes * 60_000;
+}
+export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one from the list.";
+
+/** With a plan, people book its tables or seats. A booking on the calendar itself would block none of them. */
+export const PICK_FROM_PLAN = "Pick a table or a seat on the plan: each is booked by itself.";
+export const CHANGED_BY_OWNER = "The owner is changing this right now, so nothing was held. Look again in a moment.";
+
 /** Hold a time. `account` is the verified principal who asks, or null for someone signed out. */
 export async function holdSlot(
-  deps: HoldDeps,
+  deps: HoldDeps & { payments: PaidCalendars },
   id: string,
   start: number,
   end: number,
@@ -172,14 +190,23 @@ export async function holdSlot(
   const record = deps.registry.get(id);
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
+  const paid = deps.payments.takesPayment(id);
+  if (paid && !isOneSlot(record, start, end)) return { ok: false, error: NOT_ONE_SLOT };
+  const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
+  if (isPlace(place)) {
+    const offered = start >= Date.now() && (await offersTime(deps.dt, place, { start, end }).catch(() => null));
+    if (offered === null) return { ok: false, error: "That time could not be checked just now. Try again." };
+    if (!offered) return { ok: false, error: NOT_ONE_SLOT };
+  }
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
   const holdId = ulid();
-  const expiresAt = Date.now() + HOLD_TTL_MS;
+  const expiresAt = Date.now() + (paid ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
   const opened = deps.openHolds.open({
     holdId,
     calendarId: id,
@@ -201,7 +228,9 @@ export async function holdSlot(
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard.
     await deps.dt.holds.place({ id: holdId, resourceId: id, start, end, expiresAt });
-    return { ok: true, value: { holdId, expiresAt } };
+    if (!takenAway(deps.registry, id)) return { ok: true, value: { holdId, expiresAt } };
+    if (await releaseForSure(deps.dt, holdId)) deps.openHolds.close(holdId);
+    return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {
     // The reply may have been lost after the hold was placed, so it stops counting only once deltat
     // says it is gone.
@@ -245,25 +274,25 @@ export function bookerEmail(raw: string | null | undefined): Outcome<string | nu
 const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again." } as const;
 
 /**
- * Book a held slot for the person who held it. The kernel gets an opaque label and nothing about the
- * person (NOT-02, GAP-02); their name, email and account go to booking-details, written after the
- * kernel booking so a refused commit leaves no row.
+ * Everything that must be true before a hold may become a booking, for free or paid: the calendar
+ * books directly, the hold is open and this caller's, and the name and email are usable.
  *
  * A hold placed by an account is booked by that account only. A visitor's hold has no account: its
  * id, 80 random bits handed only to the browser that placed it, is all there is to check.
  */
-export async function commitHold(
-  deps: HoldDeps & { details: BookingDetailsStore },
+export function bookableHold(
+  deps: HoldDeps,
   id: string,
   holdId: string,
   bookedBy: string,
   email: string | null,
   account: string | null
-): Promise<Outcome<{ bookingId: string }>> {
+): Outcome<{ record: BookableRecord; hold: OpenHold; name: string; mail: string | null }> {
   const record = deps.registry.get(id);
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   // A hold placed before the owner switched to requests must not become a booking either.
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
 
   const hold = deps.openHolds.get(holdId);
@@ -282,6 +311,27 @@ export async function commitHold(
   if (!name.ok) return name;
   const mail = bookerEmail(email);
   if (!mail.ok) return mail;
+  return { ok: true, value: { record, hold, name: name.value, mail: mail.value } };
+}
+
+/**
+ * Book a held slot for the person who held it. The kernel gets an opaque label and nothing about the
+ * person (NOT-02, GAP-02); their name, email and account go to booking-details, written after the
+ * kernel booking so a refused commit leaves no row.
+ */
+export async function commitHold(
+  deps: HoldDeps & { details: BookingDetailsStore; payments: PaidCalendars },
+  id: string,
+  holdId: string,
+  bookedBy: string,
+  email: string | null,
+  account: string | null
+): Promise<Outcome<{ bookingId: string }>> {
+  const checked = bookableHold(deps, id, holdId, bookedBy, email, account);
+  if (!checked.ok) return checked;
+  // Here, where every free booking passes, so no caller can leave the payment out.
+  if (deps.payments.takesPayment(id)) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
+  const { hold, name, mail } = checked.value;
 
   const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start: hold.start, end: hold.end, label: opaqueRef() });
   if (outcome.kind === "unknown") {
@@ -296,8 +346,8 @@ export async function commitHold(
       bookingId: outcome.bookingId,
       calendarId: id,
       account: hold.account,
-      name: name.value,
-      email: mail.value,
+      name,
+      email: mail,
       note: null,
       source: "web",
       createdAt: Date.now(),

@@ -34,6 +34,46 @@ export const DEFAULT_WEEK: WeekHours = {
   0: [],
 };
 
+/** 0 = Sunday, as in WeekHours. */
+export const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** "09:30" as minutes after midnight, "24:00" as the end of the day; null for anything else. */
+export function minutesOf(hhmm: string): number | null {
+  if (hhmm === "24:00") return 24 * 60;
+  const parts = hhmm.split(":");
+  if (parts.length !== 2) return null;
+  const [h = "", m = ""] = parts;
+  const digits = (s: string) => s.length === 2 && [...s].every((c) => c >= "0" && c <= "9");
+  if (!digits(h) || !digits(m)) return null;
+  const hours = Number(h);
+  const minutes = Number(m);
+  return hours <= 23 && minutes <= 59 ? hours * 60 + minutes : null;
+}
+
+/**
+ * Why a week cannot be saved as it is written, or null: its first block that is not a time from
+ * earlier to later on one day, and what to enter instead. weekToRanges leaves such a block out, so
+ * whoever saves a week asks this first, or the owner believes they are open when they are not.
+ *
+ * Not asked when stored hours are read back: weeks saved before this check still hold such blocks,
+ * and the rest of their hours must keep rolling forward.
+ */
+export function weekProblem(week: WeekHours): string | null {
+  const problems = DOW_ORDER.flatMap((dow) =>
+    (week[dow] ?? []).flatMap(({ start, end }) => {
+      const from = minutesOf(start);
+      const to = minutesOf(end);
+      if (from === null || to === null || from === 24 * 60) return ["Write opening hours as HH:MM, for example 09:00 to 17:00."];
+      if (from < to) return [];
+      const day = DAY_NAMES[dow];
+      if (to === 0) return [`${day} ${start} to 00:00 ends at midnight. Enter ${start} to 24:00.`];
+      if (from === to) return [`${day} opens and closes at ${start}. Pick a later closing time.`];
+      return [`${day} ${start} to ${end} runs past midnight. Enter ${start} to 24:00 on ${day} and 00:00 to ${end} on ${DAY_NAMES[(dow + 1) % 7]}.`];
+    })
+  );
+  return problems[0] ?? null;
+}
+
 /** Flatten the weekly map into the flat ranges shape setWeeklyAvailability expects. */
 export function weekToRanges(week: WeekHours): { dow: number; startTime: string; endTime: string }[] {
   const out: { dow: number; startTime: string; endTime: string }[] = [];
@@ -83,7 +123,7 @@ export function shortHour(offsetMs: number): string {
   return `${h12}${ap}`;
 }
 
-/** Half-hour options "00:00".."23:30" for the time dropdowns. */
+/** Half-hour options "00:00".."23:30" for the time dropdowns. A closing time can also be "24:00". */
 export const TIME_OPTIONS: string[] = Array.from({ length: 48 }, (_, i) => {
   const h = Math.floor(i / 2);
   const m = i % 2 === 0 ? "00" : "30";
@@ -103,7 +143,8 @@ export function rulesToWeek(rules: { start: number; end: number; blocking?: bool
   for (const r of rules) {
     if (r.blocking) continue;
     const dow = new Date(r.start).getDay();
-    const range = { start: hhmm(r.start), end: hhmm(r.end) };
+    const end = hhmm(r.end);
+    const range = { start: hhmm(r.start), end: end === "00:00" ? "24:00" : end };
     const key = `${range.start}-${range.end}`;
     if (seen[dow].has(key)) continue;
     seen[dow].add(key);

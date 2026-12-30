@@ -16,6 +16,9 @@ import {
 
 const DEFAULT_RANGE: TimeRange = { start: "09:00", end: "17:00" };
 
+/** Midnight ends a day as 24:00; as 00:00 it would be before every opening time. */
+const CLOSING_TIMES = [...TIME_OPTIONS.slice(1), "24:00"];
+
 export function WeekHoursEditor({
   week,
   onChange,
@@ -62,12 +65,14 @@ export function WeekHoursEditor({
                 {ranges.map((r, idx) => (
                   <div key={idx} className="flex flex-wrap items-center gap-1.5">
                     <TimeSelect
+                      options={TIME_OPTIONS}
                       value={r.start}
                       disabled={disabled}
                       onChange={(v) => editRange(dow, idx, "start", v)}
                     />
                     <span className="text-[12px] text-dt-ink-3">to</span>
                     <TimeSelect
+                      options={CLOSING_TIMES}
                       value={r.end}
                       disabled={disabled}
                       onChange={(v) => editRange(dow, idx, "end", v)}
@@ -103,10 +108,12 @@ export function WeekHoursEditor({
 }
 
 function TimeSelect({
+  options,
   value,
   onChange,
   disabled,
 }: {
+  options: readonly string[];
   value: string;
   onChange: (v: string) => void;
   disabled?: boolean;
@@ -118,7 +125,8 @@ function TimeSelect({
       onChange={(e) => onChange(e.target.value)}
       className="h-10 rounded-xl border border-dt-line-strong bg-dt-surface px-2.5 text-base tabular-nums text-dt-ink outline-none transition-colors focus-visible:border-dt-ink sm:h-8 sm:text-[12.5px] disabled:opacity-40"
     >
-      {TIME_OPTIONS.map((t) => (
+      {/* Hours set through the MCP can be any minute. A select without its value shows its first option. */}
+      {[...new Set([...options, value])].sort().map((t) => (
         <option key={t} value={t} className="bg-dt-surface text-dt-ink">
           {t}
         </option>

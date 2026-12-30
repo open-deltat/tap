@@ -122,30 +122,23 @@ export class Subscriptions implements Listener {
     // constructor's type does not accept, though the runtime value carries the password and works.
     // This is the one place that crosses that gap.
     const parsed = sql.options as unknown as postgres.Options<{}>;
-    const connectMs = (parsed.connect_timeout ?? HEARTBEAT.connectMs / 1000) * 1000;
+    // 0, null and false all mean that connecting may take for ever, which the heartbeat cannot allow.
+    const connectMs = (parsed.connect_timeout || HEARTBEAT.connectMs / 1000) * 1000;
     return new Subscriptions(({ onnotify, onclose }) => {
-      // `onnotify` is how postgres.js's own listen receives notifications, and the only way to
-      // receive them on a connection we own; its types leave it out. The live resilience suite
-      // fails if a postgres.js upgrade ever drops it.
-      const options: postgres.Options<{}> & {
-        onnotify: typeof onnotify;
-        shared: { retries: number; typeArrayMap: Record<string, unknown> };
-      } = {
+      const options: postgres.Options<{}> & { shared: { retries: number } } = {
         ...parsed,
         max: 1,
-        // 0 disables both timers (postgres.js connection.js, timer()). The default max_lifetime
-        // recycles a connection every 30 to 60 minutes, which here would drop and re-subscribe
-        // every watcher, each time telling it that it may have missed changes.
+        // 0 disables both timers. The default max_lifetime recycles a connection every 30 to 60
+        // minutes, which here would drop and re-subscribe every watcher, each time telling it that it
+        // may have missed changes.
         idle_timeout: 0,
         max_lifetime: 0,
         fetch_types: false,
         onnotify,
         onclose,
-        // Parsed options carry the main pool's `shared` state, including its reconnect counter
-        // (connection.js), and postgres.js uses options that have `shared` as they are. Sharing it
-        // would let this connection's failed reconnects back the main pool off too, and the other
-        // way round. Its own fresh state keeps the two apart.
-        shared: { retries: 0, typeArrayMap: {} },
+        // postgres.js takes options that have `shared` as already parsed (src/index.js,
+        // parseOptions). Its own object, so that nothing in it is counted together with the main pool.
+        shared: { retries: 0 },
       };
       return postgres(options);
     }, { ...HEARTBEAT, connectMs });

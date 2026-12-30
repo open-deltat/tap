@@ -26,10 +26,15 @@ describe("what the booker says when a hold is refused", () => {
 
 describe("signing in comes back to the same page and day", () => {
   test("the link returns to this calendar with the day picked", () => {
-    const href = signInHref("01CAL", "2036-01-07");
+    const href = signInHref("01CAL", { day: "2036-01-07" });
     const url = new URL(href, "https://delt.at");
     expect(url.pathname).toBe("/auth/login");
     expect(url.searchParams.get("returnTo")).toBe("/b/01CAL?day=2036-01-07");
+  });
+
+  test("a table comes back with the exact time", () => {
+    const url = new URL(signInHref("01TABLE", { at: 2083226400000 }), "https://delt.at");
+    expect(url.searchParams.get("returnTo")).toBe("/b/01TABLE?at=2083226400000");
   });
 
   test("the page reopens on that day when it is still open, else on the first open day", () => {

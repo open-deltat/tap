@@ -212,6 +212,18 @@
   background-attachment: local;
 }
 
+/* A drawing wider than its card fades out at the right for as long as there is more of it there.
+   Without anything to scroll the animation has no timeline, and nothing fades. */
+@property --dt-more { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes dt-more { from { --dt-more: 56px; } to { --dt-more: 0px; } }
+@supports (animation-timeline: scroll()) {
+  .dt-scroll-hint {
+    mask-image: linear-gradient(to left, transparent, #000 var(--dt-more));
+    animation: dt-more linear;
+    animation-timeline: scroll(self inline);
+  }
+}
+
 /* The island: the one place every example acts. It rises in on the product's single ease-out. */
 @keyframes dt-rise {
   from { opacity: 0; transform: translateY(14px) scale(0.98); }

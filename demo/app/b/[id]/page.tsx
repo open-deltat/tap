@@ -3,8 +3,10 @@ import type { ReactNode } from "react";
 import { notFound } from "next/navigation";
 import { getPublicBookable } from "@open-deltat/examples/actions/public-bookables";
 import type { Display } from "@open-deltat/examples/lib/calendar-displays";
+import { isPlace } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { AppointmentsView } from "@/components/booking/appointments-view";
+import { PlaceView } from "@/components/booking/place-view";
 
 // Calendars made by people's agents are never indexed. Their titles are user-supplied text on our
 // domain, so indexing them would make creating calendars worth abusing for links rather than for
@@ -23,6 +25,9 @@ export default async function BookablePage({ params }: { params: Promise<{ id: s
   const { id } = await params;
   const record = await getPublicBookable(id);
   if (!record) notFound();
+  // The link of one table or seat opens the whole place, with that one picked out.
+  const place = record.partOf === null ? record : await getPublicBookable(record.partOf);
+  if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} />;
   const View = VIEWS[record.display];
   return <View record={record} />;
 }

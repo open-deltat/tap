@@ -40,6 +40,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     registry: meetings.registry,
     bookingBase: BOOKING_BASE,
     revokePasses: (owner, calendarId) => passes.revokeAllOn(owner, calendarId),
+    payments: meetings.payments,
     now: () => meetings.clock.now,
   });
   /** A pass on cal1 for [T, T + 4h), with the service's defaults unless overridden. */

@@ -46,6 +46,8 @@ interface Props {
   labelWidth?: number;
   /** A top ruler of labelled marks (e.g. hour ticks), positioned on the same scale as the rows. */
   ticks?: { value: number; label: string }[];
+  /** Larger letters and ruled rows, where the names in the boxes are read and not just glanced at. */
+  roomy?: boolean;
 }
 
 export function LabeledTimeline({
@@ -57,6 +59,7 @@ export function LabeledTimeline({
   futureLabel = "future",
   labelWidth = 64,
   ticks,
+  roomy = false,
 }: Props) {
   const range = axisEnd - axisStart || 1;
   const pct = (ms: number) => ((ms - axisStart) / range) * 100;
@@ -82,7 +85,7 @@ export function LabeledTimeline({
               return (
                 <span
                   key={i}
-                  className="absolute -translate-x-1/2 text-[9px] tabular-nums text-dt-ink-3"
+                  className={cn("absolute -translate-x-1/2 tabular-nums text-dt-ink-3", roomy ? "bottom-0 text-xs" : "text-[9px]")}
                   style={{ left: `${left}%` }}
                 >
                   {t.label}
@@ -101,18 +104,18 @@ export function LabeledTimeline({
                 {row.heading}
               </div>
             ) : (
-            <div className="flex items-center gap-2">
+            <div className={cn("flex items-center gap-2", roomy && "border-b border-dt-line pb-1.5")}>
               {hasOps && (
                 <span className="w-3 shrink-0 text-right font-mono text-[11px] text-dt-ink-3">
                   {row.op ?? ""}
                 </span>
               )}
               {(row.label || labelWidth > 0) && (
-                <span className="shrink-0 text-right text-[10px] font-medium text-dt-ink-3" style={{ width: labelWidth }}>
+                <span className={cn("shrink-0 text-right font-medium text-dt-ink-3", roomy ? "truncate text-xs" : "text-[10px]")} style={{ width: labelWidth }}>
                   {row.label}
                 </span>
               )}
-              <div className="relative h-5 flex-1">
+              <div className={cn("relative flex-1", roomy ? "h-7" : "h-5")}>
                 {row.boxes.map((b, bi) => {
                   const p = pos(b.start, b.end);
                   return p ? (
@@ -120,7 +123,8 @@ export function LabeledTimeline({
                       key={bi}
                       title={b.text}
                       className={cn(
-                        "absolute inset-y-0 flex items-center justify-center overflow-hidden rounded-md border text-[10px] font-medium",
+                        "absolute inset-y-0 flex items-center justify-center overflow-hidden rounded-md border font-medium",
+                        roomy ? "text-xs" : "text-[10px]",
                         COLOR[b.color]
                       )}
                       style={p}

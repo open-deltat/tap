@@ -1,8 +1,15 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
+import { Armchair, ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
+import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
+import { formatMoney } from "@open-deltat/examples/lib/money";
+import { isPlace } from "@open-deltat/examples/lib/place-times";
+import { CardPayments } from "@/components/dashboard/card-payments";
+import { PlaceBookings } from "@/components/dashboard/place-bookings";
+import { FloorEditor } from "@/components/floor/floor-editor";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
@@ -12,29 +19,25 @@ import { ShareLinks } from "@/components/dashboard/share-links";
 import { BookingAccess } from "@/components/dashboard/booking-access";
 import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
+import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
 export const metadata = { title: "Manage calendar" };
-
-function formatPrice(cents: number | null, currency: string): string {
-  if (cents === null) return "Free";
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
-  } catch {
-    return `${(cents / 100).toFixed(2)} ${currency}`;
-  }
-}
 
 export default async function ManageCalendarPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
   const { record, bookings, holds } = result.value;
-  const inbox = await calendarMeetingRequests(id);
+  const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
+  const [inbox, seller] = await Promise.all([calendarMeetingRequests(id), mySellerState()]);
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode === "request" || requests.length > 0;
+  // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
+  const drawable = record.bookingMode === "instant";
+  const mcp = liveProtectedResourceMetadata();
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -51,7 +54,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <CalendarClock className="size-3" /> {record.slotMinutes}-min slots
             </Badge>
             <Badge variant="muted" className="gap-1.5">
-              <Tag className="size-3" /> {formatPrice(record.priceCents, record.currency)}
+              <Tag className="size-3" /> {price ?? "Free"}
             </Badge>
             <Badge variant="muted" className="gap-1.5">
               <Globe className="size-3" /> {record.timezone}
@@ -63,7 +66,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
       <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
-        <TabsList className="w-full sm:w-auto">
+        <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
               <Inbox /> Requests
@@ -73,6 +76,11 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           <TabsTrigger value="bookings">
             <ListChecks /> Bookings
           </TabsTrigger>
+          {drawable ? (
+            <TabsTrigger value="floor">
+              <Armchair /> Floor plan
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="availability">
             <CalendarClock /> Availability
           </TabsTrigger>
@@ -88,14 +96,25 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
         ) : null}
 
         <TabsContent value="bookings" className="pt-2">
-          <LiveSchedule
-            calendarId={id}
-            timezone={record.timezone}
-            week={record.week}
-            initialBookings={bookings.map(liveBooking)}
-            initialHolds={holds}
-          />
+          {isPlace(record) ? (
+            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} />
+          ) : (
+            <LiveSchedule
+              calendarId={id}
+              timezone={record.timezone}
+              week={record.week}
+              initialBookings={bookings.map(liveBooking)}
+              initialHolds={holds}
+            />
+          )}
         </TabsContent>
+
+        {/* Kept while another tab is open, so that a half-drawn room is not lost by looking something up. */}
+        {drawable ? (
+          <TabsContent value="floor" forceMount className="pt-2 data-[state=inactive]:hidden">
+            <FloorEditor calendarId={id} floor={record.floor} priceLabel={price ?? "Free"} currency={record.currency} mcpUrl={mcp?.resource ?? null} />
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="availability" className="pt-2">
           <AvailabilityEditor
@@ -116,13 +135,26 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             <h3 className="text-sm font-medium">Who can book</h3>
             <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
           </div>
+          <div className="flex flex-col gap-2 border-t pt-6">
+            <h3 className="text-sm font-medium">Search</h3>
+            <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} />
+          </div>
+          {seller === "unavailable" ? null : (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
+              <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
+            </div>
+          )}
           <p className="text-muted-foreground border-t pt-6 text-sm">
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
             browser at creation.
           </p>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
-            <p className="text-muted-foreground text-xs">Removes the calendar and every booking on it. This cannot be undone.</p>
+            <p className="text-muted-foreground text-xs">
+              Removes the calendar and every booking on it. This cannot be undone.
+              {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
+            </p>
             <DeleteCalendarButton id={id} name={record.name} />
           </div>
         </TabsContent>

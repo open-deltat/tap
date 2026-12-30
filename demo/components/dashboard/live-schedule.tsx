@@ -17,7 +17,9 @@ import type { WeekHours } from "@open-deltat/examples/builder";
 import { ChevronLeft, ChevronRight, Radio } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
+import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
+import { dayFromToday, dayView, offsetFromToday } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
@@ -25,8 +27,6 @@ import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booki
 // log. The demo WebSocket bridge (deltat LISTEN/NOTIFY) ticks on every change and this reads the
 // calendar again, so a booking by a human or an AI agent appears within a moment. The tick carries
 // nothing: kernel payloads hold hold ids, which are authority, so the log is built from the reads.
-
-const DAY = 86_400_000;
 
 type Person = Pick<LiveBooking, "name" | "email">;
 
@@ -45,19 +45,6 @@ const STATUS: Record<StreamStatus, { label: string; variant: "success" | "muted"
   connecting: { label: "Connecting…", variant: "muted" },
   expiring: { label: "Pausing soon", variant: "secondary" },
   paused: { label: "Paused", variant: "muted" },
-};
-
-const timeToMin = (hhmm: string): number => {
-  const [h, m] = hhmm.split(":").map(Number);
-  return (h ?? 0) * 60 + (m ?? 0);
-};
-const dayKey = (ms: number, tz: string): string =>
-  new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
-const minOfDay = (ms: number, tz: string): number => {
-  const p = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(ms);
-  const h = Number(p.find((x) => x.type === "hour")?.value ?? 0);
-  const m = Number(p.find((x) => x.type === "minute")?.value ?? 0);
-  return h * 60 + m;
 };
 
 const WINDOWS = [
@@ -135,10 +122,6 @@ export function LiveSchedule({
     [calendarId]
   );
 
-  const fmtDay = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric", timeZone: timezone }).format(ms),
-    [timezone]
-  );
   const clock = useCallback(
     (ms: number) => {
       try {
@@ -244,34 +227,20 @@ export function LiveSchedule({
   }, [log, windowMs, tone]);
 
   // The selected day, and everything on it, in the calendar's timezone.
-  const dayMs = Date.now() + dayOffset * DAY;
-  const key = dayKey(dayMs, timezone);
-  const dow = new Date(`${key}T12:00:00Z`).getUTCDay();
+  const day = dayFromToday(Date.now(), timezone, dayOffset);
+  // A date, not an instant: its parts are formatted as they are, in no zone.
+  const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(pickerDateOf(day));
 
   const view = useMemo(() => {
-    const openRanges = (week[dow] ?? []).map((r) => ({ start: timeToMin(r.start), end: timeToMin(r.end) }));
-    const dayBookings = shown.filter((b) => dayKey(b.start, timezone) === key);
-    const dayHolds = holds.filter((h) => dayKey(h.start, timezone) === key);
-
-    const mins = [
-      ...openRanges.flatMap((r) => [r.start, r.end]),
-      ...dayBookings.flatMap((b) => [minOfDay(b.start, timezone), minOfDay(b.end, timezone)]),
-    ];
-    const axisStart = mins.length ? Math.max(0, Math.min(...mins) - 30) : 8 * 60;
-    const axisEnd = mins.length ? Math.min(1440, Math.max(...mins) + 30) : 20 * 60;
+    const { axisStart, axisEnd, ticks, open, bookings: dayBookings, holds: dayHolds } = dayView(day, timezone, week, shown, holds);
 
     const rows: TimelineRow[] = [];
-    rows.push({
-      label: "Open",
-      boxes: openRanges.length
-        ? openRanges.map((r) => ({ start: r.start, end: r.end, color: "zinc" as const }))
-        : [],
-    });
+    rows.push({ label: "Open", boxes: open.map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
       boxes: dayBookings.map((b) => ({
-        start: minOfDay(b.start, timezone),
-        end: minOfDay(b.end, timezone),
+        start: b.start,
+        end: b.end,
         color: "emerald" as const,
         // The owner's own dashboard: the only place the booker's email is shown.
         text: b.name ? (b.email ? `${b.name} · ${b.email}` : b.name) : "Booked",
@@ -282,21 +251,15 @@ export function LiveSchedule({
     rows.push({
       label: "Holds",
       boxes: dayHolds.map((h) => ({
-        start: minOfDay(h.start, timezone),
-        end: minOfDay(h.end, timezone),
+        start: h.start,
+        end: h.end,
         color: "amber" as const,
         text: "hold",
       })),
     });
 
-    const ticks: { value: number; label: string }[] = [];
-    const startHour = Math.ceil(axisStart / 60);
-    const endHour = Math.floor(axisEnd / 60);
-    const step = endHour - startHour > 8 ? 2 : 1;
-    for (let h = startHour; h <= endHour; h += step) ticks.push({ value: h * 60, label: `${h}:00` });
-
-    return { axisStart, axisEnd, rows, ticks, count: dayBookings.length, open: openRanges.length > 0 };
-  }, [week, dow, shown, holds, key, timezone]);
+    return { axisStart, axisEnd, rows, ticks, count: dayBookings.length, open: open.length > 0 };
+  }, [week, shown, holds, day, timezone]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -309,7 +272,7 @@ export function LiveSchedule({
               </Button>
               <span className="min-w-40 text-center text-sm font-medium">
                 {dayOffset === 0 ? "Today · " : ""}
-                {fmtDay(dayMs)}
+                {dayLabel}
               </span>
               <Button variant="ghost" size="icon-sm" onClick={() => setDayOffset((d) => d + 1)} aria-label="Next day">
                 <ChevronRight />
@@ -346,10 +309,8 @@ export function LiveSchedule({
           bookings={shown}
           timezone={timezone}
           onSelectDay={(d) => {
-            // Jump into that day's detail: whole-day difference from today, in the calendar's zone.
-            const today = new Date(dayKey(Date.now(), timezone));
-            const picked = new Date(dayKey(d.getTime(), timezone));
-            setDayOffset(Math.round((picked.getTime() - today.getTime()) / DAY));
+            // Jump into that day's detail.
+            setDayOffset(offsetFromToday(Date.now(), timezone, d));
             chooseMode("day");
           }}
         />

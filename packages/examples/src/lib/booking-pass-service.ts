@@ -6,7 +6,8 @@ import type { Notifier, OwnerNotice } from "./notify";
 import { describeSpan } from "./meeting-request-service";
 import { hashManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
-import { HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { passStatus, usesLeft, type BookingPass, type BookingPassStore, type PassAction, type PassStatus } from "./booking-passes";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
@@ -70,6 +71,7 @@ const BUSY = "Another booking with this pass is going through. Retry once; if th
 const NOT_THIS_PASS = "That hold was not made with this pass, or it is already booked or released.";
 const NOT_BOOKED = "Nothing was booked: the hold expired or the booking did not go through. Hold the time again; the pass still works.";
 const COULD_NOT_CONFIRM = "We could not confirm the booking. Ask the owner whether it went through.";
+const NO_PASS_ON_PLAN = "This calendar has a floor plan, and a booking pass cannot book one table or seat yet. Use its booking link.";
 const RELEASE_CROSSED_BOOKING = "That hold was being booked at the same moment, so it was not released.";
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
@@ -269,6 +271,8 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       audit(pass, caller, "refused", "booking unconfirmed");
       return fail(PASS_NOT_VALID);
     }
+    // Made before the owner drew a plan. A booking on the calendar itself would block no table.
+    if (record.floor) return refuse(pass, caller, NO_PASS_ON_PLAN);
     return ok({ pass, record });
   };
 
@@ -299,6 +303,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     create(input) {
       const record = deps.registry.authorizeOwner(input.calendarId, input.owner);
       if (!record) return fail("You do not own this calendar.");
+      if (record.floor) return fail(NO_PASS_ON_PLAN);
       const at = now();
       const { from, to } = input;
       if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return fail("That is not a valid window.");
@@ -454,6 +459,10 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         const expiresAt = Math.min(now() + HOLD_TTL_MS, pass.expiresAt);
         const placed = await deps.dt.holds.place({ resourceId: pass.calendarId, start, end, expiresAt }).catch(holdRefusalText);
         if (typeof placed === "string") return refuseAndGiveBack(placed);
+        if (takenAway(deps.registry, pass.calendarId)) {
+          await deps.dt.holds.release(placed.id).catch(() => {});
+          return refuseAndGiveBack(CHANGED_BY_OWNER);
+        }
         const added = deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller });
         if (!added) {
           // Spent or revoked while the hold was being placed: give the time straight back.

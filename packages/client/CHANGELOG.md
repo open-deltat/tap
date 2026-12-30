@@ -2,6 +2,18 @@
 
 All notable changes to `@open-deltat/client` are documented here.
 
+## Unreleased
+
+### Changed
+- **postgres.js 4.** It needs Node.js 20 or later, or Bun. Whoever passes their own `Sql` to `DeltaT`
+  makes it with version 4 too.
+
+### Fixed
+- **Calls no longer wait for ever after deltat was gone for a moment.** When a connection closed while
+  a statement was about to be written, postgres.js 3 never finished that connection's next login, and
+  every call that landed on it hung until the process was restarted (porsager/postgres#1250). In a
+  test with a busy site, 5 to 8 of 20 reads hung after six crashes of deltat; now none do after 25.
+
 ## [0.4.0] - Unreleased
 
 Works against deltat 0.3.0. The fields marked deltat#42 below need a kernel with that change; on an

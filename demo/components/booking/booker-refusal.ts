@@ -16,7 +16,11 @@ export function refusalOf(error: string): Refusal {
   return { kind: "message", text: error };
 }
 
-/** Sign in, then come back to this calendar on this day. */
-export function signInHref(calendarId: string, day: DayKey): string {
-  return `/auth/login?returnTo=${encodeURIComponent(`/b/${calendarId}?day=${day}`)}`;
+/** A booking page opened on a day, or on one exact time. */
+export function bookingHref(id: string, on: { day: DayKey } | { at: number }): string {
+  return "day" in on ? `/b/${id}?day=${on.day}` : `/b/${id}?at=${on.at}`;
 }
+
+/** Sign in, then come back to the same calendar or table, on the same day or time. */
+export const signInHref = (...page: Parameters<typeof bookingHref>): string =>
+  `/auth/login?returnTo=${encodeURIComponent(bookingHref(...page))}`;

@@ -42,6 +42,7 @@ import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "../src/lib
 import { deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
 import type { OwnerNotice } from "../src/lib/notify";
 import type { WeekHours } from "../src/examples/builder/schedule";
+import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
 const enabled = PORT_ENV !== undefined && PORT_ENV !== "";
@@ -53,8 +54,11 @@ const DAY_MS = 86_400_000;
 const scratchDir = enabled ? mkdtempSync(join(tmpdir(), "tap-public-it-")) : "";
 const newOpenHolds = () => openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
 
-const deps: (HoldDeps & { details: BookingDetailsStore }) | null = enabled
+type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments };
+
+const deps: Deps | null = enabled
   ? {
+      payments: noPayments,
       details: openBookingDetailsStore(join(scratchDir, "details.json")),
       openHolds: newOpenHolds(),
       dt: new DeltaT({
@@ -68,7 +72,7 @@ const deps: (HoldDeps & { details: BookingDetailsStore }) | null = enabled
     }
   : null;
 
-function d(): HoldDeps & { details: BookingDetailsStore } {
+function d(): Deps {
   if (deps === null) throw new Error("integration deps used while the suite is disabled");
   return deps;
 }

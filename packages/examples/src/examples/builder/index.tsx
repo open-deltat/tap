@@ -21,6 +21,7 @@ import {
   rulesToWeek,
   builderDateRange,
   shortHour,
+  weekProblem,
   type WeekHours,
 } from "./schedule";
 import { ensureBuilderCalendar } from "./seed";
@@ -111,6 +112,11 @@ export default function BuilderExample() {
 
   function save() {
     if (!resourceId) return;
+    const problem = weekProblem(week);
+    if (problem !== null) {
+      toast.error(problem);
+      return;
+    }
     startSaving(async () => {
       try {
         const { fromDate, toDate } = builderDateRange();

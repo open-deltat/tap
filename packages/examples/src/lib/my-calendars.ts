@@ -1,15 +1,22 @@
 import type { DeltaT } from "@open-deltat/client";
-import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
-import type { WeekHours } from "../examples/builder/schedule";
+import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
+import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
   createOwnedCalendar,
   deleteOwnedCalendar,
   renameOwnedCalendar,
   saveAvailability,
+  setOwnedBookingMode,
+  setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
+import { readPlaceDay, setFloorPlan } from "./place-service";
+import type { PlaceTime } from "./place-times";
+import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
+import type { Listing, ListingInput } from "./listings";
+import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
 // Calendars are created only here (the website shows calendars, it never creates one), so they can be
@@ -30,14 +37,10 @@ export const DEFAULT_WEEK: WeekHours = { 1: NINE_TO_FIVE, 2: NINE_TO_FIVE, 3: NI
 /** The one answer for a calendar that is not the caller's, whether it exists or not. */
 export const NOT_YOURS = "You do not own this calendar.";
 const READ_FAILED = "That calendar could not be read just now. Try again.";
-const BLOCK_SHAPE = "Each block needs from before to, as HH:MM, e.g. 09:00 to 17:00.";
 const PLACE_BASED_ZONE = "Use a place-based zone such as Europe/Berlin.";
 
 /** IANA's place-based areas. Legacy names (CET, EST, US/Eastern, Etc/GMT+1) are refused: their rules are not a place's. */
 const ZONE_AREAS = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] as const;
-const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
-/** Far enough ahead that no booking lies beyond it. */
-const FAR_AHEAD_MS = 10 * 366 * 86_400_000;
 
 export interface MyCalendarsDeps {
   dt: DeltaT;
@@ -46,6 +49,7 @@ export interface MyCalendarsDeps {
   bookingBase: string | null;
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
+  payments: Pick<Purchases, "refundCalendar">;
   now?: () => number;
 }
 
@@ -61,8 +65,14 @@ export interface MyCalendar {
   readonly capacity: number;
   /** Turnover kept free after each booking. */
   readonly bufferMinutes: number;
-  /** How its public booking page looks. */
+  /** For one booking, or null where it is free. A table or seat on the plan can have its own. */
+  readonly price: { readonly cents: number; readonly currency: string } | null;
+  /** How its public booking page looks, unless it has a plan. */
   readonly display: Display;
+  /** The tables or seats people pick from; null where they book the calendar itself. */
+  readonly floor: FloorPlan | null;
+  /** What and where search shows it as; null while it is not in search. */
+  readonly listing: Listing | null;
   /** The public page where people book (or ask for) a time. */
   readonly bookingLink: string | null;
   readonly createdAt: number;
@@ -76,8 +86,18 @@ export interface CreateCalendarInput {
   takesMeetingRequests?: boolean;
   capacity?: number;
   bufferMinutes?: number;
+  /** null is free of charge. */
+  price?: PriceInput | null;
   /** A view from calendar-displays.ts; checked, since it arrives from outside. */
   display?: string;
+  /** A FloorPlanInput (floor-plan.ts), checked like everything from outside. */
+  floor?: unknown;
+}
+
+export interface PriceInput {
+  cents: number;
+  /** Left out: the calendar's own, EUR to begin with. */
+  currency?: string;
 }
 
 /** What update can change; anything left out stays as it is. */
@@ -88,6 +108,7 @@ export interface UpdateCalendarInput {
   capacity?: number;
   bufferMinutes?: number;
   takesMeetingRequests?: boolean;
+  price?: PriceInput | null;
 }
 
 export interface MyCalendarsService {
@@ -96,10 +117,16 @@ export interface MyCalendarsService {
   create(owner: string, input: CreateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
-  /** Delete a calendar the caller owns; refused while it has future bookings. */
+  /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
   delete(owner: string, calendarId: string): Promise<Outcome<{ id: string; revokedPasses: number }>>;
   /** Change how a calendar the caller owns shows publicly; refused when the view does not fit it. */
   setDisplay(owner: string, calendarId: string, display: string): Promise<Outcome<MyCalendar>>;
+  /** Draw the tables or seats of a calendar the caller owns, change the drawing, or drop it with null and the `revision` it has. */
+  setFloor(owner: string, calendarId: string, plan: unknown, revision?: number): Promise<Outcome<MyCalendar>>;
+  /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
+  readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
+  /** Let search find a calendar the caller owns, or take it out again with null. */
+  setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
@@ -116,33 +143,23 @@ function checkZone(zone: string): Outcome<string> {
   return placeBased && isKnownTimeZone(zone) ? ok(zone) : fail(PLACE_BASED_ZONE);
 }
 
-/** "09:30" as minutes after midnight; null for anything else. */
-function minutesOf(hhmm: string): number | null {
-  const parts = hhmm.split(":");
-  if (parts.length !== 2) return null;
-  const [h = "", m = ""] = parts;
-  const digits = (s: string) => s.length === 2 && [...s].every((c) => c >= "0" && c <= "9");
-  if (!digits(h) || !digits(m)) return null;
-  const hours = Number(h);
-  const minutes = Number(m);
-  return hours <= 23 && minutes <= 59 ? hours * 60 + minutes : null;
-}
-
 /**
  * The checks a person would make reading the hours back: every block readable and forwards, no two
  * blocks on a day overlapping, and at least one block long enough for one slot. Counts and the
  * empty week are left to validateWeek, the gate the dashboard shares.
  */
 function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
-  const days = DAY_LABELS.map((label, dow) => ({
+  const problem = weekProblem(week);
+  if (problem !== null) return fail(problem);
+
+  const parsed = DAY_NAMES.map((label, dow) => ({
     label,
-    blocks: (week[dow] ?? []).map((b) => ({ text: `${b.start}-${b.end}`, from: minutesOf(b.start), to: minutesOf(b.end) })),
+    blocks: (week[dow] ?? []).flatMap((b) => {
+      const from = minutesOf(b.start);
+      const to = minutesOf(b.end);
+      return from === null || to === null ? [] : [{ text: `${b.start}-${b.end}`, from, to }];
+    }),
   }));
-  const parsed = days.map((d) => ({
-    label: d.label,
-    blocks: d.blocks.flatMap((b) => (b.from !== null && b.to !== null && b.from < b.to ? [{ text: b.text, from: b.from, to: b.to }] : [])),
-  }));
-  if (parsed.some((d, i) => d.blocks.length !== days[i]?.blocks.length)) return fail(BLOCK_SHAPE);
 
   for (const day of parsed) {
     const sorted = [...day.blocks].sort((a, b) => a.from - b.from);
@@ -192,16 +209,19 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     takesMeetingRequests: record.bookingMode === "request",
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
+    price: record.priceCents === null ? null : { cents: record.priceCents, currency: record.currency },
     display: record.display,
+    floor: record.floor,
+    listing: record.listing,
     bookingLink: deps.bookingBase ? `${deps.bookingBase}/b/${record.id}` : null,
     createdAt: record.createdAt,
   });
 
-  /** Bookings that have not ended yet; null when they could not be read. */
-  const futureBookings = (calendarId: string): Promise<number | null> =>
+  /** Bookings on the calendar or its tables that have not ended yet; null when they could not be read. */
+  const futureBookings = (record: BookableRecord): Promise<number | null> =>
     deps.dt.bookings
-      .get(calendarId, { start: now(), end: now() + FAR_AHEAD_MS })
-      .then((bookings) => bookings.filter((b) => b.end > now()).length)
+      .getMany(resourceIdsOf(record))
+      .then((bookings) => Object.values(bookings).flat().filter((b) => b.end > now()).length)
       .catch(() => null);
 
   /**
@@ -274,9 +294,15 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         });
         if (!made.ok) return made;
         const { id } = made.value;
-        const saved = await saveAvailability(deps, { id, owner, week, slotMinutes, priceCents: null }).catch(
-          (): Outcome<BookableRecord> => ({ ok: false, error: "The opening hours could not be written, so nothing was created." })
-        );
+        const open = await saveAvailability(deps, {
+          id,
+          owner,
+          week,
+          slotMinutes,
+          priceCents: input.price?.cents ?? null,
+          currency: input.price?.currency,
+        }).catch((): Outcome<BookableRecord> => ({ ok: false, error: "The opening hours could not be written, so nothing was created." }));
+        const saved = open.ok && input.floor != null ? await setFloorPlan(deps, { id, owner, plan: input.floor }) : open;
         if (!saved.ok) {
           await discardHalfMade(id, owner);
           return saved;
@@ -318,7 +344,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       // lies ahead. More places, less turnover and new hours never invalidate a booking.
       const shapeChange = capacity !== resource.capacity || bufferMinutes !== currentBuffer;
       if (capacity < resource.capacity || bufferMinutes > currentBuffer) {
-        const ahead = await futureBookings(calendarId);
+        const ahead = await futureBookings(record);
         if (ahead === null) return fail(READ_FAILED);
         if (ahead > 0) {
           return fail(`Fewer places or longer turnover is refused while this calendar has ${futureBookingsLabel(ahead)}: they might no longer fit. Cancel them first, or keep the current setting.`);
@@ -336,17 +362,17 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         if (!shape?.ok) return stop("places and turnover", shape && !shape.ok ? shape.error : null);
         saved.push("places and turnover");
       }
-      if (hoursChange) {
+      if (hoursChange || input.price !== undefined) {
         const hours = await saveAvailability(deps, {
           id: calendarId,
           owner,
           week,
           slotMinutes,
-          priceCents: record.priceCents,
-          currency: record.currency,
+          priceCents: input.price === undefined ? record.priceCents : (input.price?.cents ?? null),
+          currency: input.price?.currency ?? record.currency,
         }).catch(() => null);
-        if (!hours?.ok) return stop("hours", hours && !hours.ok ? hours.error : null);
-        saved.push("hours");
+        if (!hours?.ok) return stop("hours and price", hours && !hours.ok ? hours.error : null);
+        saved.push("hours and price");
       }
       if (name?.ok && name.value !== record.name) {
         const renamed = await renameOwnedCalendar(deps, { id: calendarId, owner, name: name.value }).catch(() => null);
@@ -354,8 +380,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         saved.push("name");
       }
       if (takesRequests !== (record.bookingMode === "request")) {
-        const mode = deps.registry.updateOwned(calendarId, owner, { bookingMode: takesRequests ? "request" : "instant" });
-        if (!mode) return stop("meeting-request setting", null);
+        const mode = setOwnedBookingMode(deps, { id: calendarId, owner, mode: takesRequests ? "request" : "instant" });
+        if (!mode.ok) return stop("meeting-request setting", mode.error);
       }
 
       const after = deps.registry.authorizeOwner(calendarId, owner);
@@ -364,8 +390,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     },
 
     async delete(owner, calendarId) {
-      if (!deps.registry.authorizeOwner(calendarId, owner)) return fail(NOT_YOURS);
-      const ahead = await futureBookings(calendarId);
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      const ahead = await futureBookings(record);
       if (ahead === null) return fail(READ_FAILED);
       if (ahead > 0) {
         return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them on the dashboard first.`);
@@ -375,10 +402,11 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!revoked.ok) return revoked;
       // deleteOwnedCalendar removes deltat's resource before the registry entry, so a failure leaves the
       // calendar in place and listed, which is what the answer then says.
-      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner }).catch(() => null);
+      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: true }).catch(() => null);
       if (!removed?.ok) {
         const passes = revoked.value ? ` Its ${revoked.value} live booking pass${revoked.value === 1 ? " was" : "es were"} revoked.` : "";
-        return fail(`The calendar could not be deleted just now, so it is still there.${passes} Try again.`);
+        const reason = removed ? `${removed.error} So it was not deleted` : "The calendar could not be deleted just now, so it is still there";
+        return fail(`${reason}.${passes} Try again in a few minutes.`);
       }
       return ok({ id: calendarId, revokedPasses: revoked.value });
     },
@@ -398,6 +426,30 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const updated = deps.registry.updateOwned(calendarId, owner, { display: fits.value });
       if (!updated) return fail(NOT_YOURS);
       return ok(view(updated, resource));
+    },
+
+    async setFloor(owner, calendarId, plan, revision) {
+      const set = await setFloorPlan(deps, { id: calendarId, owner, plan, revision });
+      if (!set.ok) return set;
+      const resource = await deps.dt.resources.find(calendarId).catch(() => null);
+      return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
+    },
+
+    async readFloor(owner, calendarId, day) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      if (!record.floor) return fail("This calendar has no floor plan. Draw one with set_floor_plan.");
+      const read = await Promise.all([deps.dt.resources.find(calendarId), day === null ? [] : readPlaceDay(deps, calendarId, day)]).catch(() => null);
+      if (!read?.[0]) return fail(READ_FAILED);
+      const [resource, times] = read;
+      return ok({ calendar: view(record, resource), floor: record.floor, times });
+    },
+
+    async setListing(owner, calendarId, listing) {
+      const set = setOwnedCalendarListing(deps, { id: calendarId, owner, listing });
+      if (!set.ok) return set;
+      const resource = await deps.dt.resources.find(calendarId).catch(() => null);
+      return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
     },
   };
 }

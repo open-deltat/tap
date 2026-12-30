@@ -8,9 +8,10 @@ export function formatTime(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 }
 
+/** The local day containing `date`, midnight to midnight: 23 or 25 hours long when the clocks change. */
 export function dayBounds(date: Date): { dayStart: number; dayEnd: number } {
   const d = new Date(date);
   d.setHours(0, 0, 0, 0);
   const dayStart = d.getTime();
-  return { dayStart, dayEnd: dayStart + 86_400_000 };
+  return { dayStart, dayEnd: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() };
 }

@@ -2,6 +2,7 @@ import { authConfig, mcpAudience, mcpVerifier } from "./auth-config";
 import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
+import { searchAs } from "./calendar-search-live";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { fetchVerifiedContact } from "./userinfo";
@@ -29,6 +30,8 @@ function buildDeps(): McpEndpointDeps | null {
     passes: bookingPasses,
     calendars: myCalendars,
     calendarOf: (id) => publicRegistry.get(id),
+    searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+    bookingBase: publicBaseUrl,
     contactFor: (token, principal) =>
       principal.sub
         ? fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub })
@@ -51,6 +54,8 @@ export function liveMcpDeps(): McpEndpointDeps {
       passes: bookingPasses,
       calendars: myCalendars,
       calendarOf: () => undefined,
+      searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+      bookingBase: null,
       contactFor: async () => null,
       limiter: createRateLimiter({ limit: 0, windowMs: 1 }),
     }

@@ -18,6 +18,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./recurrence": {
+      "import": "./dist/recurrence.js",
+      "types": "./dist/recurrence.d.ts"
     }
   },
   "files": ["dist"],
@@ -30,7 +34,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "postgres": "^3.4.8",
+    "postgres": "^4.4.0",
     "ulid": "^3.0.2"
   },
   "devDependencies": {

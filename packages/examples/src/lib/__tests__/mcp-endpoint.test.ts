@@ -5,7 +5,8 @@ import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
 import { ANNA, OWNER, T, annaContact } from "./meeting-fixtures";
-import { STRANGER, setupPasses } from "./pass-fixtures";
+import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
+import { searchCalendars } from "../calendar-search";
 import { PASS_NOT_VALID } from "../booking-pass-service";
 import { calendarGuide } from "../calendar-guide";
 import { ALL_EXAMPLE_IDS } from "../../examples/config";
@@ -31,6 +32,8 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
     passes: meetings.passes,
     calendars: meetings.calendars,
     calendarOf: (id) => meetings.registry.get(id),
+    searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
+    bookingBase: BOOKING_BASE,
     contactFor: async (_token, principal) => (principal.sub === "anna" ? annaContact : null),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
     ...overrides,
@@ -114,6 +117,57 @@ describe("who gets in", () => {
   });
 });
 
+describe("finding a calendar through MCP", () => {
+  const here = { latitude: 50.94, longitude: 6.96 };
+  const court = { calendar_id: "cal1", kind: "sport/tennis-court", place: "Court 1, Cologne", ...here };
+
+  test("the owner lists a calendar, a stranger's agent finds it with its free times, and the owner takes it out again", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const stranger = await connect(deps, "stranger");
+    expect((await call(stranger, "search_bookable", here)).body).toMatchObject({ results: [], farther_away: 0 });
+
+    const listed = await call(owner, "list_calendar_in_search", court);
+    expect(listed.body).toMatchObject({ search_listing: { kind: "sport/tennis-court", place: "Court 1, Cologne", ...here } });
+
+    const day = new Date(T).toISOString().slice(0, 10);
+    const found = await call(stranger, "search_bookable", { ...here, kind: "sport", day, from: "11:00", to: "12:00" });
+    expect(found.isError).toBe(false);
+    expect(found.body.results).toEqual([
+      expect.objectContaining({
+        calendar_id: "cal1",
+        written_by_owner: { name: "Simon's week", place: "Court 1, Cologne" },
+        distance_km: 0,
+        price_per_slot: "free",
+        booking_link: `${BOOKING_BASE}/b/cal1`,
+        more_free_times: 0,
+        free: [
+          expect.objectContaining({ start: new Date(T).toISOString() }),
+          expect.objectContaining({ start: new Date(T + 30 * 60_000).toISOString() }),
+        ],
+      }),
+    ]);
+
+    expect((await call(owner, "remove_calendar_from_search", { calendar_id: "cal1" })).body).toMatchObject({ search_listing: null });
+    expect((await call(stranger, "search_bookable", here)).body).toMatchObject({ results: [] });
+  });
+
+  test("nobody lists or unlists someone else's calendar", async () => {
+    const { deps, meetings } = endpoint();
+    const anna = await connect(deps, "anna");
+    expect((await call(anna, "list_calendar_in_search", court)).isError).toBe(true);
+    await call(await connect(deps, "owner"), "list_calendar_in_search", court);
+    expect((await call(anna, "remove_calendar_from_search", { calendar_id: "cal1" })).isError).toBe(true);
+    expect(meetings.registry.get("cal1")?.listing).not.toBeNull();
+  });
+
+  test("a question out of bounds is refused with what to change", async () => {
+    const client = await connect(endpoint().deps, "anna");
+    const refused = await call(client, "search_bookable", { ...here, within_km: 5_000 });
+    expect(refused).toMatchObject({ isError: true, body: { error: "REFUSED", message: "Search at most 100 km around." } });
+  });
+});
+
 describe("asking for and answering a meeting through MCP", () => {
   test("offers exactly the meeting and booking-pass tools, each described for a model to pick correctly", async () => {
     const client = await connect(endpoint().deps, "anna");
@@ -127,16 +181,21 @@ describe("asking for and answering a meeting through MCP", () => {
       "delete_calendar",
       "find_meeting_times",
       "find_times_with_pass",
+      "get_floor_plan",
       "hold_with_pass",
       "how_to_model_calendars",
       "list_booking_passes",
+      "list_calendar_in_search",
       "list_meeting_requests",
       "list_my_calendars",
       "my_meeting_requests",
       "release_with_pass",
+      "remove_calendar_from_search",
       "request_meeting",
       "revoke_booking_pass",
+      "search_bookable",
       "set_calendar_display",
+      "set_floor_plan",
       "update_calendar",
       "withdraw_meeting_request",
     ]);
@@ -301,7 +360,10 @@ describe("booking directly with a pass through MCP", () => {
           takes_meeting_requests: true,
           capacity: 1,
           buffer_minutes: 0,
+          price: null,
           display: "appointments",
+          floor_plan: null,
+          search_listing: null,
           booking_link: "https://delt.at/b/cal1",
           weekly_hours: {},
           created_at: expect.any(String),
@@ -415,6 +477,106 @@ describe("creating calendars through MCP", () => {
           .sort((a, b) => a.name.localeCompare(b.name))
       );
     }
+  });
+});
+
+describe("tables and seats through MCP", () => {
+  const cafe = {
+    name: "Café",
+    timezone: "Europe/Berlin",
+    slot_minutes: 60,
+    weekly_hours: { sunday: [{ from: "10:00", to: "14:00" }] },
+    price: { amount: 12.5 },
+    floor_plan: {
+      width: 12,
+      height: 8,
+      tables_or_seats: [{ name: "Window", people: 4, price: 0, shape: "round", x: 1, y: 1, width: 3, height: 3 }],
+      rows: [{ name: "B", seats: 3, x: 1, y: 6, step: 2 }],
+      labels: [{ text: "Bar", x: 0, y: 7, width: 12, height: 1 }],
+    },
+  };
+  const names = (plan: unknown) => (plan as { tables_or_seats: { name: string }[] }).tables_or_seats.map((t) => t.name);
+
+  test("one call sets up the whole place; what it reads back can be changed and sent again, and the tables stay the same ones", async () => {
+    const { deps, meetings } = endpoint();
+    const owner = await connect(deps, "owner");
+    const made = await call(owner, "create_calendar", cafe);
+    expect(made.body).toMatchObject({ price: { amount: 12.5, currency: "EUR" }, floor_plan: { tables_or_seats: 4, revision: 1 } });
+    const id = String(made.body.calendar_id);
+    // Each is something of its own in deltat, under the café.
+    expect([...meetings.state.resources.values()].filter((r) => r.parentId === id).map((r) => r.name)).toEqual(["Window", "B1", "B2", "B3"]);
+
+    const read = await call(owner, "get_floor_plan", { calendar_id: id });
+    const plan = read.body.floor_plan as { tables_or_seats: { id: string; name: string; x: number; price: number | null }[] };
+    expect(plan.tables_or_seats.map((t) => [t.name, t.x, t.price])).toEqual([["Window", 1, 0], ["B1", 1, null], ["B2", 3, null], ["B3", 5, null]]);
+
+    const [first, ...rest] = plan.tables_or_seats;
+    const renamed = { ...plan, tables_or_seats: [{ ...first, name: "Bay window", x: 8 }, ...rest] };
+    expect((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: renamed })).body).toMatchObject({ floor_plan: { tables_or_seats: 4, revision: 2 } });
+    const again = await call(owner, "get_floor_plan", { calendar_id: id });
+    expect((again.body.floor_plan as typeof plan).tables_or_seats[0]).toMatchObject({ id: first?.id, name: "Bay window", x: 8 });
+
+    // The first answer is out of date now, so sending it again changes nothing.
+    const stale = await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: plan });
+    expect(String(stale.body.message)).toContain("changed this plan in the meantime");
+
+    expect((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: null, revision: 2 })).body).toMatchObject({ floor_plan: null });
+    expect([...meetings.state.resources.values()].filter((r) => r.parentId === id)).toEqual([]);
+  });
+
+  test("a plan is only replaced or removed by someone who says which one they saw", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    for (const floor_plan of [cafe.floor_plan, null]) {
+      expect(String((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan })).body.message)).toContain("Read it first");
+      const wrong = await call(owner, "set_floor_plan", { calendar_id: id, floor_plan, revision: 7 });
+      expect(String(wrong.body.message)).toContain("changed this plan in the meantime");
+    }
+    expect(names((await call(owner, "get_floor_plan", { calendar_id: id })).body.floor_plan)).toEqual(["Window", "B1", "B2", "B3"]);
+  });
+
+  test("a day lists the times and names what is not free", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    const read = await call(owner, "get_floor_plan", { calendar_id: id, day: "2036-01-06" });
+    expect((read.body.times as { free: number; not_free: string[] }[])[0]).toMatchObject({ free: 4, not_free: [] });
+  });
+
+  test("somebody else can neither read nor change the plan, and a bad one is refused in a sentence that says what to move", async () => {
+    const { deps, meetings } = endpoint();
+    const owner = await connect(deps, "owner");
+    const stranger = await connect(deps, "stranger");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    for (const [name, args] of [
+      ["get_floor_plan", { calendar_id: id }],
+      ["set_floor_plan", { calendar_id: id, floor_plan: null }],
+      ["set_floor_plan", { calendar_id: id, floor_plan: cafe.floor_plan }],
+    ] as const) {
+      expect(await call(stranger, name, args)).toMatchObject({ isError: true, body: { message: "You do not own this calendar." } });
+    }
+
+    const onTop = { ...cafe.floor_plan, rows: [{ name: "B", seats: 3, x: 1, y: 2 }] };
+    expect((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: onTop })).body.message).toBe("Window and B1 overlap. Move one of them.");
+    expect(names((await call(owner, "get_floor_plan", { calendar_id: id })).body.floor_plan)).toEqual(["Window", "B1", "B2", "B3"]);
+
+    // A bad plan in create_calendar leaves no half-made calendar behind.
+    const before = meetings.state.resources.size;
+    const refused = await call(owner, "create_calendar", { ...cafe, floor_plan: onTop });
+    expect(refused.isError).toBe(true);
+    expect(meetings.state.resources.size).toBe(before);
+  });
+
+  test("a place takes no booking pass, no requests and no second booking at a time", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    const pass = await call(owner, "create_booking_pass", { calendar_id: id, from: new Date(T).toISOString(), to: new Date(T + 3_600_000).toISOString() });
+    expect(String(pass.body.message)).toContain("floor plan");
+    expect((await call(owner, "update_calendar", { calendar_id: id, takes_meeting_requests: true })).isError).toBe(true);
+    expect((await call(owner, "update_calendar", { calendar_id: id, capacity: 3 })).isError).toBe(true);
+    expect((await call(owner, "update_calendar", { calendar_id: id, price: { amount: 20 } })).body).toMatchObject({ price: { amount: 20, currency: "EUR" } });
   });
 });
 

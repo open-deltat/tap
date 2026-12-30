@@ -1,3 +1,5 @@
+import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
+import type { Place } from "@open-deltat/examples/lib/place-times";
 import { sliceIntoSlots, type Slot } from "./slots";
 
 /** A day in the calendar's own time zone, as YYYY-MM-DD. Sorts as text in date order. */
@@ -14,10 +16,25 @@ export function dayKeyIn(ms: number, timeZone: string): DayKey {
  * has a slot here: the slot list and the month's open days come from this one read, never from the
  * rules, so they cannot disagree and a held or booked time never shows as free.
  */
-export function slotsByDay(spans: readonly Slot[], slotMs: number, now: number, timeZone: string): ReadonlyMap<DayKey, Slot[]> {
-  const slots = sliceIntoSlots([...spans], slotMs, now);
-  const keys = [...new Set(slots.map((s) => dayKeyIn(s.start, timeZone)))].sort();
-  return new Map(keys.map((key) => [key, slots.filter((s) => dayKeyIn(s.start, timeZone) === key)]));
+export const slotsByDay = (spans: readonly Slot[], slotMs: number, now: number, timeZone: string): ReadonlyMap<DayKey, Slot[]> =>
+  byDayIn(sliceIntoSlots(spans, slotMs, now), timeZone);
+
+/** The times a place offers from now on, by its own day. `spans` are its open hours as deltat has them, which decide when the two differ. */
+export function placeTimesByDay(place: Place, spans: readonly Slot[], now: number, horizonDays: number): ReadonlyMap<DayKey, Slot[]> {
+  const { week, timezone, slotMinutes, floor } = place;
+  const [fromDay, toDay] = [dayKeyIn(now, timezone), dayKeyIn(now + horizonDays * 86_400_000, timezone)];
+  const times = offeredTimes({ week, timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay, toDay });
+  return byDayIn(
+    times.filter((t) => t.start >= now && spans.some((s) => s.start <= t.start && s.end >= t.end)),
+    timezone
+  );
+}
+
+function byDayIn(slots: readonly Slot[], timeZone: string): ReadonlyMap<DayKey, Slot[]> {
+  // Each slot's day is worked out once: a round-the-clock calendar has thousands of slots in one read.
+  const keyed = slots.map((slot) => ({ slot, key: dayKeyIn(slot.start, timeZone) }));
+  const keys = [...new Set(keyed.map(({ key }) => key))].sort();
+  return new Map(keys.map((day) => [day, keyed.filter(({ key }) => key === day).map(({ slot }) => slot)]));
 }
 
 /** The first day from `today` with a free slot, or null when the read has none. */

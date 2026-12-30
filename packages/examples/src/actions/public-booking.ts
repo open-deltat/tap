@@ -5,6 +5,7 @@ import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
 import { openHolds } from "../lib/open-holds-live";
+import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
 import * as service from "../lib/bookable-service";
 import type { Outcome } from "../lib/bookable-service";
@@ -13,11 +14,14 @@ import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
 import { createHoldBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
+import { readPlaceDay } from "../lib/place-service";
+import type { PlaceTime } from "../lib/place-times";
+import { slotReadStart } from "../lib/slots";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments };
 
 const HOUR_MS = 3_600_000;
 
@@ -45,12 +49,18 @@ export async function getPublicSlots(
 /**
  * Free time from now to the end of the horizon open hours are written for, in one read: the booking
  * page derives both its open days and each day's slots from it. One day past the horizon, because
- * the horizon's last day is a whole day in the calendar's zone.
+ * the horizon's last day is a whole day in the calendar's zone. It starts before now so that the
+ * slots fall where search finds them (slotReadStart); the page drops the ones already past.
  */
 export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; spans: AvailabilitySlot[] }> {
   const now = Date.now();
-  const spans = await service.listSlots(deps, id, now, now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
+  const spans = await service.listSlots(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
   return { horizonDays: service.HORIZON_DAYS, spans };
+}
+
+/** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */
+export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]> {
+  return readPlaceDay(deps, id, day);
 }
 
 export async function holdPublicSlot(
