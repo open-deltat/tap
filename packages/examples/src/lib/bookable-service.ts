@@ -6,6 +6,7 @@ import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
+import { isPlace, placeTimes } from "./place-times";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
@@ -32,7 +33,7 @@ export const HOLD_TTL_MS = 5 * 60_000;
 /** Where a card has to be typed and the bank may ask for a confirmation. */
 export const PAID_HOLD_TTL_MS = 10 * 60_000;
 
-export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120];
+export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120, 150, 180];
 
 /** Two blocks a day is a generous week. Uncapped, one form post becomes tens of thousands of rules. */
 const MAX_WEEK_RANGES = 14;
@@ -175,6 +176,9 @@ export function isOneSlot(record: Pick<BookableRecord, "slotMinutes">, start: nu
 }
 export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one from the list.";
 
+/** With a plan, people book its tables or seats. A booking on the calendar itself would block none of them. */
+export const PICK_FROM_PLAN = "Pick a table or a seat on the plan: each is booked by itself.";
+
 /** Hold a time. `account` is the verified principal who asks, or null for someone signed out. */
 export async function holdSlot(
   deps: HoldDeps & { payments: PaidCalendars },
@@ -186,12 +190,19 @@ export async function holdSlot(
   const record = deps.registry.get(id);
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
   const paid = deps.payments.takesPayment(id);
   if (paid && !isOneSlot(record, start, end)) return { ok: false, error: NOT_ONE_SLOT };
+  const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
+  if (isPlace(place)) {
+    const offered = await placeTimes(deps.dt, place, Math.max(start, Date.now()), start + 1).catch(() => null);
+    if (!offered) return { ok: false, error: "That time could not be checked just now. Try again." };
+    if (!offered.some((t) => t.start === start && t.end === end)) return { ok: false, error: NOT_ONE_SLOT };
+  }
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
   const holdId = ulid();
@@ -279,6 +290,7 @@ export function bookableHold(
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   // A hold placed before the owner switched to requests must not become a booking either.
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
 
   const hold = deps.openHolds.get(holdId);

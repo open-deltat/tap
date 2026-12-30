@@ -14,11 +14,11 @@ const DAY_MS = 86_400_000;
  */
 export const slotReadStart = (now: number): number => Math.floor(now / DAY_MS) * DAY_MS - DAY_MS;
 
-/** Free spans cut into slot-length starts, dropping any that begin before `notBefore`. */
-export function sliceIntoSlots(spans: readonly Slot[], slotMs: number, notBefore: number): Slot[] {
+/** Free spans cut into slot-length starts with `gapMs` between them, dropping any that begin before `notBefore`. */
+export function sliceIntoSlots(spans: readonly Slot[], slotMs: number, notBefore: number, gapMs = 0): Slot[] {
   return spans.flatMap((span) => {
     const out: Slot[] = [];
-    for (let s = span.start; s + slotMs <= span.end; s += slotMs) {
+    for (let s = span.start; s + slotMs <= span.end; s += slotMs + gapMs) {
       if (s >= notBefore) out.push({ start: s, end: s + slotMs });
     }
     return out;
