@@ -8,6 +8,9 @@ import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
+import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
+import { SITE } from "@/lib/seo";
+import { CalendarReady } from "@/components/dashboard/calendar-ready";
 import { CardPayments } from "@/components/dashboard/card-payments";
 import { PlaceBookings } from "@/components/dashboard/place-bookings";
 import { FloorEditor } from "@/components/floor/floor-editor";
@@ -26,8 +29,15 @@ import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calend
 
 export const metadata = { title: "Manage calendar" };
 
-export default async function ManageCalendarPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ManageCalendarPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ new?: string; tab?: string }>;
+}) {
   const { id } = await params;
+  const { new: justMade, tab } = await searchParams;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
   const { record, bookings, holds, closed } = result.value;
@@ -39,6 +49,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
+  const opened = tab === "settings" || (tab === "floor" && drawable) ? tab : null;
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -61,12 +72,25 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <Globe className="size-3" /> {record.timezone}
             </Badge>
           </div>
-          <ShareLinks path={`/b/${id}`} />
+          {justMade === undefined ? (
+            <ShareLinks path={`/b/${id}`} />
+          ) : (
+            <CalendarReady
+              name={record.name}
+              url={`${publicBaseUrl ?? SITE.url}/b/${id}`}
+              asksFirst={record.bookingMode === "request"}
+              next={
+                record.floor
+                  ? { label: "Arrange the floor plan", href: `/dashboard/c/${id}?tab=floor` }
+                  : { label: "Let people find it in search", href: `/dashboard/c/${id}?tab=settings` }
+              }
+            />
+          )}
         </div>
       </div>
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
+      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" ? "requests" : "bookings")}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -149,8 +173,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             </div>
           )}
           <p className="text-muted-foreground border-t pt-6 text-sm">
-            Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
-            browser at creation.
+            Edit the name inline in the header above. The time zone ({record.timezone}) was set when the
+            calendar was created and stays.
           </p>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>

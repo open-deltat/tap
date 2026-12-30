@@ -1,19 +1,22 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Button } from "@open-deltat/examples/components/ui/button";
 import { myBookables, myOwnerMail, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
-import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
+import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
+import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
 import { DashboardHeader }from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
 import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
+import { StartFrom } from "@/components/create/start-from";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
 
-// The signed-in home: your calendars, and how to have your agent create one. Calendars are created
-// only through the hosted MCP, never here. Only reachable when logged in: a genuinely signed-out
-// visitor is sent straight to sign-in, while a present-but-unverifiable session shows a prompt
-// (never a loop).
+// The signed-in home: your calendars, and the ways to another one. Only reachable when logged in: a
+// genuinely signed-out visitor is sent straight to sign-in, while a present-but-unverifiable session
+// shows a prompt (never a loop).
 
 export const metadata = { title: "Dashboard" };
 
@@ -31,6 +34,8 @@ export default async function DashboardPage({
     return <SessionEnded title="Your dashboard" returnTo="/dashboard" error={error} />;
   }
 
+  const person = await getSessionPrincipal();
+  const mayCreate = person !== null && maySetUpCalendars(person.principalId);
   const mine = await myBookables();
   const calendars: CalendarRow[] = await Promise.all(
     mine.map(async (b) => {
@@ -64,11 +69,17 @@ export default async function DashboardPage({
 
       {calendars.length > 0 ? (
         <>
+          {mayCreate ? (
+            <Button asChild className="-my-2 h-11 self-start rounded-full px-5">
+              <Link href="/new">Create a calendar</Link>
+            </Button>
+          ) : null}
           <CalendarList calendars={calendars} />
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}
-      <ConnectAgent />
+      {mayCreate && calendars.length === 0 ? <StartFrom title="Create your first calendar" /> : null}
+      <ConnectAgent folded={mayCreate} />
     </main>
   );
 }
