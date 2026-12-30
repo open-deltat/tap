@@ -25,6 +25,7 @@ import { restaurantPlan, screenPlan } from "../src/lib/example-plans";
 import type { FloorPlan, FloorPlanInput } from "../src/lib/floor-plan";
 import { describeFloorPlan, toFloorPlanInput } from "../src/lib/floor-plan-mcp";
 import { createMeetingService } from "../src/lib/meeting-request-service";
+import { noGuestNotes } from "../src/lib/guest-mail";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { listMyBookings, cancelMyBooking } from "../src/lib/my-bookings";
 import { createMyCalendars, type CreateCalendarInput } from "../src/lib/my-calendars";
@@ -116,11 +117,11 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const requests = openMeetingRequestStore(file("requests"), { now });
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
-    const booking = { dt, registry, openHolds, details, payments: noPayments };
+    const booking = { dt, registry, openHolds, details, payments: noPayments, mail: noGuestNotes };
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, now });
-    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestNotes, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, mail: noGuestNotes,bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);

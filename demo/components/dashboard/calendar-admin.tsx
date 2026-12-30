@@ -39,12 +39,12 @@ export function RenameField({ id, initialName }: { id: string; initialName: stri
   );
 }
 
-export function DeleteCalendarButton({ id, name }: { id: string; name: string }) {
+export function DeleteCalendarButton({ id, name, mailOn }: { id: string; name: string; mailOn: boolean }) {
   const router = useRouter();
   return (
     <AskFirst
       label="Delete calendar"
-      question={`Delete “${name}” and all its bookings?`}
+      question={`Delete “${name}” and all its bookings? ${mailOn ? "Guests who left an email get a message." : "No message goes out, so tell your guests yourself."}`}
       yes="Yes, delete it"
       run={async () => {
         const result = await deleteCalendar(id);

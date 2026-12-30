@@ -10,6 +10,7 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 
@@ -147,7 +148,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail },
         state.resourceId,
         holdId,
         msg.label ?? "",
@@ -344,6 +345,13 @@ async function settlePayments(): Promise<void> {
   setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
 }
 void settlePayments();
+
+// Messages to guests that a restart, or a mail server that was down, left waiting.
+async function sendGuestMail(): Promise<void> {
+  await guestMail.run().catch((err: unknown) => console.error(`messages to guests could not be sent: ${String(err)}`));
+  setTimeout(() => void sendGuestMail(), SETTLE_EVERY_MS);
+}
+void sendGuestMail();
 
 // A refund can still fail weeks after Stripe accepted it, for example when the owner's balance is empty.
 async function recheckRefunds(): Promise<void> {

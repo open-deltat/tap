@@ -39,6 +39,7 @@ import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
 import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "../src/lib/my-bookings";
+import { noGuestNotes, type GuestNotes } from "../src/lib/guest-mail";
 import { deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
 import type { OwnerNotice } from "../src/lib/notify";
 import type { WeekHours } from "../src/examples/builder/schedule";
@@ -54,10 +55,11 @@ const DAY_MS = 86_400_000;
 const scratchDir = enabled ? mkdtempSync(join(tmpdir(), "tap-public-it-")) : "";
 const newOpenHolds = () => openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
 
-type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments };
+type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
 
 const deps: Deps | null = enabled
   ? {
+      mail: noGuestNotes,
       payments: noPayments,
       details: openBookingDetailsStore(join(scratchDir, "details.json")),
       openHolds: newOpenHolds(),

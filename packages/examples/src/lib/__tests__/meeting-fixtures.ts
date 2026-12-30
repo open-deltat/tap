@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { AvailabilitySlot, Booking, DeltaT, Rule } from "@open-deltat/client";
 import { openBookableRegistry } from "../public-bookables";
+import { openGuestMail } from "../guest-mail";
+import type { Mail } from "../mail-server";
 import { openMeetingRequestStore, type RequestContact } from "../meeting-requests";
 import { createMeetingService } from "../meeting-request-service";
 import type { OwnerNotice } from "../notify";
@@ -238,11 +240,25 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   // The registry entry's kernel twin, so a read of the calendar's resource finds it.
   state.resources.set("cal1", { id: "cal1", parentId: null, name: "Simon's week", capacity: 1, bufferAfter: null });
   const details = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => clock.now });
+  const mailed: Mail[] = [];
+  const mail = openGuestMail(tmpPath(`mail_${crypto.randomUUID()}`), {
+    server: {
+      from: "bookings@tap.test",
+      send: async (m) => {
+        mailed.push(m);
+        return "sent";
+      },
+    },
+    dt,
+    site: "https://tap.test",
+    now: () => clock.now,
+  });
   const service = createMeetingService({
     dt,
     registry,
     store,
     details,
+    mail,
     notify: async (n) => {
       notices.push(n);
     },
@@ -252,7 +268,7 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
   const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
-  return { registry, store, service, state, notices, clock, dt, ask, details, openHolds, payments: noPayments };
+  return { registry, store, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */

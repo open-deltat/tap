@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
 import type { Slot } from "./slots";
+import type { Confirmed } from "./booked-next";
 import type { Prefill } from "./prefill";
 import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
@@ -27,19 +27,16 @@ export type Hold = ReturnType<typeof useHold>;
 export function useHold({
   pageId,
   prefill,
-  signedIn,
   reload,
   onBooked,
 }: {
   /** The calendar the page shows. A hold is noted under it, and giving one back works with any of the page's ids. */
   pageId: string;
   prefill: Prefill;
-  signedIn: boolean;
   /** Read what is free again. */
   reload: () => Promise<void>;
-  onBooked?: (held: Held) => void;
+  onBooked: (confirmed: Confirmed) => void;
 }) {
-  const router = useRouter();
   const [held, setHeld] = useState<Held | null>(null);
   /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
@@ -209,14 +206,7 @@ export function useHold({
       dropHold();
       setHeld(null);
       resetForm();
-      if (onBooked) onBooked(held);
-      else {
-        // Only an account's booking is on that page; a visitor's belongs to nobody.
-        toast.success(
-          "Booked! You're confirmed.",
-          signedIn ? { action: { label: "Your bookings", onClick: () => router.push("/dashboard/bookings") } } : undefined
-        );
-      }
+      onBooked({ ...held, ...result.value, email: email.trim() });
       void refresh();
     });
   };

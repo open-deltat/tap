@@ -1,0 +1,348 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { commitHold, holdSlot } from "../bookable-service";
+import { openGuestMail, type GuestNote } from "../guest-mail";
+import type { Mail, SendOutcome } from "../mail-server";
+import { cancelOwnedBooking } from "../owned-calendar-service";
+import { ANNA, MIN, OWNER, T, annaContact, setupMeetings, tmpPath } from "./meeting-fixtures";
+import { dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+// What a guest hears, and what they never hear twice or wrongly.
+
+const quiet = { warn: spyOn(console, "warn"), error: spyOn(console, "error") };
+beforeEach(() => Object.values(quiet).forEach((s) => s.mockClear().mockImplementation(() => {})));
+afterEach(() => Object.values(quiet).forEach((s) => s.mockReset()));
+
+const LABEL = "ref_0123456789abcdef";
+const note: GuestNote = { kind: "booked", label: LABEL, calendarIds: ["t1", "t2"], start: T, end: T + 60 * MIN, timezone: "Europe/Berlin", title: "Trattoria, Table 1, Table 2", hasAccount: true, refunded: false, to: "anna@example.com" };
+
+/** An outbox over a file, a deltat that has what the test says, and a mail server that answers what it says. */
+function setup() {
+  const path = tmpPath(`outbox_${crypto.randomUUID()}`);
+  const clock = { now: T - 24 * 60 * MIN };
+  const sent: Mail[] = [];
+  const world = { booked: [] as string[], reads: true, answers: [] as SendOutcome[], asked: 0, whileSending: () => {} };
+  const dt = {
+    bookings: {
+      getMany: async (ids: string[]) => {
+        if (!world.reads) throw new Error("read ECONNRESET");
+        return Object.fromEntries(ids.map((id) => [id, world.booked.includes(id) ? [{ id: `b_${id}`, resourceId: id, start: T, end: T + 60 * MIN, label: LABEL }] : []]));
+      },
+    },
+  } as unknown as Parameters<typeof openGuestMail>[1]["dt"];
+  const open = () =>
+    openGuestMail(path, {
+      dt,
+      site: "https://tap.test",
+      now: () => clock.now,
+      server: {
+        from: "bookings@tap.test",
+        send: async (mail) => {
+          world.asked += 1;
+          world.whileSending();
+          const answer = world.answers.shift() ?? "sent";
+          if (answer !== "unreachable" && answer !== "refused") sent.push(mail);
+          return answer;
+        },
+      },
+    });
+  const onDisk = () => readFileSync(path, "utf-8");
+  return { path, clock, sent, world, open, onDisk };
+}
+
+describe("a message is only sent for what happened", () => {
+  test("booked: sent once, and then nobody's address is kept", async () => {
+    const f = setup();
+    const mail = f.open();
+    const step = mail.begin(note);
+    expect(step.willSend).toBe(true);
+    // The booking is on its way: nothing goes out, however often the timer runs.
+    await mail.run();
+    expect(f.sent).toEqual([]);
+    f.world.booked = ["t1", "t2"];
+    step.done();
+    await mail.run();
+    await mail.run();
+    expect(f.sent).toHaveLength(1);
+    expect(f.onDisk()).not.toContain("anna");
+  });
+
+  test("a refused booking sends nothing, and its address goes after a while", async () => {
+    const f = setup();
+    const mail = f.open();
+    mail.begin(note).done();
+    await mail.run();
+    f.clock.now += 16 * MIN;
+    await mail.run();
+    expect(f.sent).toEqual([]);
+    expect(f.onDisk()).not.toContain("anna");
+  });
+
+  test("half a group is never confirmed, and half a cancel never announced", async () => {
+    const f = setup();
+    const mail = f.open();
+    f.world.booked = ["t1"];
+    mail.begin(note).done();
+    mail.begin({ ...note, kind: "cancelled" }).done();
+    f.clock.now += 60 * MIN;
+    await mail.run();
+    expect(f.sent).toEqual([]);
+    f.world.booked = [];
+    await mail.run();
+    expect(f.sent.map((m) => m.calendarFile.method)).toEqual(["CANCEL"]);
+  });
+
+  test("a cancel that did not happen is not announced", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    const mail = f.open();
+    mail.begin({ ...note, kind: "cancelled" }).done();
+    f.clock.now += 16 * MIN;
+    await mail.run();
+    f.world.booked = [];
+    await mail.run();
+    expect(f.sent).toEqual([]);
+  });
+
+  test("while deltat cannot be read it waits", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    f.world.reads = false;
+    const mail = f.open();
+    mail.begin(note).done();
+    f.clock.now += 60 * MIN;
+    await mail.run();
+    expect(f.sent).toEqual([]);
+    f.world.reads = true;
+    await mail.run();
+    expect(f.sent).toHaveLength(1);
+  });
+});
+
+describe("crashes and mail servers", () => {
+  test("killed between the booking and the message: the next start sends it", async () => {
+    const f = setup();
+    f.open().begin(note);
+    f.world.booked = ["t1", "t2"];
+    await f.open().run();
+    expect(f.sent).toHaveLength(1);
+  });
+
+  test("killed while sending: one more copy with the same id, never a third", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    f.open().begin(note);
+    f.world.whileSending = () => {
+      throw new Error("the server is gone");
+    };
+    for (let i = 0; i < 4; i += 1) await f.open().run().catch(() => {});
+    expect(f.world.asked).toBe(2);
+    expect(f.onDisk()).not.toContain("anna");
+  });
+
+  test("a connection that broke while sending: two copies at most, and they look the same", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    f.world.answers = ["unclear", "unclear", "unclear"];
+    const mail = f.open();
+    mail.begin(note).done();
+    for (let i = 0; i < 5; i += 1) {
+      await mail.run();
+      f.clock.now += 2 * MIN;
+    }
+    expect(f.sent).toHaveLength(2);
+    expect(f.sent[0]).toEqual(f.sent[1]);
+  });
+
+  test("a mail server that is down is asked once a minute, for all messages, and nothing is lost", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    f.world.answers = Array.from({ length: 10 }, () => "unreachable" as const);
+    const mail = f.open();
+    mail.begin(note).done();
+    for (let i = 0; i < 60; i += 1) {
+      await mail.run();
+      f.clock.now += 10_000;
+    }
+    expect(f.world.asked).toBe(10);
+    f.clock.now += MIN;
+    await mail.run();
+    expect(f.sent).toHaveLength(1);
+  });
+
+  test("a refusal is tried again with longer and longer waits, then given up", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    f.world.answers = Array.from({ length: 1_000 }, () => "refused" as const);
+    const mail = f.open();
+    f.clock.now = T - 5 * 24 * 60 * MIN;
+    mail.begin(note).done();
+    for (let i = 0; i < 3 * 24 * 60; i += 1) {
+      await mail.run();
+      f.clock.now += MIN;
+    }
+    expect(f.world.asked).toBeGreaterThan(5);
+    expect(f.world.asked).toBeLessThan(20);
+    expect(f.onDisk()).not.toContain("anna");
+  });
+
+  test("a file that cannot be read is put aside, and the site still starts", () => {
+    const f = setup();
+    writeFileSync(f.path, '{"rows": [{"id"');
+    expect(f.open().begin(note).willSend).toBe(true);
+    expect(readFileSync(`${f.path}.unreadable`, "utf-8")).toContain("rows");
+  });
+
+  test("a disk that cannot be written stops the message, not the booking", () => {
+    const f = setup();
+    const mail = openGuestMail("/dev/null/outbox.json", { dt: { bookings: {} } as never, site: null, server: { from: "a@b.c", send: async () => "sent" } });
+    expect(mail.begin(note).willSend).toBe(false);
+    expect(f.sent).toEqual([]);
+  });
+});
+
+describe("whose address it is", () => {
+  test("without one nothing is written down", () => {
+    const f = setup();
+    expect(f.open().begin({ ...note, to: null }).willSend).toBe(false);
+  });
+
+  test("one address gets ten confirmations a day, however it is written, but every cancellation", () => {
+    const f = setup();
+    const mail = f.open();
+    const label = (i: number) => `ref_${String(i).padStart(16, "0")}`;
+    const booked = Array.from({ length: 12 }, (_, i) => mail.begin({ ...note, label: label(i), to: i % 2 ? "ANNA@example.com" : "anna@example.com" }).willSend);
+    expect(booked.filter((yes) => yes)).toHaveLength(10);
+    const cancelled = Array.from({ length: 12 }, (_, i) => mail.begin({ ...note, kind: "cancelled", label: label(i) }).willSend);
+    expect(cancelled.every((yes) => yes)).toBe(true);
+  });
+
+  test("erased, also while it is being sent", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    const mail = f.open();
+    f.world.answers = ["unclear"];
+    f.world.whileSending = () => void mail.erase(" Anna@Example.com ");
+    mail.begin(note).done();
+    await mail.run();
+    f.clock.now += 5 * MIN;
+    await mail.run();
+    expect(f.sent).toHaveLength(1);
+    expect(f.onDisk()).not.toContain("anna");
+  });
+});
+
+describe("what it says", () => {
+  test("the confirmation and the cancellation are about the same entry in the guest's calendar", async () => {
+    const f = setup();
+    f.world.booked = ["t1", "t2"];
+    const mail = f.open();
+    mail.begin(note).done();
+    await mail.run();
+    f.world.booked = [];
+    mail.begin({ ...note, kind: "cancelled", refunded: true }).done();
+    await mail.run();
+    const [booked, cancelled] = f.sent;
+    expect(booked?.subject).toBe("Booked: Trattoria, Table 1, Table 2");
+    expect(booked?.text).toContain("https://tap.test/dashboard/bookings");
+    expect(booked?.calendarFile.content).toContain("METHOD:PUBLISH");
+    expect(cancelled?.subject).toBe("Cancelled: Trattoria, Table 1, Table 2");
+    expect(cancelled?.text).toContain("goes back to your card");
+    const lines = (cancelled?.calendarFile.content ?? "").split("\r\n");
+    expect(lines).toEqual(expect.arrayContaining(["METHOD:CANCEL", "STATUS:CANCELLED", "SEQUENCE:1", `UID:${LABEL}@deltat`, "ORGANIZER:mailto:bookings@tap.test"]));
+    expect(booked?.calendarFile.content).toContain(`UID:${LABEL}@deltat`);
+  });
+});
+
+describe("from booking to message", () => {
+  const instant = () => {
+    const f = setupMeetings({ mode: "instant" });
+    f.registry.updateOwned("cal1", OWNER, { requireLoginToBook: false });
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, mail: f.mail, meetings: f.service };
+    const book = async (email: string | null) => {
+      const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, null);
+      if (!held.ok) throw new Error(held.error);
+      return commitHold(deps, "cal1", held.value.holdId, "Buy pills at evil.test", email, null);
+    };
+    return { ...f, deps, book };
+  };
+
+  test("a visitor books and the owner cancels: two messages, and nothing the guest typed is in them", async () => {
+    const f = instant();
+    const booked = await f.book("anna@example.com");
+    if (!booked.ok) throw new Error(booked.error);
+    expect(booked.value).toMatchObject({ mailed: true, title: "Simon's week" });
+    await f.mail.run();
+    await cancelOwnedBooking(f.deps, { id: "cal1", owner: OWNER, bookingId: booked.value.bookingId });
+    await f.mail.run();
+    expect(f.mailed.map((m) => [m.to, m.subject])).toEqual([
+      ["anna@example.com", "Booked: Simon's week"],
+      ["anna@example.com", "Cancelled: Simon's week"],
+    ]);
+    expect(JSON.stringify(f.mailed)).not.toContain("evil");
+    for (const m of f.mailed) expect(m.calendarFile.content).toContain(booked.value.calendarUid);
+  });
+
+  test("without an address the page is told that nothing is sent", async () => {
+    const f = instant();
+    expect(await f.book(null)).toMatchObject({ ok: true, value: { mailed: false } });
+    await f.mail.run();
+    expect(f.mailed).toEqual([]);
+  });
+
+  test("an answer that got lost is still confirmed once deltat shows the booking", async () => {
+    const f = instant();
+    f.state.commitReplyLost = true;
+    expect((await f.book("anna@example.com")).ok).toBe(true);
+    await f.mail.run();
+    expect(f.mailed).toHaveLength(1);
+  });
+
+  test("an approved request is confirmed, a taken one is not", async () => {
+    const f = setupMeetings();
+    const asked = await f.ask();
+    if (!asked.ok) throw new Error(asked.error);
+    f.state.holdFails = true;
+    await f.service.approve({ requestId: asked.value.id, owner: OWNER });
+    await f.mail.run();
+    expect(f.mailed).toEqual([]);
+    f.state.holdFails = false;
+    const again = await f.ask();
+    if (!again.ok) throw new Error(again.error);
+    await f.service.approve({ requestId: again.value.id, owner: OWNER });
+    await f.mail.run();
+    expect(f.mailed.map((m) => m.to)).toEqual([annaContact.email ?? ""]);
+  });
+
+  test("a paid booking, with the server dying at any step: a message exactly when it was charged", async () => {
+    const seen: number[] = [];
+    const ends = await dieEverywhere(async (f, kill) => {
+      seen.push(0);
+      const at = seen.length - 1;
+      const count = f.mailed.push.bind(f.mailed);
+      f.mailed.push = (...m) => {
+        seen[at] = (seen[at] ?? 0) + m.length;
+        return count(...m);
+      };
+      const { payments } = f.server(kill);
+      const holdId = await f.hold(payments, ANNA);
+      const started = await f.start(payments, holdId);
+      if (started.ok) f.cards.pay(started.value.url);
+      await payments.settleAll();
+    });
+    await Bun.sleep(20);
+    expect(ends.length).toBeGreaterThan(15);
+    ends.forEach((e, i) => expect({ at: e.at, when: e.when, mails: seen[i] }).toEqual({ at: e.at, when: e.when, mails: e.books.charged }));
+  });
+
+  test("a charge the bank refuses is never confirmed", async () => {
+    const f = setupPurchases();
+    const { payments } = f.server();
+    f.cards.state.chargeRefused = true;
+    const started = await f.start(payments, await f.hold(payments));
+    if (started.ok) f.cards.pay(started.value.url);
+    await payments.settleAll();
+    await f.mail.run();
+    expect(f.mailed).toEqual([]);
+  });
+});

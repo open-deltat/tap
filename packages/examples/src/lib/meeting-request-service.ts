@@ -7,6 +7,7 @@ import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-serv
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
+import type { GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
@@ -27,6 +28,8 @@ export interface MeetingDeps {
   /** Who booked, kept app-side: the kernel booking carries only an opaque label. */
   details: BookingDetailsStore;
   notify: Notifier;
+  /** Tells the person who asked that they are booked. */
+  mail: GuestNotes;
   /** Absolute base for the review link in the owner's notification, e.g. https://delt.at. */
   reviewBase?: string | null;
   now?: () => number;
@@ -251,6 +254,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       if (approving.has(requestId)) return fail("That request is already being approved.");
 
       approving.add(requestId);
+      const label = opaqueRef();
+      const { calendarId, start, end } = request;
+      const { timezone, name: title } = record;
+      const message = deps.mail.begin({ kind: "booked", label, calendarIds: [calendarId], start, end, timezone, title, to: request.contact.email, hasAccount: true, refunded: false });
       try {
         const hold = await deps.dt.holds
           .place({ resourceId: request.calendarId, start: request.start, end: request.end, expiresAt: now() + APPROVAL_HOLD_MS })
@@ -268,7 +275,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           holdId: hold.id,
           start: request.start,
           end: request.end,
-          label: opaqueRef(),
+          label,
         });
         if (outcome.kind === "unknown") {
           // It may have booked. Pending would invite a second approval and a second booking.
@@ -302,6 +309,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         return ok(approved);
       } finally {
         approving.delete(requestId);
+        message.done();
       }
     },
 

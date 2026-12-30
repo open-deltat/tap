@@ -6,8 +6,8 @@ import { ANNA, MIN, NOW, OWNER, T, setupMeetings } from "./meeting-fixtures";
 // The owner's calendar read joins the kernel's bookings (time) with booking-details (the person).
 
 test("a booking shows its booker from booking-details; an old one with a name label reads it as legacy", async () => {
-  const { dt, registry, details, state, openHolds, payments } = setupMeetings({ mode: "instant" });
-  const deps = { dt, registry, details, openHolds, payments };
+  const { dt, registry, details, state, openHolds, payments, mail } = setupMeetings({ mode: "instant" });
+  const deps = { dt, registry, details, openHolds, payments, mail };
   const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, ANNA);
   if (!held.ok) throw new Error(held.error);
   const booked = await commitHold(deps, "cal1", held.value.holdId, "Wendy Web", "wendy@example.com", ANNA);

@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
 import { openBookableRegistry } from "../src/lib/public-bookables";
 import { openMeetingRequestStore, type RequestContact } from "../src/lib/meeting-requests";
+import { noGuestNotes } from "../src/lib/guest-mail";
 import { createMeetingService } from "../src/lib/meeting-request-service";
 import { createOwnedCalendar, saveAvailability } from "../src/lib/owned-calendar-service";
 import { silentNotifier } from "../src/lib/notify";
@@ -64,6 +65,7 @@ async function requestCalendar(client: DeltaT) {
     store: openMeetingRequestStore(join(scratchDir, `requests-${randomUUID()}.json`)),
     details,
     notify: silentNotifier,
+    mail: noGuestNotes,
   });
   // Tomorrow 10:00 UTC: inside the open hours, in the future, within the horizon.
   const tomorrow = new Date();

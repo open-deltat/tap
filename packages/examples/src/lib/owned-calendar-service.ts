@@ -1,14 +1,15 @@
-import { expandRecurrence, type DeltaT } from "@open-deltat/client";
+import { expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
 import { bookedTogether, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { cancelForSure } from "./commit-outcome";
 import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
-import { MAX_PUBLIC_BOOKABLES, normalizeBookableName, resourceIdsOf } from "./public-bookables";
+import { MAX_PUBLIC_BOOKABLES, nameTogether, normalizeBookableName, resourceIdsOf } from "./public-bookables";
 import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
 import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
+import { noGuestNotes, type GuestNotes } from "./guest-mail";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
@@ -341,8 +342,9 @@ export function setOwnedCalendarListing(
 export async function cancelOwnedBooking(
   deps: OwnedDeps & {
     details: BookingDetailsStore;
-    payments: Pick<Purchases, "refundBooking">;
+    payments: Pick<Purchases, "refundBooking" | "paidFor">;
     meetings: Pick<MeetingService, "bookingCancelled">;
+    mail: GuestNotes;
   },
   input: { id: string; owner: string; bookingId: string }
 ): Promise<Outcome<null>> {
@@ -354,28 +356,57 @@ export async function cancelOwnedBooking(
   const here = Object.values(await deps.dt.bookings.getMany(resourceIdsOf(record))).flat();
   const booking = here.find((b) => b.id === input.bookingId);
   if (!booking) return { ok: false, error: "That booking is not on this calendar." };
-  // Written down first, so a booking that was paid for is never gone without its refund.
-  const refund = await deps.payments.refundBooking(booking);
   // What was booked and paid in one go goes in one go.
   const together = bookedTogether(here, booking);
-  const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
-  // With a refund written down the cancel is certain: it is tried again until deltat answers.
-  if (refund === "not_paid" && !gone.every((yes) => yes)) {
-    return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
+  const message = await tellCancelled(deps, record, together);
+  try {
+    // Written down first, so a booking that was paid for is never gone without its refund.
+    const refund = await deps.payments.refundBooking(booking);
+    const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
+    // With a refund written down the cancel is certain: it is tried again until deltat answers.
+    if (refund === "not_paid" && !gone.every((yes) => yes)) {
+      return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
+    }
+    deps.meetings.bookingCancelled(input.bookingId);
+    // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
+    await Promise.all(together.map((b) => deps.details.erase({ bookingId: b.id }).catch(() => 0)));
+    return { ok: true, value: null };
+  } finally {
+    message.done();
   }
-  deps.meetings.bookingCancelled(input.bookingId);
-  // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
-  await Promise.all(together.map((b) => deps.details.erase({ bookingId: b.id }).catch(() => 0)));
-  return { ok: true, value: null };
+}
+
+/** Write the message to the guest down, before what was booked together is cancelled. */
+async function tellCancelled(
+  deps: { registry: BookableRegistry; details: BookingDetailsStore; mail: GuestNotes; payments: Pick<Purchases, "paidFor"> },
+  record: BookableRecord,
+  together: readonly Pick<Booking, "id" | "resourceId" | "label" | "start" | "end">[]
+): Promise<ReturnType<GuestNotes["begin"]>> {
+  const [first] = together;
+  const who = first && (await deps.details.get(first.id).catch(() => undefined));
+  if (!first?.label || !who) return noGuestNotes.begin();
+  const calendarIds = together.map((b) => b.resourceId);
+  return deps.mail.begin({
+    kind: "cancelled",
+    label: first.label,
+    calendarIds,
+    start: first.start,
+    end: first.end,
+    timezone: record.timezone,
+    title: nameTogether(deps.registry, calendarIds),
+    to: who.email,
+    hasAccount: who.account !== null,
+    refunded: deps.payments.paidFor(first.id) !== null,
+  });
 }
 
 /**
  * Delete the calendar: the deltat resource (and everything on it) and the registry record. Whoever
- * paid for a time still ahead gets the money back. With `onlyIfFree` it is refused instead while
- * somebody holds or has booked a time that is not over.
+ * paid for a time still ahead gets the money back, and whoever left an address hears about it. With
+ * `onlyIfFree` it is refused instead while somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
-  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar"> },
+  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar" | "paidFor">; details: BookingDetailsStore; mail: GuestNotes },
   input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so no table is added while its calendar goes.
@@ -384,19 +415,27 @@ export async function deleteOwnedCalendar(
     if (!record) return { ok: false, error: "You do not own this calendar." };
     const ids = resourceIdsOf(record);
     return whileClosing(ids, async (): Promise<Outcome<null>> => {
-      const busy = input.onlyIfFree ? await inUse(deps.dt, ids, (deps.now ?? Date.now)()) : null;
+      const now = (deps.now ?? Date.now)();
+      const busy = input.onlyIfFree ? await inUse(deps.dt, ids, now) : null;
       if (busy) {
         return { ok: false, error: busy.why === "held" ? "Someone is booking a time on it right now." : "Someone has just booked a time on it." };
       }
-      const refundAll = () => Promise.all(ids.map((id) => deps.payments.refundCalendar(id)));
-      await refundAll();
-      // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
-      for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
-      await deps.dt.resources.delete(input.id);
-      // Again, for someone whose card went through while the calendar was being deleted.
-      await refundAll();
-      deps.registry.unregisterOwned(input.id, input.owner);
-      return { ok: true, value: null };
+      const ahead = input.onlyIfFree ? [] : Object.values(await deps.dt.bookings.getMany(ids)).flat().filter((b) => b.end > now);
+      const groups = ahead.filter((b) => bookedTogether(ahead, b)[0] === b).map((b) => bookedTogether(ahead, b));
+      const messages = await Promise.all(groups.map((group) => tellCancelled(deps, record, group)));
+      try {
+        const refundAll = () => Promise.all(ids.map((id) => deps.payments.refundCalendar(id)));
+        await refundAll();
+        // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
+        for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
+        await deps.dt.resources.delete(input.id);
+        // Again, for someone whose card went through while the calendar was being deleted.
+        await refundAll();
+        deps.registry.unregisterOwned(input.id, input.owner);
+        return { ok: true, value: null };
+      } finally {
+        messages.forEach((m) => m.done());
+      }
     });
   });
 }

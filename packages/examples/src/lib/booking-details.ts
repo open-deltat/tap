@@ -13,7 +13,8 @@ import { dirname } from "node:path";
  *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store; erase that there as well.
+ *   Meeting requests keep the requester's contact in their own store, and a message that waits to be
+ *   sent has the address too (`GuestMail.erase`, guest-mail.ts); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -74,6 +75,10 @@ export const isOpaqueRef = (label: string): boolean => label.startsWith(REF_PREF
  */
 export const bookedTogether = <B extends { readonly id: string; readonly label: string | null }>(all: readonly B[], one: B): B[] =>
   one.label !== null && isOpaqueRef(one.label) ? all.filter((b) => b.label === one.label) : [one];
+
+/** What the guest's own calendar knows the booking by, wherever the file came from: one entry for a group. */
+export const calendarUid = (booking: { readonly id: string; readonly label: string | null }): string =>
+  `${booking.label !== null && isOpaqueRef(booking.label) ? booking.label : booking.id}@deltat`;
 
 export interface Who {
   readonly name: string;

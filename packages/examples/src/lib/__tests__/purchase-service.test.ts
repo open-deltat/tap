@@ -23,7 +23,7 @@ describe("paying for a held time", () => {
     expect(await f.books()).toEqual(ONE_SALE);
     expect(await payments.view(ANNA, holdId)).toEqual({
       ok: true,
-      value: { title: "Court 1", start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
+      value: { title: "Court 1", calendarUid: expect.stringMatching(/^ref_\w+@deltat$/), start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
     });
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
     expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
@@ -184,7 +184,7 @@ describe("attacks", () => {
       for (let i = 0; i < delay; i += 1) await Bun.sleep(0);
       const booking = (await f.dt.bookings.get("court"))[0];
       if (booking) {
-        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service }, { id: "court", owner: BEN, bookingId: booking.id });
+        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
       }
       await charging;
       await payments.settleAll();
@@ -231,7 +231,7 @@ describe("deltat answers late, twice or never", () => {
     const charging = payments.settleAll();
     await Bun.sleep(5);
     const [booking] = await f.dt.bookings.get("court");
-    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service }, { id: "court", owner: BEN, bookingId: booking.id });
+    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
     gate.resolve();
     expect((await cancel).ok).toBe(true);
     await charging;
@@ -339,7 +339,7 @@ describe("cancelling", () => {
     const { payments } = f.server();
     const first = await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
-    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service };
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail };
     expect((await cancelOwnedBooking(deps, { id: "court", owner: OWNER, bookingId: first.bookingId })).ok).toBe(false);
     expect((await cancelOwnedBooking(deps, { id: "court", owner: BEN, bookingId: first.bookingId })).ok).toBe(true);
     await payments.settleAll();
@@ -352,10 +352,16 @@ describe("cancelling", () => {
     await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
     f.clock.now = T + 90 * MIN;
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: OWNER })).ok).toBe(false);
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: BEN })).ok).toBe(true);
+    const deps = { dt: f.dt, registry: f.registry, payments, details: f.details, mail: f.mail, now: () => f.clock.now };
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: OWNER })).ok).toBe(false);
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: BEN })).ok).toBe(true);
     await payments.settleAll();
     expect((await f.books()).charged).toBe(1);
+    // In the fake deltat the booking outlives its calendar. Here it goes, as it does in the real one.
+    const [ahead] = (await f.dt.bookings.get("court")).filter((b) => b.start > f.clock.now);
+    if (ahead) await f.dt.bookings.cancel(ahead.id);
+    await f.mail.run();
+    expect(f.mailed.filter((m) => m.calendarFile.method === "CANCEL").map((m) => [m.to, m.text.includes("goes back to your card")])).toEqual([["anna@example.com", true]]);
   });
 });
 
@@ -379,7 +385,7 @@ describe("the server dies", () => {
     const ends = await dieEverywhere(async (f, kill) => {
       const { bookingId } = await f.paid(f.server().payments);
       const { payments } = f.server(kill);
-      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service }, { id: "court", owner: BEN, bookingId });
+      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId });
       await payments.settleAll();
     });
     expect(ends.length).toBeGreaterThan(8);

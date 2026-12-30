@@ -97,6 +97,7 @@ export function LiveSchedule({
   initialBookings,
   initialHolds,
   initialClosed,
+  mailOn,
 }: {
   calendarId: string;
   timezone: string;
@@ -104,6 +105,8 @@ export function LiveSchedule({
   initialBookings: LiveBooking[];
   initialHolds: HeldSpan[];
   initialClosed: ClosedTime[];
+  /** This site sends messages to guests. */
+  mailOn: boolean;
 }) {
   const [bookings, setBookings] = useState<LiveBooking[]>(initialBookings);
   const [holds, setHolds] = useState<HeldSpan[]>(initialHolds);
@@ -355,7 +358,7 @@ export function LiveSchedule({
                     </p>
                     <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
                   </div>
-                  <CancelBooking calendarId={calendarId} bookingId={b.id} onCancelled={cancelled} />
+                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn ? b.email : null} onCancelled={cancelled} />
                 </li>
               ))}
             </ul>

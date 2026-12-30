@@ -17,6 +17,7 @@ function setup(bookingBase: string | null = "https://tap.test") {
     payments,
     meetings: f.service,
     notify: async () => {},
+    mail: f.mail,
     holdBudget: createHoldBudget(),
     bookingBase,
     now: () => f.clock.now,

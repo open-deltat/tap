@@ -17,6 +17,7 @@ export function HoldForm({
   currency,
   paidByCard,
   autoPayCard,
+  mailOn,
   autoFocus,
 }: {
   hold: Hold;
@@ -28,6 +29,8 @@ export function HoldForm({
   paidByCard: boolean;
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
   autoPayCard: string | null;
+  /** This site sends confirmations. */
+  mailOn: boolean;
   autoFocus: boolean;
 }) {
   const { secondsLeft, pending } = hold;
@@ -57,13 +60,13 @@ export function HoldForm({
         />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor="booker-email">Email (optional)</Label>
+        <Label htmlFor="booker-email">{mailOn ? "Email for the confirmation (optional)" : "Email (optional)"}</Label>
         <Input
           id="booker-email"
           type="email"
           value={hold.email}
           onChange={(e) => hold.setEmail(e.target.value)}
-          placeholder="Only the owner sees it"
+          placeholder={mailOn ? "The owner sees it too" : "Only the owner sees it"}
           maxLength={254}
           autoComplete="email"
         />

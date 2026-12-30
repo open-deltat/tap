@@ -180,7 +180,7 @@ export async function dieEverywhere(run: (f: ReturnType<typeof setupPurchases>, 
 
 export function setupPurchases() {
   const fixture = setupMeetings({ mode: "instant" });
-  const { registry, clock, dt, details, openHolds, state } = fixture;
+  const { registry, clock, dt, details, openHolds, mail, state } = fixture;
   registry.register({ id: "court", name: "Court 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
   state.resources.set("court", { id: "court", parentId: null, name: "Court 1", capacity: 1, bufferAfter: null });
   registry.register({ id: "cinema", name: "Screen 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
@@ -221,6 +221,7 @@ export function setupPurchases() {
       details: { ...details, put: guard(details.put), erase: guard(details.erase) },
       purchases: { ...purchases, save: guard(purchases.save) },
       sellers,
+      mail: { ...mail, begin: guard(mail.begin) },
       cards: {
         ...cards.api,
         reserve: guard(cards.api.reserve),
@@ -264,7 +265,7 @@ export function setupPurchases() {
       returnUrl: `https://tap.test/b/court/payment/${holdId}`,
     });
   const bookFree = (payments: Purchases, holdId: string, account = ANNA) =>
-    commitHold({ dt, registry, openHolds, details, payments }, "court", holdId, "Anna Example", null, account);
+    commitHold({ dt, registry, openHolds, details, payments, mail }, "court", holdId, "Anna Example", null, account);
   /** A paid booking, all the way through. */
   const paid = async (payments: ReturnType<typeof server>["payments"], account = ANNA, at = T) => {
     const holdId = await hold(payments, account, at);

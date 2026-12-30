@@ -1,6 +1,7 @@
 import { bookingDetails } from "./booking-details-live";
 import { dtPublic } from "./deltat";
 import { createDirectBookings, type DirectBookings } from "./direct-booking";
+import { guestMail } from "./guest-mail-live";
 import { holdBudget } from "./hold-budget";
 import { meetings } from "./meetings";
 import { openHolds } from "./open-holds-live";
@@ -18,6 +19,7 @@ export const directBookings: DirectBookings = createDirectBookings({
   payments,
   meetings,
   notify: ownerNotifier,
+  mail: guestMail,
   holdBudget,
   bookingBase: publicBaseUrl,
   now: Date.now,

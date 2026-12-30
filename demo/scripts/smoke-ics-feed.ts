@@ -1,4 +1,4 @@
-import { renderCalendar, formatUtc } from "../lib/ics";
+import { renderCalendar, formatUtc } from "@open-deltat/examples/lib/ics";
 
 function assert(cond: boolean, msg: string) {
   if (!cond) {

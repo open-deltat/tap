@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { CalendarCheck, Globe, Loader2, Minus, Plus, TriangleAlert } from "lucide-react";
@@ -16,7 +15,8 @@ import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
 import { HoldForm } from "./hold-form";
-import { useHold, type Held } from "./use-hold";
+import { BookedNext, type Confirmed } from "./booked-next";
+import { useHold } from "./use-hold";
 import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
 import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
@@ -34,6 +34,7 @@ export function PlaceBooker({
   prefill,
   signedIn,
   autoPayCard,
+  mailOn,
 }: {
   place: Place;
   /** The table or seat the link was for. */
@@ -43,6 +44,7 @@ export function PlaceBooker({
   prefill: Prefill;
   signedIn: boolean;
   autoPayCard: string | null;
+  mailOn: boolean;
 }) {
   const { floor, timezone: tz } = place;
   const params = useSearchParams();
@@ -57,7 +59,7 @@ export function PlaceBooker({
   const [chosen, setChosen] = useState<number | null>(askedAt);
   /** What is free, for the day it was read for. */
   const [read, setRead] = useState<{ day: DayKey; times: readonly PlaceTime[] } | null>(null);
-  const [booked, setBooked] = useState<Held | null>(null);
+  const [booked, setBooked] = useState<Confirmed | null>(null);
   const itemById = useMemo(() => new Map(floor.items.map((i) => [i.id, i])), [floor.items]);
   /** What the visitor wants to book together, in the order they picked it. A link can bring some along. */
   const [picks, setPicks] = useState<readonly string[]>(() =>
@@ -120,7 +122,6 @@ export function PlaceBooker({
   const hold = useHold({
     pageId: place.id,
     prefill,
-    signedIn,
     reload: load,
     onBooked: (done) => {
       setBooked(done);
@@ -320,6 +321,7 @@ export function PlaceBooker({
                 currency={place.currency}
                 paidByCard={held.ids.some((id) => paidIds.includes(id))}
                 autoPayCard={autoPayCard}
+                mailOn={mailOn}
                 autoFocus={prefill.name === ""}
               />
             ) : signInFor ? (
@@ -336,16 +338,7 @@ export function PlaceBooker({
               </Answer>
             ) : booked ? (
               <Answer title={`${namesOf(booked.ids)} ${booked.ids.length > 1 ? "are" : "is"} yours`} when={at(booked.start)} icon={<CalendarCheck className="size-6 text-dt-accent" />}>
-                <div className="flex flex-col gap-2">
-                  {signedIn ? (
-                    <Button asChild className="h-11 sm:h-9">
-                      <Link href="/dashboard/bookings">Your bookings</Link>
-                    </Button>
-                  ) : null}
-                  <Button variant={signedIn ? "ghost" : "outline"} className="h-11 sm:h-9" onClick={() => setBooked(null)}>
-                    Book another
-                  </Button>
-                </div>
+                <BookedNext booked={booked} signedIn={signedIn} onAnother={() => setBooked(null)} />
               </Answer>
             ) : slot ? (
               <Answer title={`${namesOf(picked)}${seatsOf(picked)}`} when={at(slot.start)}>

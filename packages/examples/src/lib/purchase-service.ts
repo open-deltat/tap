@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import type { AutoPay } from "./auto-pay";
 import { NOT_ONE_SLOT, bookableHold, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
-import { opaqueRef, type BookingDetailsStore } from "./booking-details";
+import { calendarUid, opaqueRef, type BookingDetailsStore } from "./booking-details";
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
 import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
+import type { GuestNotes } from "./guest-mail";
 import { describeSpan } from "./meeting-request-service";
 import { nameTogether } from "./public-bookables";
 import type { Purchase, PurchaseStore } from "./purchases";
@@ -25,6 +26,7 @@ export interface PurchaseDeps extends HoldDeps {
   autoPay: Pick<AutoPay, "cardFor">;
   /** Null when this server has no card provider set up. */
   cards: CardPayments | null;
+  mail: GuestNotes;
   now: () => number;
   /** How long deltat may take to answer before a step counts as unclear and runs again. */
   answerWithinMs?: number;
@@ -39,7 +41,11 @@ export type PurchaseStatus =
   /** Cancelled. The money is on its way back. */
   | { readonly kind: "refunded" };
 
-export type PurchaseView = Pick<Purchase, "start" | "end" | "amountCents" | "currency"> & { readonly title: string; readonly status: PurchaseStatus };
+export type PurchaseView = Pick<Purchase, "start" | "end" | "amountCents" | "currency"> & {
+  readonly title: string;
+  readonly calendarUid: string;
+  readonly status: PurchaseStatus;
+};
 
 /** "paused": it worked before and Stripe stopped it, so nobody can book a paid time until that is solved. */
 export type SellerState = "unavailable" | "none" | "unfinished" | "paused" | "ready";
@@ -209,7 +215,14 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
             });
           }
         }
-        if (await provider().charge(p.seller, paymentId)) return to(p, { kind: "paid", paymentId, bookingId }, null);
+        if (await provider().charge(p.seller, paymentId)) {
+          // Before "paid", which forgets the address. Run again after a crash, it is still one message.
+          const { label, start, end } = p;
+          const calendarIds = [p.calendarId, ...p.more.map((m) => m.calendarId)];
+          const timezone = deps.registry.get(p.calendarId)?.timezone ?? "UTC";
+          deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title: p.page.title, to: p.booker?.email ?? null, hasAccount: true, refunded: false }).done();
+          return to(p, { kind: "paid", paymentId, bookingId }, null);
+        }
         await cancelInDeltat(p, bookingId);
         return to(p, { kind: "void", why: "refused" }, null);
       }
@@ -330,7 +343,7 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
       const { start, end, amountCents, currency } = p;
       // Stripe did not answer, so they may just have paid: never ask them to pay again on a guess.
       const status: PurchaseStatus = !moved && p.state.kind === "paying" ? { kind: "working" } : statusOf(p);
-      return { ok: true, value: { title: p.page.title, start, end, amountCents, currency, status } };
+      return { ok: true, value: { title: p.page.title, calendarUid: calendarUid(p), start, end, amountCents, currency, status } };
     },
 
     paidFor(bookingId) {

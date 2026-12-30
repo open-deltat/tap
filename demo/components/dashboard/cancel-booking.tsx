@@ -8,18 +8,21 @@ export function CancelBooking({
   calendarId,
   bookingId,
   alongWith = "",
+  tells,
   onCancelled,
 }: {
   calendarId: string;
   bookingId: string;
   /** The names of what was booked in one go with it, and goes with it. */
   alongWith?: string;
+  /** The address a message goes to, or null when nobody is told. */
+  tells: string | null;
   onCancelled: () => Promise<void> | void;
 }) {
   return (
     <AskFirst
       label="Cancel booking"
-      question={`Cancel it for good${alongWith && `, with ${alongWith}`}? No message goes out, so tell them yourself.`}
+      question={`Cancel it for good${alongWith && `, with ${alongWith}`}? ${tells ? `${tells} gets a message.` : "No message goes out, so tell them yourself."}`}
       yes="Yes, cancel it"
       run={async () => {
         const result = await cancelCalendarBooking(calendarId, bookingId);

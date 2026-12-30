@@ -10,6 +10,7 @@ import { releasePublicHold } from "@open-deltat/examples/actions/public-booking"
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { PurchaseStatus, PurchaseView } from "@open-deltat/examples/lib/purchase-service";
 import { Card, CardContent } from "@/components/ui/card";
+import { AddToCalendar } from "./booked-next";
 import { spanLabel } from "./request-status";
 
 // How one payment stands. It asks again while anything can still change, so coming back from Stripe
@@ -105,9 +106,12 @@ export function PaymentProgress({
               Cancel before it starts and you get everything back.
             </Heading>
             <Facts view={view} calendar={calendar} money={money} />
-            <Button asChild className="h-11">
-              <Link href="/dashboard/bookings">Your bookings</Link>
-            </Button>
+            <div className="flex flex-col gap-2">
+              <AddToCalendar booking={view} />
+              <Button asChild variant="outline" className="h-11 sm:h-9">
+                <Link href="/dashboard/bookings">Your bookings</Link>
+              </Button>
+            </div>
           </>
         ) : status.kind === "refunded" ? (
           <>

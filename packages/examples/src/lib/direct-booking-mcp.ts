@@ -106,7 +106,7 @@ export function registerDirectBookingTools(
       const done = await direct.book(caller.principalId, { holdId: hold_id, name, email: contact?.email ?? null });
       if (!done.ok) return refused(done.error);
       return done.value.kind === "booked"
-        ? ok({ booked: true, booking_id: done.value.bookingId })
+        ? ok({ booked: true, booking_id: done.value.bookingId, confirmation: done.value.mailed ? "goes to their email" : "none is sent, so tell the person yourself" })
         : ok({ booked: false, pay_at: done.value.url, next: "Give the person this link. It is booked once they have paid, and lost when the hold runs out first." });
     }
   );

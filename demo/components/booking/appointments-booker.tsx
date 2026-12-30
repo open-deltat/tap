@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
+import { CalendarCheck, Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
 import { Calendar } from "@open-deltat/examples/components/ui/calendar";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
+import { BookedNext, type Confirmed } from "./booked-next";
 import { HoldForm } from "./hold-form";
 import { useHold } from "./use-hold";
 import { dayKeyIn, keyOfPickerDate, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
@@ -35,6 +36,7 @@ export function AppointmentsBooker({
   signedIn,
   paidByCard,
   autoPayCard,
+  mailOn,
 }: {
   record: BookableRecord;
   prefill: Prefill;
@@ -43,6 +45,7 @@ export function AppointmentsBooker({
   paidByCard: boolean;
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
   autoPayCard: string | null;
+  mailOn: boolean;
 }) {
   const slotMs = record.slotMinutes * 60_000;
   const [open, setOpen] = useState<OpenTime | null>(null);
@@ -86,7 +89,8 @@ export function AppointmentsBooker({
     void load();
   }, [load]);
 
-  const hold = useHold({ pageId: record.id, prefill, signedIn, reload: load });
+  const [booked, setBooked] = useState<Confirmed | null>(null);
+  const hold = useHold({ pageId: record.id, prefill, reload: load, onBooked: setBooked });
   const { held, signInFor } = hold;
 
   // A calendar day is a date, not an instant: format its parts as they are, in no zone.
@@ -111,6 +115,7 @@ export function AppointmentsBooker({
               setDay(keyOfPickerDate(d));
               // Walking to another day abandons the hold as surely as pressing Back does.
               hold.letGo();
+              setBooked(null);
               // Refresh so the day's times are current, not as old as the page.
               void hold.refresh();
             }}
@@ -154,8 +159,20 @@ export function AppointmentsBooker({
                 currency={record.currency}
                 paidByCard={paidByCard}
                 autoPayCard={autoPayCard}
+                mailOn={mailOn}
                 autoFocus={prefill.name === ""}
               />
+            </div>
+          ) : booked ? (
+            <div role="status" className="flex flex-1 flex-col justify-center gap-4 rounded-lg border border-dt-line p-6">
+              <div className="flex flex-col gap-1">
+                <CalendarCheck className="size-6 text-dt-accent" />
+                <p className="text-lg font-semibold tracking-tight text-dt-ink">You are booked</p>
+                <p className="text-sm text-dt-ink-2">
+                  {dateLabel} at {time(booked.start)}
+                </p>
+              </div>
+              <BookedNext booked={booked} signedIn={signedIn} onAnother={() => setBooked(null)} />
             </div>
           ) : signInFor && day ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">

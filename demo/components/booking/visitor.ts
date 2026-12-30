@@ -1,5 +1,6 @@
 import { myContact } from "@open-deltat/examples/actions/meeting-requests";
 import { getSessionPrincipal, getSignInContact } from "@open-deltat/examples/lib/auth-session";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { autoPay } from "@open-deltat/examples/lib/payments-live";
 import { prefillFrom } from "./prefill";
 
@@ -13,5 +14,6 @@ export async function readVisitor() {
     signedIn: person !== null,
     prefill: prefillFrom(contact),
     autoPayCard: person ? (autoPay.cardFor(person.principalId)?.label ?? null) : null,
+    mailOn: guestMail.on,
   };
 }

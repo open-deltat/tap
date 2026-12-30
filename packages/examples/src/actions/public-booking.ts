@@ -4,6 +4,7 @@ import { z } from "zod";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { guestMail } from "../lib/guest-mail-live";
 import { openHolds } from "../lib/open-holds-live";
 import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
@@ -22,7 +23,7 @@ import { slotReadStart, type Slot } from "../lib/slots";
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail };
 
 const HOUR_MS = 3_600_000;
 
@@ -83,7 +84,7 @@ export async function commitPublicHold(
   holdId: string,
   bookedBy: string,
   email: string | null = null
-): Promise<Outcome<{ bookingId: string }>> {
+): Promise<Outcome<service.Booked>> {
   return service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
 }
 

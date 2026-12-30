@@ -16,6 +16,8 @@ import { readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
+import type { BookingDetailsStore } from "./booking-details";
+import type { GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
 import type { Purchases } from "./purchase-service";
 
@@ -50,7 +52,9 @@ export interface MyCalendarsDeps {
   bookingBase: string | null;
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
-  payments: Pick<Purchases, "refundCalendar">;
+  payments: Pick<Purchases, "refundCalendar" | "paidFor">;
+  details: BookingDetailsStore;
+  mail: GuestNotes;
   now?: () => number;
 }
 

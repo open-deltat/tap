@@ -10,6 +10,7 @@ import {
   type Outcome,
 } from "./bookable-service";
 import type { BookingDetailsStore } from "./booking-details";
+import type { GuestNotes } from "./guest-mail";
 import type { HoldCaller, HoldVerdict } from "./hold-budget";
 import { cancelMyBooking, listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { timesIn, wholeDay } from "./offered-times";
@@ -27,6 +28,7 @@ export interface DirectBookingDeps extends HoldDeps {
   payments: Pick<Purchases, "takesPayment" | "start" | "paidFor" | "refundBooking">;
   meetings: MyBookingsDeps["meetings"];
   notify: MyBookingsDeps["notify"];
+  mail: GuestNotes;
   holdBudget: (caller: HoldCaller) => HoldVerdict;
   /** The site's address, for the page a payment comes back to. Null where there is none, and then nothing is paid here. */
   bookingBase: string | null;
@@ -47,7 +49,7 @@ export interface HeldTime extends Slot {
   readonly paidByCard: boolean;
 }
 
-export type Booked = { readonly kind: "booked"; readonly bookingId: string } | { readonly kind: "to_pay"; readonly url: string };
+export type Booked = { readonly kind: "booked"; readonly bookingId: string; readonly mailed: boolean } | { readonly kind: "to_pay"; readonly url: string };
 
 export type DirectBookings = ReturnType<typeof createDirectBookings>;
 
@@ -130,7 +132,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
         return started.ok ? { ok: true, value: { kind: "to_pay", url: started.value.url } } : started;
       }
       const booked = await commitHold(deps, calendarId, holdId, name, email, account);
-      return booked.ok ? { ok: true, value: { kind: "booked", bookingId: booked.value.bookingId } } : booked;
+      return booked.ok ? { ok: true, value: { kind: "booked", bookingId: booked.value.bookingId, mailed: booked.value.mailed } } : booked;
     },
 
     async release(account: string, holdId: string): Promise<Outcome<null>> {

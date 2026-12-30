@@ -1,12 +1,13 @@
 import { ulid } from "ulid";
 import { counterOffer, type DeltaT } from "@open-deltat/client";
-import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
+import { nameTogether, normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
-import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_TOGETHER, mostHeldAt } from "./floor-plan";
+import type { GuestNotes } from "./guest-mail";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
@@ -347,38 +348,58 @@ export function bookableHold(
   return { ok: true, value: { records, hold, name: name.value, mail: mail.value } };
 }
 
+/** What the person who booked is told, and what their calendar file is made from. */
+export interface Booked {
+  readonly bookingId: string;
+  readonly calendarUid: string;
+  /** "Trattoria, Table 4, Table 5". */
+  readonly title: string;
+  /** Whether a confirmation goes to the address they gave. */
+  readonly mailed: boolean;
+}
+
 /**
  * Book all that was held together, or nothing, for the person who held it. The kernel gets an opaque
  * label and nothing about the person (NOT-02, GAP-02); their name, email and account go to
- * booking-details, written after the kernel booking so a refused commit leaves no row.
+ * booking-details, written after the kernel booking so a refused commit leaves no row. The message to
+ * them is written down before it (guest-mail.ts); `mailed` says whether there is one.
  */
 export async function commitHold(
-  deps: HoldDeps & { details: BookingDetailsStore; payments: PaidCalendars },
+  deps: HoldDeps & { details: BookingDetailsStore; payments: PaidCalendars; mail: GuestNotes },
   id: string,
   holdId: string,
   bookedBy: string,
   email: string | null,
   account: string | null
-): Promise<Outcome<{ bookingId: string }>> {
+): Promise<Outcome<Booked>> {
   const checked = bookableHold(deps, id, holdId, bookedBy, email, account);
   if (!checked.ok) return checked;
-  const { hold, name, mail } = checked.value;
+  const { hold, name, mail, records } = checked.value;
   // Here, where every free booking passes, so no caller can leave the payment out.
-  if ([hold, ...hold.more].some((h) => deps.payments.takesPayment(h.calendarId))) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
+  if (records.some((r) => deps.payments.takesPayment(r.id))) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
 
-  const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start: hold.start, end: hold.end, label: opaqueRef(), more: hold.more });
-  if (outcome.kind === "unknown") {
-    // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
-    return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
+  const { start, end, more } = hold;
+  const label = opaqueRef();
+  const calendarIds = records.map((r) => r.id);
+  const timezone = records[0]?.timezone ?? "UTC";
+  const title = nameTogether(deps.registry, calendarIds);
+  const message = deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title, to: mail, hasAccount: hold.account !== null, refunded: false });
+  try {
+    const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
+    if (outcome.kind === "unknown") {
+      // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
+      return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
+    }
+    deps.openHolds.close(holdId);
+    if (outcome.kind === "not_booked") return HOLD_GONE;
+    const { bookingId } = outcome;
+    // A failed write loses the person on the owner's side, never the booking they were told about.
+    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now() } as const;
+    await Promise.all([{ bookingId, calendarId: id }, ...more].map((b) => deps.details.put({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }).catch(() => {})));
+    return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title, mailed: message.willSend } };
+  } finally {
+    message.done();
   }
-  deps.openHolds.close(holdId);
-  if (outcome.kind === "not_booked") return HOLD_GONE;
-  // A failed write loses the person on the owner's side, never the booking they were told about.
-  const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now() } as const;
-  await Promise.all(
-    [{ bookingId: outcome.bookingId, calendarId: id }, ...hold.more].map(({ bookingId, calendarId }) => deps.details.put({ bookingId, calendarId, ...who }).catch(() => {}))
-  );
-  return { ok: true, value: { bookingId: outcome.bookingId } };
 }
 
 /**
