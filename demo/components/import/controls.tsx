@@ -52,14 +52,12 @@ export function Row({ label, from, children }: { label: ReactNode; from?: ReactN
   );
 }
 
-export function Choice({ name, checked, onPick, title, children }: { name: string; checked: boolean; onPick: () => void; title: string; children?: ReactNode }) {
+/** One of a few answers, in a row that is easy to hit. */
+export function Choice({ name, checked, onPick, children }: { name: string; checked: boolean; onPick: () => void; children: ReactNode }) {
   return (
-    <label className="flex min-h-11 cursor-pointer items-start gap-3 border-t border-dt-line px-5 py-4 has-[:focus-visible]:bg-dt-sunken sm:px-6">
-      <input type="radio" name={name} checked={checked} onChange={onPick} className="mt-0.5 size-5 shrink-0 accent-dt-ink" />
-      <span className="min-w-0 flex-1">
-        <span className="block text-[15px] font-medium text-dt-ink">{title}</span>
-        {children}
-      </span>
+    <label className="flex min-h-11 cursor-pointer items-center gap-3 text-[15px] text-dt-ink">
+      <input type="radio" name={name} checked={checked} onChange={onPick} className="size-5 shrink-0 accent-dt-ink" />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
     </label>
   );
 }

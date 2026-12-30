@@ -5,10 +5,11 @@ import { LABEL_KINDS } from "./source";
 import { ChoicesSchema } from "./understand";
 
 /**
- * Which old calendar became which calendars here, so that a newer export finds them again.
+ * Which old calendar became which calendars here, so that a newer reading finds them again.
  *
- * Whether a calendar is open, and from when, is on the calendar (notOpenYet), not here. A link to an
- * old calendar lets anyone read it, so it is kept only while it is still needed, and never shown.
+ * Whether a calendar is open is on the calendar (notOpenYet), not here. A link to an old calendar lets
+ * anyone read it, and what could not be read has names in it, so both are kept only until the owner
+ * switches over, and the link is never shown.
  *
  * One file, one process, like the registry beside it.
  */
@@ -21,16 +22,21 @@ const ImportRecord = z.object({
   calendarIds: z.array(z.string()).min(1),
   zone: z.string(),
   by: z.enum(LABEL_KINDS).nullable(),
-  /** What the old calendar calls each, and the calendar or table it became. One without a label takes everything. */
-  parts: z.array(z.object({ label: z.string().nullable(), resourceId: z.string() })).min(1),
+  /** What the old calendar calls a room, and the calendars or tables here that are taken with it. None where its owner left it out. One without a label takes everything. */
+  parts: z.array(z.object({ label: z.string().nullable(), resourceIds: z.array(z.string()) })).min(1),
   wholeDays: z.enum(["close", "leave out"]),
+  /** The answers a newer reading is read with. */
+  zones: ChoicesSchema.shape.zones,
+  together: ChoicesSchema.shape.together,
   csv: ChoicesSchema.shape.csv,
   link: z.string().nullable(),
   /** The same for the same source and choices, so that asking twice makes it once. */
   fingerprint: z.string(),
-  bookings: z.number(),
-  unreadable: z.number(),
-  lastRead: z.object({ at: z.number(), problem: z.string().nullable() }),
+  /** How far repeating entries were written out. A newer reading goes as far, or every day would bring new ones. */
+  until: z.number(),
+  readAt: z.number(),
+  /** What was not surely understood, for the owner to see again before they open. */
+  unsure: z.array(z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() })),
 });
 export type ImportRecord = Readonly<z.infer<typeof ImportRecord>>;
 

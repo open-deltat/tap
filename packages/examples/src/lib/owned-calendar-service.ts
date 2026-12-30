@@ -379,7 +379,7 @@ export async function cancelOwnedBooking(
  * somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
-  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar"> },
+  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar">; details: Pick<BookingDetailsStore, "forCalendars" | "eraseMany"> },
   input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so no table is added while its calendar goes.
@@ -400,6 +400,9 @@ export async function deleteOwnedCalendar(
       // Again, for someone whose card went through while the calendar was being deleted.
       await refundAll();
       deps.registry.unregisterOwned(input.id, input.owner);
+      // Copied by the thousand, and for people who never came here, so they don't wait for the daily sweep.
+      const copied = (await deps.details.forCalendars(ids)).filter((d) => d.source === "import");
+      await deps.details.eraseMany(copied.map((d) => d.bookingId));
       return { ok: true, value: null };
     });
   });

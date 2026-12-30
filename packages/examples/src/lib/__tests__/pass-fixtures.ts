@@ -40,6 +40,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
   const calendars = createMyCalendars({
     dt: meetings.dt,
     registry: meetings.registry,
+    details: meetings.details,
     bookingBase: BOOKING_BASE,
     revokePasses: (owner, calendarId) => passes.revokeAllOn(owner, calendarId),
     payments: meetings.payments,

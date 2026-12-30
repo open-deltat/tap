@@ -27,7 +27,9 @@ const refusedWith = (status: number) =>
 export function isPublicAddress(address: string): boolean {
   if (!ipaddr.isValid(address)) return false;
   // Reads ::ffff:10.0.0.1 as the 10.0.0.1 it means.
-  return ipaddr.process(address).range() === "unicast";
+  const meant = ipaddr.process(address);
+  // Public IPv6 addresses are handed out from 2000::/3 only. The library calls more than those public: ::7f00:1, an old way to write 127.0.0.1.
+  return meant.range() === "unicast" && (meant.kind() === "ipv4" || meant.match(ipaddr.parseCIDR("2000::/3")));
 }
 
 export interface FetchDeps {

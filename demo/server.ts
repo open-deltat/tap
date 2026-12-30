@@ -353,14 +353,5 @@ async function recheckRefunds(): Promise<void> {
 void recheckRefunds();
 setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);
 
-// Calendars brought over from elsewhere: half an import that a restart cut off goes, and until the day
-// an owner switches, their old calendar's link is read again. How often is up to the service.
-const IMPORTS_EVERY_MS = 60_000;
-async function readOldCalendars(): Promise<void> {
-  await imports.tick().catch((err: unknown) => console.error(`old calendars could not be read again: ${String(err)}`));
-  setTimeout(() => void readOldCalendars(), IMPORTS_EVERY_MS);
-}
-void imports
-  .cleanUp()
-  .catch((err: unknown) => console.error(`imports could not be cleaned up: ${String(err)}`))
-  .then(readOldCalendars);
+// Half a calendar brought over from elsewhere, because a restart cut it off, goes.
+void imports.cleanUp().catch((err: unknown) => console.error(`imports could not be cleaned up: ${String(err)}`));

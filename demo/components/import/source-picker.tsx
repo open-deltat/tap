@@ -4,7 +4,7 @@ import { useId, useState, type DragEvent } from "react";
 import { FileUp } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { FIELD, MainButton, PANEL, Refusal } from "./controls";
-import type { OldCalendar } from "./send";
+import { FILE_TYPES, type OldCalendar } from "./send";
 
 // Where each system keeps its export, for whoever hasn't found it. The menus are the vendors' own and
 // move from time to time, so each line says what to look for and not every click.
@@ -78,7 +78,7 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
             <input
               id={fileId}
               type="file"
-              accept=".ics,.ical,.csv,.tsv,.txt,.zip,text/calendar,text/csv,application/zip"
+              accept={FILE_TYPES}
               disabled={busy}
               className="sr-only"
               onChange={(e) => {

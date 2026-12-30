@@ -15,13 +15,13 @@ import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
 import { NOT_OPEN_YET, commitHold, holdSlot } from "../src/lib/bookable-service";
 import { DetailsFull, openBookingDetailsStore } from "../src/lib/booking-details";
-import { createImportService, type ImportDeps, type Start } from "../src/lib/import/import-service";
+import { createImportService, type ImportDeps, type Look, type Source } from "../src/lib/import/import-service";
 import { openImports } from "../src/lib/import/imports";
-import type { Choices } from "../src/lib/import/understand";
+import { MAX_BOOKINGS, type Choices, type Listed } from "../src/lib/import/understand";
 import type { Read } from "../src/lib/import/source";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
-import { cancelOwnedBooking, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
+import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
 import { openBookableRegistry, resourceIdsOf } from "../src/lib/public-bookables";
 import { createRateLimiter } from "../src/lib/rate-limit";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
@@ -59,6 +59,9 @@ interface Old {
   readonly title?: string;
   readonly guest?: string;
   readonly wholeDay?: boolean;
+  /** Rooms invited to it. */
+  readonly rooms?: readonly string[];
+  readonly lines?: readonly string[];
 }
 const stamp = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replaceAll("-", "").replaceAll(":", "")}Z`;
 const ics = (events: readonly Old[]) =>
@@ -70,9 +73,11 @@ const ics = (events: readonly Old[]) =>
       ...events.flatMap((e) => [
         "BEGIN:VEVENT",
         `UID:${e.uid}`,
-        ...(e.wholeDay ? [`DTSTART;VALUE=DATE:${stamp(e.start).slice(0, 8)}`, `DTEND;VALUE=DATE:${stamp(e.end).slice(0, 8)}`] : [`DTSTART:${stamp(e.start)}`, `DTEND:${stamp(e.end)}`]),
+        ...(e.wholeDay ? [`DTSTART;VALUE=DATE:${stamp(e.start).slice(0, 8)}`, `DTEND;VALUE=DATE:${stamp(e.end).slice(0, 8)}`] : [`DTSTART:${stamp(e.start)}`, ...(e.end > e.start ? [`DTEND:${stamp(e.end)}`] : [])]),
         ...(e.title ? [`SUMMARY:${e.title}`] : []),
         ...(e.guest ? [`ATTENDEE;CN=${e.guest}:mailto:${e.guest.toLowerCase()}@example.com`] : []),
+        ...(e.rooms ?? []).map((r) => `ATTENDEE;CUTYPE=ROOM;CN=${r}:mailto:${r.replaceAll(" ", "").toLowerCase()}@example.com`),
+        ...(e.lines ?? []),
         "END:VEVENT",
       ]),
       "END:VCALENDAR",
@@ -81,8 +86,12 @@ const ics = (events: readonly Old[]) =>
   );
 const csv = (lines: readonly string[]) => new TextEncoder().encode(lines.join("\n"));
 const wall = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+const fromIcs = (events: readonly Old[]): Source => ({ kind: "file", bytes: ics(events) });
+const fromCsv = (lines: readonly string[]): Source => ({ kind: "file", bytes: csv(lines) });
+const whatIn = (list: Listed) => list.lines.map((l) => l.what);
 
 const open: { clients: DeltaT[] } = { clients: [] };
+const NOTHING_CHANGED: Look = { source: null, nothingChanged: true, gone: "keep", rooms: {} };
 
 function site({ now = Date.now, link = async () => ({ ok: false, error: "no link here" }) as const }: { now?: () => number; link?: (url: string) => Promise<Read<Uint8Array>> } = {}) {
   const dt = new DeltaT({
@@ -97,13 +106,27 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
   const registry = openBookableRegistry(files.registry);
   const details = openBookingDetailsStore(files.details);
   const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments };
-  const calendars = createMyCalendars({ dt, registry, payments: noPayments, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
+  const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
   const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, imports: openImports(files.imports), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchLink: link, now };
   const service = createImportService(deps);
-  const bring = (events: readonly Old[], choices: Choices = {}, start: Start = { when: "now" }) =>
-    service.create(OWNER, { source: { kind: "file", bytes: ics(events) }, choices, browserZone: UTC, start });
-  const again = (id: string, events: readonly Old[], gone: "remove" | "keep" = "remove", apply = true) =>
-    service.refresh(OWNER, id, { source: { kind: "file", bytes: ics(events) }, gone, apply });
+  /** Look, and say yes to what was seen. */
+  const agree = async (id: string, look: Look, owner = OWNER) => {
+    const difference = must(await service.look(owner, id, look));
+    const done = must(await service.switchOver(owner, id, { ...look, seen: difference.seen }));
+    if (!done.switched) throw new Error("the old calendar changed between the two");
+    return { difference, import: done.import };
+  };
+  /** Made, and still closed. */
+  const copyOf = async (source: Source, choices: Choices = {}, owner = OWNER) => service.create(owner, { source, choices, browserZone: UTC });
+  /** Made and switched over. */
+  const bringFrom = async (source: Source, choices: Choices = {}) => {
+    const made = await copyOf(source, choices);
+    if (!made.ok) return made;
+    const { import: opened } = await agree(made.value.import.id, NOTHING_CHANGED);
+    return { ok: true, value: { import: opened, summary: made.value.summary } } as const;
+  };
+  const bring = (events: readonly Old[], choices: Choices = {}) => bringFrom(fromIcs(events), choices);
+  const again = async (id: string, source: Source, gone: "remove" | "keep" = "remove", rooms: Look["rooms"] = {}) => (await agree(id, { source, nothingChanged: false, gone, rooms })).difference;
   const hold = (id: string, start: number, end: number, person: string = randomUUID()) => holdSlot(booking, id, start, end, `https://issuer.test#${person}`);
   const book = async (id: string, start: number, end: number) => {
     const person = randomUUID();
@@ -111,7 +134,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     return held.ok ? commitHold(booking, id, held.value.holdId, "Walk-in", null, `https://issuer.test#${person}`) : held;
   };
   const booked = async (id: string) => (await dt.bookings.get(id)).sort((a, b) => a.start - b.start || a.end - b.end);
-  return { dt, registry, details, deps, service, bring, again, hold, book, booked, booking, files, calendars, mine: { dt, registry, details, payments: noPayments, now } };
+  return { dt, registry, details, deps, service, agree, copyOf, bringFrom, bring, again, hold, book, booked, booking, files, calendars, mine: { dt, registry, details, payments: noPayments, now } };
 }
 
 /** Times people booked, enough of them to show the opening hours. */
@@ -131,7 +154,7 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
     const s = site();
     const { import: made, summary } = must(await s.bring(tenDays(), { week: EVERY_DAY }));
     const id = the(made.calendars[0]).id;
-    expect([made.name, made.state.is, summary.bookings]).toEqual(["Old studio", "open", 10]);
+    expect([made.name, made.open, summary.bookings]).toEqual(["Old studio", true, 10]);
     expect(await s.booked(id)).toHaveLength(10);
     expect(refusal(await s.hold(id, at(0, 9), at(0, 10)))).not.toBeNull();
     must(await s.hold(id, at(0, 10), at(0, 11)));
@@ -159,9 +182,9 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
 
   test("two bookings at the same time block all the time either had, and both people are kept", async () => {
     const s = site();
-    const { import: made, summary } = must(await s.bring([...tenDays(), { uid: "x", start: at(0, 9, 30), end: at(0, 11), guest: "Ben" }, { uid: "y", start: at(1, 9), end: at(1, 10), guest: "Cem" }], { week: EVERY_DAY, capacity: 1 }));
+    const { import: made, summary } = must(await s.bring([...tenDays(), { uid: "x", start: at(0, 9, 30), end: at(0, 11), guest: "Ben" }, { uid: "y", start: at(1, 9), end: at(1, 10), guest: "Cem" }], { week: EVERY_DAY }));
     const id = the(made.calendars[0]).id;
-    expect(summary.doubled).toHaveLength(2);
+    expect([summary.capacity, summary.most, whatIn(summary.overlaps)]).toEqual([1, 2, ["Ben", "Cem"]]);
     const { bookings } = must(await getOwnedCalendar(s.mine, { id, owner: OWNER }));
     expect(bookings.filter((b) => b.start < at(1, 0)).map((b) => [b.start, b.end])).toEqual([[at(0, 9), at(0, 10)], [at(0, 10), at(0, 11)]]);
     const said = JSON.stringify(bookings.map((b) => b.who));
@@ -176,6 +199,16 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
     for (const hour of [8, 9, 12, 19]) expect(refusal(await s.hold(id, at(5, hour), at(5, hour + 1)))).not.toBeNull();
     must(await s.hold(id, at(4, 9), at(4, 10)));
   });
+
+  test("three places one person took in a class are three places", async () => {
+    const s = site();
+    const row = `${wall(at(0, 9))},${wall(at(0, 10))},Anna,Yoga`;
+    const made = must(await s.bringFrom(fromCsv(["Start,End,Name,Class", row, row, row]), { week: EVERY_DAY, capacity: 4 })).import;
+    const id = the(made.calendars[0]).id;
+    expect(await s.booked(id)).toHaveLength(3);
+    must(await s.book(id, at(0, 9), at(0, 10)));
+    expect(refusal(await s.book(id, at(0, 9), at(0, 10)))).not.toBeNull();
+  });
 });
 
 describe.skipIf(!enabled)("several rooms in one export", () => {
@@ -183,11 +216,10 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     "Booking ID,Start,End,Name,Resource",
     ...Array.from({ length: count * 4 }, (_, i) => `${i},${wall(at(i % 4, 10))},${wall(at(i % 4, 11))},Guest ${i},${word} ${Math.floor(i / 4) + 1}`),
   ];
-  const source = (lines: readonly string[]) => ({ kind: "file", bytes: csv(lines) }) as const;
 
   test("courts become calendars, each with its own bookings", async () => {
     const s = site();
-    const made = must(await s.service.create(OWNER, { source: source(rooms(3, "Court")), choices: { week: EVERY_DAY }, browserZone: UTC, start: { when: "now" } })).import;
+    const made = must(await s.bringFrom(fromCsv(rooms(3, "Court")), { week: EVERY_DAY })).import;
     expect(made.calendars.map((c) => c.name)).toEqual(["Court 1", "Court 2", "Court 3"]);
     for (const { id } of made.calendars) expect(await s.booked(id)).toHaveLength(4);
   });
@@ -195,7 +227,7 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
   test("tables become a plan, and one that is taken doesn't take the others", async () => {
     const s = site();
     const lines = rooms(12, "Table").slice(0, -1);
-    const made = must(await s.service.create(OWNER, { source: source(lines), choices: { week: EVERY_DAY }, browserZone: UTC, start: { when: "now" } })).import;
+    const made = must(await s.bringFrom(fromCsv(lines), { week: EVERY_DAY })).import;
     expect([made.calendars.length, made.tables]).toEqual([1, 12]);
     const floor = the(s.registry.get(the(made.calendars[0]).id)?.floor);
     const table = (name: string) => the(floor.items.find((i) => i.name === name)).id;
@@ -203,17 +235,66 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     must(await s.hold(table("Table 12"), at(3, 10), at(3, 11)));
 
     const newer = [...lines, `99,${wall(at(9, 21))},${wall(at(9, 22))},Late,Table 12`];
-    expect(must(await s.service.refresh(OWNER, made.id, { source: source(newer), gone: "keep", apply: true }))).toMatchObject({ add: 1, remove: 0, unchanged: 47 });
+    const change = await s.again(made.id, fromCsv(newer), "keep");
+    expect([change.unchanged, change.added.lines]).toMatchObject([47, [{ what: "Late", in: "Table 12" }]]);
     expect(await s.booked(table("Table 12"))).toHaveLength(4);
   });
 
-  test("a booking without a room keeps the one it was given", async () => {
+  test("a booking without a room keeps the one it was given, and is named", async () => {
     const s = site();
     const lines = [...rooms(3, "Court"), `90,${wall(at(0, 10))},${wall(at(0, 11))},Nobody,`, `91,${wall(at(0, 14))},${wall(at(0, 15))},Somebody,`];
-    const made = must(await s.service.create(OWNER, { source: source(lines), choices: { week: EVERY_DAY }, browserZone: UTC, start: { when: "now" } })).import;
+    const { import: made, summary } = must(await s.bringFrom(fromCsv(lines), { week: EVERY_DAY }));
+    expect(whatIn(summary.withoutPart).sort()).toEqual(["Nobody", "Somebody"]);
     const newer = [...lines, `92,${wall(at(0, 14))},${wall(at(0, 15))},First come,Court 1`];
-    const change = must(await s.service.refresh(OWNER, made.id, { source: source(newer), gone: "remove", apply: true }));
-    expect([change.remove, change.unchanged]).toEqual([0, 13]);
+    const change = await s.again(made.id, fromCsv(newer));
+    expect([change.moved.count, change.gone.count, change.unchanged]).toEqual([0, 0, 13]);
+  });
+
+  test("one booking of two rooms takes both, from a cell or from two rooms invited", async () => {
+    const s = site();
+    const table = must(await s.bringFrom(fromCsv([...rooms(2, "Court"), `50,${wall(at(6, 10))},${wall(at(6, 11))},Match,"Court 1, Court 2"`]), { week: EVERY_DAY })).import;
+    const invited = must(await s.bring([{ uid: "both", start: at(6, 10), end: at(6, 11), title: "Board", rooms: ["Room A", "Room B"] }], { week: EVERY_DAY, splitBy: "room" })).import;
+    for (const made of [table, invited]) {
+      expect(made.calendars).toHaveLength(2);
+      for (const { id } of made.calendars) expect(refusal(await s.hold(id, at(6, 10), at(6, 11)))).not.toBeNull();
+    }
+  });
+
+  test("in one calendar with places, it takes as many places as it has rooms", async () => {
+    const s = site();
+    const made = must(await s.bringFrom(fromCsv([...rooms(2, "Court"), `50,${wall(at(6, 10))},${wall(at(6, 11))},Match,"Court 1, Court 2"`]), { week: EVERY_DAY, splitBy: null, capacity: 2 })).import;
+    const id = the(made.calendars[0]).id;
+    expect(refusal(await s.hold(id, at(6, 10), at(6, 11)))).not.toBeNull();
+    must(await s.hold(id, at(6, 11), at(6, 12)));
+  });
+
+  test("a room called differently now is shown, and nothing opens until its owner says which it is", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromCsv(rooms(2, "Court")), { week: EVERY_DAY })).import;
+    const [one, two] = made.calendars.map((c) => c.id);
+    // The new one is last in the file and first in time.
+    const renamed = [...rooms(2, "Court").map((l) => l.replace("Court 1", "Centre Court")), `60,${wall(at(0, 8))},${wall(at(0, 9))},New,Centre Court`];
+    const look: Look = { source: fromCsv(renamed), nothingChanged: false, gone: "keep", rooms: {} };
+    const before = must(await s.service.look(OWNER, made.id, look));
+    expect(before).toMatchObject({ rooms: [{ name: "Centre Court", bookings: { count: 5 }, goesTo: null }], roomsGone: ["Court 1"] });
+    expect(before.rooms[0]?.bookings.lines[0]?.what).toBe("New");
+    expect(refusal(await s.service.switchOver(OWNER, made.id, { ...look, seen: before.seen }))).toContain("Centre Court");
+    expect(s.service.list(OWNER)[0]?.open).toBe(false);
+
+    const { difference } = await s.agree(made.id, { ...look, rooms: { "Centre Court": [the(one)] } });
+    expect([whatIn(difference.added), difference.gone.count, difference.unchanged]).toEqual([["New"], 0, 8]);
+    expect(refusal(await s.hold(the(one), at(0, 8), at(0, 9)))).not.toBeNull();
+    must(await s.hold(the(two), at(0, 8), at(0, 9)));
+    // The answer is remembered.
+    expect((await s.again(made.id, fromCsv(renamed))).rooms).toEqual([]);
+  });
+
+  test("a room can only go to a calendar of the same import", async () => {
+    const s = site();
+    const other = must(await s.service.create(OTHER, { source: fromIcs(tenDays()), choices: {}, browserZone: UTC })).import;
+    const made = must(await s.copyOf(fromCsv(rooms(2, "Court")))).import;
+    const look = { source: fromCsv(rooms(3, "Court")), nothingChanged: false, gone: "keep", rooms: { "Court 3": [the(other.calendars[0]).id] } } as const;
+    expect(refusal(await s.service.look(OWNER, made.id, look))).toContain("Only the calendars");
   });
 });
 
@@ -222,19 +303,38 @@ describe.skipIf(!enabled)("the same calendar again", () => {
     const s = site();
     const made = must(await s.bring(tenDays(), { week: EVERY_DAY })).import;
     const id = the(made.calendars[0]).id;
-    expect(must(await s.again(made.id, tenDays()))).toMatchObject({ add: 0, remove: 0, unchanged: 10 });
-    const newer = [...tenDays().slice(1), { uid: "new", start: at(0, 15), end: at(0, 16) }];
-    expect(must(await s.again(made.id, newer, "remove", false))).toMatchObject({ add: 1, remove: 1 });
+    expect(await s.again(made.id, fromIcs(tenDays()))).toMatchObject({ added: { count: 0 }, moved: { count: 0 }, gone: { count: 0 }, unchanged: 10 });
+    const newer = fromIcs([...tenDays().slice(1), { uid: "new", start: at(0, 15), end: at(0, 16), guest: "Ben" }]);
+    expect(must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "remove", rooms: {} }))).toMatchObject({ added: { lines: [{ what: "Ben" }] }, gone: { lines: [{ what: "Anna" }] } });
     expect(await s.booked(id)).toHaveLength(10);
-    must(await s.again(made.id, newer));
+    await s.again(made.id, newer);
     expect((await s.booked(id))[0]?.start).toBe(at(0, 15));
     must(await s.hold(id, at(0, 9), at(0, 10)));
   });
 
-  test("with an export of only some days, the other bookings can stay", async () => {
+  test("a booking that was moved frees its old time and takes the new one, and is said to have moved", async () => {
+    const s = site();
+    const made = must(await s.bring(tenDays(), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    const [first, ...rest] = tenDays();
+    const change = await s.again(made.id, fromIcs([{ ...the(first), start: at(0, 14), end: at(0, 15) }, ...rest]), "keep");
+    expect([change.added.count, change.gone.count, change.moved.lines]).toMatchObject([0, 0, [{ what: "Anna", note: expect.stringContaining("09:00") }]]);
+    must(await s.hold(id, at(0, 9), at(0, 10)));
+    expect(refusal(await s.hold(id, at(0, 14), at(0, 15)))).not.toBeNull();
+  });
+
+  test("a feed that numbers everything anew each time is still the same calendar", async () => {
     const s = site();
     const made = must(await s.bring(tenDays())).import;
-    expect(must(await s.again(made.id, tenDays().slice(8), "keep"))).toMatchObject({ add: 0, remove: 0 });
+    const renumbered = tenDays().map((e) => ({ ...e, uid: `other-${e.uid}` }));
+    expect(await s.again(made.id, fromIcs(renumbered), "remove")).toMatchObject({ added: { count: 0 }, gone: { count: 0 }, unchanged: 10 });
+    expect(await s.booked(the(made.calendars[0]).id)).toHaveLength(10);
+  });
+
+  test("with an export of only some days, the other bookings can stay, and are named", async () => {
+    const s = site();
+    const made = must(await s.bring(tenDays())).import;
+    expect(await s.again(made.id, fromIcs(tenDays().slice(8)), "keep")).toMatchObject({ added: { count: 0 }, gone: { count: 8 } });
     expect(await s.booked(the(made.calendars[0]).id)).toHaveLength(10);
   });
 
@@ -244,7 +344,7 @@ describe.skipIf(!enabled)("the same calendar again", () => {
     const id = the(made.calendars[0]).id;
     must(await s.book(id, at(0, 14), at(0, 15)));
     const clash = { uid: "clash", start: at(0, 14, 30), end: at(0, 16), title: "Sold over there" };
-    expect(must(await s.again(made.id, [...tenDays(), clash])).clashes).toMatchObject([{ title: "Sold over there" }]);
+    expect(whatIn((await s.again(made.id, fromIcs([...tenDays(), clash]))).clashes)).toEqual(["Sold over there"]);
     expect((await s.booked(id)).filter((b) => b.start >= at(0, 14) && b.start < at(1, 0)).map((b) => [b.start, b.end])).toEqual([[at(0, 14), at(0, 15)], [at(0, 15), at(0, 16)]]);
   });
 
@@ -253,7 +353,7 @@ describe.skipIf(!enabled)("the same calendar again", () => {
     const made = must(await s.bring([], { week: EVERY_DAY, slotMinutes: 30 })).import;
     const id = the(made.calendars[0]).id;
     must(await setOwnedCalendarShape(s.mine, { id, owner: OWNER, capacity: 1, bufferMinutes: 15 }));
-    must(await s.again(made.id, [{ uid: "a", start: at(0, 9), end: at(0, 10) }, { uid: "b", start: at(0, 10), end: at(0, 12) }]));
+    await s.again(made.id, fromIcs([{ uid: "a", start: at(0, 9), end: at(0, 10) }, { uid: "b", start: at(0, 10), end: at(0, 12) }]));
     for (const minute of [0, 30, 60, 90]) expect(refusal(await s.hold(id, at(0, 10, minute), at(0, 10, minute + 30)))).not.toBeNull();
     must(await s.hold(id, at(0, 12, 30), at(0, 13)));
   });
@@ -261,32 +361,32 @@ describe.skipIf(!enabled)("the same calendar again", () => {
   test("nobody else can touch or see it", async () => {
     const s = site();
     const made = must(await s.bring(tenDays())).import;
-    expect(refusal(await s.service.refresh(OTHER, made.id, { source: { kind: "file", bytes: ics([]) }, gone: "remove", apply: true }))).toContain("no import");
+    const look: Look = { source: fromIcs([]), nothingChanged: false, gone: "remove", rooms: {} };
+    expect(refusal(await s.service.look(OTHER, made.id, look))).toContain("no import");
+    expect(refusal(await s.service.switchOver(OTHER, made.id, { ...look, seen: "x" }))).toContain("no import");
     expect(refusal(await s.service.undo(OTHER, made.id))).toContain("no import");
     expect(s.service.list(OTHER)).toEqual([]);
   });
 });
 
 describe.skipIf(!enabled)("until the owner switches", () => {
-  const later = { when: "later" } as const;
-
   test("nobody can book, and neither new hours nor the daily roll open it", async () => {
     const s = site();
-    const made = must(await s.bring(tenDays(), { week: EVERY_DAY }, later)).import;
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
     const id = the(made.calendars[0]).id;
     expect(refusal(await s.hold(id, at(0, 12), at(0, 13)))).toBe(NOT_OPEN_YET);
     must(await saveAvailability(s.mine, { id, owner: OWNER, week: EVERY_DAY, slotMinutes: 60, priceCents: null }));
     await rollOpenHours({ ...s.mine, now: Date.now });
     expect(await s.dt.rules.get(id)).toEqual([]);
     expect(refusal(await s.hold(id, at(0, 12), at(0, 13)))).toBe(NOT_OPEN_YET);
-    expect(must(await s.service.setStart(OWNER, made.id, { when: "now" })).state.is).toBe("open");
+    expect((await s.agree(made.id, NOTHING_CHANGED)).import.open).toBe(true);
     must(await s.hold(id, at(0, 12), at(0, 13)));
     expect(refusal(await s.hold(id, at(0, 9), at(0, 10)))).not.toBeNull();
   });
 
   test("it can be taken back with everything on it, and after opening it cannot", async () => {
     const s = site();
-    const waiting = must(await s.bring(tenDays(), {}, later)).import;
+    const waiting = must(await s.copyOf(fromIcs(tenDays()))).import;
     const { id } = the(waiting.calendars[0]);
     expect(await s.details.forCalendar(id)).toHaveLength(10);
     must(await s.service.undo(OWNER, waiting.id));
@@ -296,12 +396,21 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     expect(refusal(await s.service.undo(OWNER, made.id))).toContain("already");
   });
 
-  test("a file cannot open by itself on a day: it would miss what was sold since", async () => {
-    expect(refusal(await site().bring(tenDays(), {}, { when: "on", day: "2030-01-01" }))).toContain("only knows");
+  test("a file needs a newer one, or the owner's word that nothing changed", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()))).import;
+    expect(refusal(await s.service.look(OWNER, made.id, { ...NOTHING_CHANGED, nothingChanged: false }))).toContain("newer export");
   });
 
-  describe("a link", () => {
-    const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  test("what could not be read at the copy is shown once more before it opens, and then forgotten", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs([...tenDays(), { uid: "endless", start: at(3, 15), end: at(3, 15), title: "Repair visit" }]))).import;
+    const { difference } = await s.agree(made.id, NOTHING_CHANGED);
+    expect(difference.unsure.lines).toMatchObject([{ what: "Repair visit", when: expect.stringContaining("15:00"), note: expect.stringContaining("no end") }]);
+    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Repair visit");
+  });
+
+  describe("with a link", () => {
     const setUp = async () => {
       const clock = { now: Date.now() };
       const old: { answer: Read<Uint8Array>; reads: number } = { answer: { ok: true, value: ics(tenDays()) }, reads: 0 };
@@ -312,74 +421,130 @@ describe.skipIf(!enabled)("until the owner switches", () => {
           return old.answer;
         },
       });
-      const source = { kind: "link", url: "https://calendar.example.com/secret.ics" } as const;
-      const made = must(await s.service.create(OWNER, { source, choices: { week: EVERY_DAY }, browserZone: UTC, start: { when: "on", day: day(clock.now + 2 * DAY) } })).import;
+      const made = must(await s.copyOf({ kind: "link", url: "https://calendar.example.com/secret.ics" }, { week: EVERY_DAY })).import;
       const id = the(made.calendars[0]).id;
-      const view = () => the(s.service.list(OWNER)[0]);
-      return { s, clock, old, made, id, view };
+      return { s, clock, old, made, id, view: () => the(s.service.list(OWNER)[0]) };
     };
+    const READ_IT: Look = { source: null, nothingChanged: false, gone: "keep", rooms: {} };
+    const sold = (uid: string, day: number): Old => ({ uid, start: at(day, 15), end: at(day, 16), title: `Sold ${uid}` });
 
-    test("is read every hour until the day, then once more, and then it opens and the link is gone", async () => {
-      const { s, clock, old, made, id, view } = await setUp();
-      expect(made).toMatchObject({ readsFrom: "calendar.example.com", state: { is: "waiting" } });
-      await s.service.tick();
-      expect(old.reads).toBe(1);
-      old.answer = { ok: true, value: ics([...tenDays(), { uid: "sold since", start: at(4, 15), end: at(4, 16) }]) };
-      clock.now += HOUR;
-      await s.service.tick();
-      expect([old.reads > 1, (await s.booked(id)).length, view().state.is]).toEqual([true, 11, "waiting"]);
-      old.answer = { ok: true, value: ics([...tenDays(), { uid: "sold since", start: at(4, 15), end: at(4, 16) }, { uid: "last minute", start: at(5, 15), end: at(5, 16) }]) };
-      clock.now += 2 * DAY;
-      await s.service.tick();
-      expect(view()).toMatchObject({ state: { is: "open" }, readsFrom: null });
+    test("the owner sees what was sold since, says yes, it opens, and the link is gone", async () => {
+      const { s, old, made, id, view } = await setUp();
+      expect(made).toMatchObject({ readsFrom: "calendar.example.com", open: false });
+      old.answer = { ok: true, value: ics([...tenDays(), sold("since", 4)]) };
+      const { difference } = await s.agree(made.id, READ_IT);
+      expect([difference.from, whatIn(difference.added), difference.unchanged]).toEqual(["link", ["Sold since"], 10]);
+      expect(view()).toMatchObject({ open: true, readsFrom: null });
       expect(readFileSync(s.files.imports, "utf-8")).not.toContain("secret.ics");
-      expect(refusal(await s.hold(id, at(5, 15), at(5, 16)))).not.toBeNull();
-      const before = old.reads;
-      clock.now += 5 * DAY;
-      await s.service.tick();
-      expect(old.reads).toBe(before);
+      expect(refusal(await s.hold(id, at(4, 15), at(4, 16)))).not.toBeNull();
     });
 
-    test("that no longer answers on the day keeps it closed, says so, and opens only if the owner insists", async () => {
-      const { s, clock, old, made, view } = await setUp();
+    test("one sold between looking and saying yes: nothing opens, and the new difference is shown", async () => {
+      const { s, old, made, id, view } = await setUp();
+      const { seen } = must(await s.service.look(OWNER, made.id, READ_IT));
+      old.answer = { ok: true, value: ics([...tenDays(), sold("just now", 5)]) };
+      const done = must(await s.service.switchOver(OWNER, made.id, { ...READ_IT, seen }));
+      if (done.switched) throw new Error("it opened without anybody seeing the difference");
+      expect([whatIn(done.difference.added), view().open, (await s.booked(id)).length]).toEqual([["Sold just now"], false, 10]);
+      expect(must(await s.service.switchOver(OWNER, made.id, { ...READ_IT, seen: done.difference.seen })).switched).toBe(true);
+      expect(await s.booked(id)).toHaveLength(11);
+    });
+
+    test("nothing is read or opened without the owner, however much time goes by", async () => {
+      const { s, clock, old, view } = await setUp();
+      clock.now += 3 * DAY;
+      await s.service.cleanUp();
+      expect([old.reads, view().open]).toEqual([1, false]);
+    });
+
+    test("one that no longer answers keeps it closed and says why, unless the owner says nothing changed", async () => {
+      const { s, old, made, view } = await setUp();
       old.answer = { ok: false, error: "That link does not open." };
-      clock.now += 3 * DAY;
-      await s.service.tick();
-      expect(view()).toMatchObject({ state: { is: "waiting" }, lastRead: { problem: "That link does not open." } });
-      expect(refusal(await s.service.setStart(OWNER, made.id, { when: "now" }))).toContain("stays closed");
-      expect(must(await s.service.setStart(OWNER, made.id, { when: "now", unread: true })).state.is).toBe("open");
+      expect(refusal(await s.service.look(OWNER, made.id, READ_IT))).toBe("That link does not open.");
+      expect(view().open).toBe(false);
+      const { difference, import: opened } = await s.agree(made.id, NOTHING_CHANGED);
+      expect([difference.from, opened.open]).toEqual(["copy", true]);
     });
 
-    test("that suddenly is empty removes nothing until the owner has looked", async () => {
-      const { s, clock, old, made, id, view } = await setUp();
+    test("the owner's word doesn't count while the link can still be read", async () => {
+      const { s, old, made } = await setUp();
+      old.answer = { ok: true, value: ics([...tenDays(), sold("since", 4)]) };
+      expect(must(await s.service.look(OWNER, made.id, NOTHING_CHANGED))).toMatchObject({ from: "link", added: { count: 1 } });
+    });
+
+    test("one that suddenly is empty: every booking that would go is named, and they stay unless told otherwise", async () => {
+      const { s, old, made, id } = await setUp();
       old.answer = { ok: true, value: ics([]) };
-      clock.now += 3 * DAY;
-      await s.service.tick();
-      expect([(await s.booked(id)).length, view().state.is]).toEqual([10, "waiting"]);
-      // One of the ten is over by now.
-      expect(view().lastRead.problem).toContain("9 of 9");
-      must(await s.service.refresh(OWNER, made.id, { source: null, gone: "remove", apply: true }));
-      expect(must(await s.service.setStart(OWNER, made.id, { when: "now" })).state.is).toBe("open");
-      expect(await s.booked(id)).toHaveLength(1);
+      const { difference } = await s.agree(made.id, READ_IT);
+      expect(difference.gone.count).toBe(10);
+      expect(await s.booked(id)).toHaveLength(10);
+    });
+
+    test("a repeating booking brings no new dates just because a week went by", async () => {
+      const { s, clock, old } = await setUp();
+      const weekly = ics([{ uid: "w", start: at(0, 17), end: at(0, 18), title: "Weekly", lines: ["RRULE:FREQ=WEEKLY"] }]);
+      old.answer = { ok: true, value: weekly };
+      const made = must(await s.copyOf({ kind: "link", url: "https://calendar.example.com/weekly.ics" })).import;
+      clock.now += 7 * DAY;
+      expect(must(await s.service.look(OWNER, made.id, READ_IT))).toMatchObject({ added: { count: 0 }, moved: { count: 0 }, gone: { count: 0 } });
     });
   });
+});
+
+describe.skipIf(!enabled)("what one account may take of the store", () => {
+  const many = (n: number, word = "m", from = 0) => Array.from({ length: n }, (_, i): Old => ({ uid: `${word}${i}`, start: at(from + Math.floor(i / 24), i % 24), end: at(from + Math.floor(i / 24), i % 24, 45), guest: `Guest${i}` }));
+  const stored = async (s: ReturnType<typeof site>) => (await s.details.forCalendars(s.registry.listOwned(OWNER).flatMap(resourceIdsOf))).length;
+
+  test("holds for all its calendars together, and for a newer export", async () => {
+    const s = site();
+    const made = must(await s.bring(many(3_000))).import;
+    expect(refusal(await s.copyOf(fromIcs(many(2_100, "b"))))).toContain("5,000");
+    expect(refusal(await s.service.look(OWNER, made.id, { source: fromIcs(many(3_000, "c", 200)), nothingChanged: false, gone: "keep", rooms: {} }))).toContain("5,000");
+    expect(await stored(s)).toBe(3_000);
+  }, 60_000);
+
+  test("counts a day off once for each place it closes", async () => {
+    const s = site();
+    const daysOff = Array.from({ length: 11 }, (_, i): Old => ({ uid: `off${i}`, start: at(i * 2, 0), end: at(i * 2 + 1, 0), wholeDay: true }));
+    expect(refusal(await s.copyOf(fromIcs(daysOff), { capacity: 500 }))).toContain("5,500");
+    expect(await stored(s)).toBe(0);
+  });
+
+  test("is free again as soon as a calendar is deleted, and nothing of it is kept", async () => {
+    const s = site();
+    for (const word of ["a", "b"]) {
+      const made = must(await s.bring(many(MAX_BOOKINGS, word))).import;
+      must(await deleteOwnedCalendar(s.mine, { id: the(made.calendars[0]).id, owner: OWNER }));
+      expect(await stored(s)).toBe(0);
+      expect(JSON.parse(readFileSync(s.files.details, "utf-8")).rows).toEqual([]);
+      expect(s.service.list(OWNER)).toEqual([]);
+      expect(JSON.parse(readFileSync(s.files.imports, "utf-8")).rows).toEqual([]);
+    }
+  }, 120_000);
+
+  test("holds when several are brought over in the same moment", async () => {
+    const s = site();
+    const all = await Promise.all(["a", "b", "c", "d"].map((word) => s.copyOf(fromIcs(many(2_000, word)))));
+    expect(all.filter((r) => r.ok)).toHaveLength(2);
+    expect(await stored(s)).toBe(4_000);
+  }, 60_000);
 });
 
 describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
   test("pressing the button five times makes one calendar", async () => {
     const s = site();
-    const made = await Promise.all(Array.from({ length: 5 }, () => s.bring(tenDays())));
+    const made = await Promise.all(Array.from({ length: 5 }, () => s.copyOf(fromIcs(tenDays()))));
     expect(new Set(made.map((m) => must(m).import.id)).size).toBe(1);
     expect(s.registry.listOwned(OWNER)).toHaveLength(1);
   });
 
   test("five thousand bookings", async () => {
     const s = site();
-    const many = Array.from({ length: 5_000 }, (_, i) => ({ uid: `m${i}`, start: at(Math.floor(i / 24), i % 24), end: at(Math.floor(i / 24), i % 24, 45), guest: `Guest${i}` }));
+    const many = fromIcs(Array.from({ length: 5_000 }, (_, i) => ({ uid: `m${i}`, start: at(Math.floor(i / 24), i % 24), end: at(Math.floor(i / 24), i % 24, 45), guest: `Guest${i}` })));
     const started = performance.now();
-    const made = must(await s.bring(many, { week: EVERY_DAY })).import;
+    const made = must(await s.bringFrom(many, { week: EVERY_DAY })).import;
     const first = performance.now();
-    expect(must(await s.again(made.id, many))).toMatchObject({ add: 0, remove: 0, unchanged: 5_000 });
+    expect(await s.again(made.id, many)).toMatchObject({ added: { count: 0 }, gone: { count: 0 }, unchanged: 5_000 });
     console.log(`5,000 bookings: brought over in ${Math.round(first - started)} ms, compared again in ${Math.round(performance.now() - first)} ms`);
     expect(await s.booked(the(made.calendars[0]).id)).toHaveLength(5_000);
   }, 120_000);
@@ -388,9 +553,10 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     const s = site();
     const made = must(await s.bring(tenDays(), { week: EVERY_DAY, slotMinutes: 60 })).import;
     const id = the(made.calendars[0]).id;
-    const newer = [...tenDays(), ...Array.from({ length: 10 }, (_, d) => ({ uid: `n${d}`, start: at(d, 13), end: at(d, 14) }))];
-    await Promise.all([s.again(made.id, newer), ...Array.from({ length: 40 }, (_, i) => s.book(id, at(i % 10, 13), at(i % 10, 14)))]);
-    must(await s.again(made.id, newer));
+    const newer = fromIcs([...tenDays(), ...Array.from({ length: 10 }, (_, d) => ({ uid: `n${d}`, start: at(d, 13), end: at(d, 14) }))]);
+    // Whoever books in between changes what is there, and then the first try is refused or shown anew.
+    await Promise.all([s.again(made.id, newer).catch(() => null), ...Array.from({ length: 40 }, (_, i) => s.book(id, at(i % 10, 13), at(i % 10, 14)))]);
+    await s.again(made.id, newer);
     const all = await s.booked(id);
     expect(all.filter((b) => b.start % DAY === 13 * HOUR)).toHaveLength(10);
     expect(all.every((b, i) => i === 0 || b.start >= the(all[i - 1]).end)).toBe(true);
@@ -408,7 +574,22 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     quiet.mockRestore();
     expect([s.registry.listOwned(OWNER), await s.dt.resources.get()]).toEqual([[], []]);
     expect(JSON.parse(readFileSync(s.files.details, "utf-8")).rows).toEqual([]);
-    expect(must(await s.bring(many)).import.state.is).toBe("open");
+    expect(must(await s.bring(many)).import.open).toBe(true);
+  });
+
+  test("deltat fails in the middle of switching: it stays closed, and doing it again finishes it", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
+    const newer: Look = { source: fromIcs([...tenDays(), { uid: "since", start: at(0, 15), end: at(0, 16) }]), nothingChanged: false, gone: "keep", rooms: {} };
+    const create = spyOn(s.dt.bookings, "create").mockRejectedValue(new Error("connection lost"));
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    const { seen } = must(await s.service.look(OWNER, made.id, newer));
+    expect(refusal(await s.service.switchOver(OWNER, made.id, { ...newer, seen }))).toContain("do the same again");
+    create.mockRestore();
+    quiet.mockRestore();
+    expect(s.service.list(OWNER)[0]?.open).toBe(false);
+    await s.agree(made.id, newer);
+    expect(await s.booked(the(made.calendars[0]).id)).toHaveLength(11);
   });
 
   test("no room left for so many: the owner hears that, and nothing is left behind", async () => {
@@ -423,14 +604,14 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
 
   test("the site dies in the middle: the next start removes the half, and only that", async () => {
     const s = site();
-    const whole = must(await s.bring(tenDays(), {}, { when: "later" })).import;
+    const whole = must(await s.copyOf(fromIcs(tenDays()))).import;
     // What such an import has on disk at that moment.
-    const half = must(await s.calendars.create(OWNER, { name: "Half", timezone: UTC, notOpenYet: { why: "loading" } }));
+    const half = must(await s.calendars.create(OWNER, { name: "Half", timezone: UTC, notOpenYet: "loading" }));
     await s.dt.bookings.create([{ resourceId: half.id, start: at(0, 9), end: at(0, 10) }]);
     const registry = openBookableRegistry(s.files.registry);
     expect(refusal(await holdSlot({ ...s.booking, registry }, half.id, at(3, 12), at(3, 13), "https://issuer.test#x"))).toBe(NOT_OPEN_YET);
     await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports) }).cleanUp();
-    expect(registry.list().map((r) => [r.id, r.notOpenYet])).toEqual([[the(whole.calendars[0]).id, { why: "old calendar", until: null }]]);
+    expect(registry.list().map((r) => [r.id, r.notOpenYet])).toEqual([[the(whole.calendars[0]).id, "old calendar"]]);
     expect(await s.dt.resources.find(half.id)).toBeNull();
   });
 });
@@ -452,13 +633,14 @@ describe.skipIf(!enabled)("whatever the old calendar looks like", () => {
       const capacity = 1 + (seed % 3);
       const entry = (i: number): Old => {
         const start = at(next(3), 8 + next(10), 15 * next(4));
-        return next(12) === 0 ? { uid: `r${i}`, start: at(1, 0), end: at(2, 0), wholeDay: true } : { uid: `r${i}`, start, end: start + 15 * MIN * (1 + next(8)) };
+        return next(12) === 0 ? { uid: `r${i}`, title: `T${i}`, start: at(1, 0), end: at(2, 0), wholeDay: true } : { uid: `r${i}`, title: `T${i}`, start, end: start + 15 * MIN * (1 + next(8)) };
       };
       const first = Array.from({ length: 30 }, (_, i) => entry(i));
-      const second = [...first.filter(() => next(4) > 0), ...Array.from({ length: 8 }, (_, i) => entry(100 + i))];
+      // Some gone, some moved, some new.
+      const second = [...first.filter(() => next(4) > 0).map((e, i) => (next(5) === 0 ? { ...entry(i), uid: e.uid, title: the(e.title) } : e)), ...Array.from({ length: 8 }, (_, i) => entry(100 + i))];
       const made = must(await s.bring(first, { week: EVERY_DAY, capacity, slotMinutes: 15 })).import;
       const id = the(made.calendars[0]).id;
-      must(await s.again(made.id, second));
+      await s.again(made.id, fromIcs(second));
 
       const kept = await s.booked(id);
       for (let quarter = at(0, 8); quarter < at(3, 0); quarter += 15 * MIN) {

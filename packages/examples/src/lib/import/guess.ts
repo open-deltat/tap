@@ -1,6 +1,7 @@
 import type { WeekHours } from "../../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES } from "../bookable-service";
-import { DEFAULT_WEEK, MAX_CAPACITY } from "../my-calendars";
+import { DEFAULT_WEEK } from "../my-calendars";
+import { sameName } from "./rooms";
 import { LABEL_KINDS, Temporal, type LabelKind, type SourceEntry } from "./source";
 import { createTimeline, crowding, type Span } from "./timeline";
 import { takeTurns } from "./turns";
@@ -61,11 +62,11 @@ export function guessSlotMinutes(entries: readonly SourceEntry[]): number {
 /** From here on, bookings at the same time are how the place works and no mistake in the old calendar. */
 const OFTEN = 0.2;
 
-/** How many fit at the same time: as many as ever did, where that is usual, or else one. */
-export function guessCapacity(entries: readonly SourceEntry[]): { capacity: number; most: number; overlapping: number } {
+/** Bookings at the same time: how many, and whether that is usual. It never decides how many fit, because a double booking looks the same. */
+export function together(entries: readonly SourceEntry[]): { most: number; overlapping: number; usual: boolean } {
   const timed = entries.filter((e) => !e.wholeDay);
   const { overlapping, most } = crowding(timed);
-  return { capacity: timed.length > 0 && overlapping / timed.length >= OFTEN ? Math.min(most, MAX_CAPACITY) : 1, most, overlapping };
+  return { most, overlapping, usual: timed.length > 0 && overlapping / timed.length >= OFTEN };
 }
 
 export interface Part {
@@ -82,14 +83,10 @@ export interface Split {
   readonly overlapping: number;
 }
 
-export const sameName = (name: string): string => name.toLocaleLowerCase("en");
 export const MAX_PARTS = 300;
 
 export function splitBy(entries: readonly SourceEntry[], by: LabelKind): Split {
-  const labelled = entries.flatMap((entry) => {
-    const name = entry.labels[by];
-    return name === undefined ? [] : [{ name, entry }];
-  });
+  const labelled = entries.flatMap((entry) => (entry.labels[by] ?? []).map((name) => ({ name, entry })));
   const parts = [...Map.groupBy(labelled, (l) => sameName(l.name)).values()]
     .map((group): Part => ({ name: group[0]?.name ?? "", entries: group.map((l) => l.entry) }))
     .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
@@ -115,10 +112,10 @@ export interface Splits {
  */
 export function guessSplit(entries: readonly SourceEntry[], hasRooms: boolean): Splits {
   const possible = LABEL_KINDS.map((by) => splitBy(entries, by)).filter(({ parts }) => parts.length >= 2 && parts.length <= MAX_PARTS);
-  const together = guessCapacity(entries);
+  const all = together(entries);
   const guess = possible.find((split) => {
     const mostlyNamed = split.without.length <= entries.length * 0.3;
-    const explains = together.capacity > 1 && split.overlapping < together.overlapping / 2;
+    const explains = all.usual && split.overlapping < all.overlapping / 2;
     return (split.by === "room" && hasRooms) || (mostlyNamed && explains);
   });
   return { possible, guess: guess ?? null };

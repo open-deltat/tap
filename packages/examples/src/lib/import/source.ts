@@ -3,6 +3,9 @@ import type { Temporal as TemporalTypes } from "temporal-spec";
 
 // What every reader (read-ics.ts, read-csv.ts) turns an old calendar into: one flat list of times
 // that were taken, with whatever the file says about each. Nothing here is stored.
+//
+// The rule for all of them: what is not surely understood is never guessed quietly. It is asked, or it
+// is named in `unsure` so that its owner finds it again.
 
 /** Temporal is built into the runtime this app is served with, but not yet into TypeScript's library. */
 export const { Temporal } = globalThis as unknown as { Temporal: typeof TemporalTypes };
@@ -25,23 +28,38 @@ export interface SourceEntry {
   readonly email: string | null;
   readonly phone: string | null;
   readonly people: number | null;
-  readonly labels: Readonly<Partial<Record<LabelKind, string>>>;
+  /** Several where one booking takes several: two courts for one match. */
+  readonly labels: Readonly<Partial<Record<LabelKind, readonly string[]>>>;
 }
 
-/** What was understood and is not copied. */
+/** One entry of the old calendar, for its owner to find it there again. */
+export interface Mention {
+  /** What it is called there, or its row. */
+  readonly what: string;
+  /** When it starts, or null where that is not known; then `what` has whatever is written there. */
+  readonly at: number | null;
+}
+
+export interface Unsure extends Mention {
+  /** Goes on after `what`: "has no end". */
+  readonly problem: string;
+  /** Whether its time is copied all the same. Where it isn't, that time can be sold here. */
+  readonly copied: boolean;
+}
+
+/** What was understood and is not copied, because its time is not taken. */
 export interface LeftOut {
-  readonly cancelled: number;
+  readonly cancelled: readonly Mention[];
   /** Marked as "free" in the old calendar. */
-  readonly free: number;
-  /** Entries without a length, such as reminders. */
-  readonly noLength: number;
+  readonly free: readonly Mention[];
 }
 
 export interface Reading {
   readonly entries: readonly SourceEntry[];
   readonly leftOut: LeftOut;
-  /** Entries that could not be understood, in words for the owner. Their times are not copied, so they always see this. */
-  readonly unreadable: readonly string[];
+  readonly unsure: readonly Unsure[];
+  /** Names of time zones nobody can place. The entries written in them are in `unsure`. */
+  readonly unknownZones: readonly string[];
   /** The time zone the file names, or null. */
   readonly zone: string | null;
   readonly name: string | null;
@@ -75,6 +93,17 @@ export const isZone = (zone: string): boolean => {
 /** A zone a calendar here can have: a place whose clock it follows, never an offset or an old short name. */
 export const isPlace = (zone: string): boolean => ZONE_AREAS.some((area) => zone.startsWith(`${area}/`)) && isZone(zone);
 
-/** "Tue 5 Jan 2027, 09:00", for messages about one entry. */
-export const sayWhen = (at: number, zone: string): string =>
-  new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(at);
+/** What the owner knows an entry by. */
+export const nameOf = ({ name, title }: Pick<SourceEntry, "name" | "title">): string => name ?? title ?? "a booking without a name";
+
+/** Making one takes far longer than using it, and a file can have thousands of lines to say. */
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/** "Tue, 5 Jan 2027 at 09:00", or the day alone for an entry over whole days. */
+export function sayWhen(at: number, zone: string, wholeDay = false): string {
+  const key = `${zone} ${wholeDay}`;
+  const format =
+    formats.get(key) ?? new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", ...(!wholeDay && { hour: "2-digit", minute: "2-digit" }) });
+  formats.set(key, format);
+  return format.format(at);
+}

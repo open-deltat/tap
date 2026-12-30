@@ -1,4 +1,5 @@
 import type { DeltaT } from "@open-deltat/client";
+import type { BookingDetailsStore } from "./booking-details";
 import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry, type NotOpenYet } from "./public-bookables";
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
@@ -50,6 +51,7 @@ export interface MyCalendarsDeps {
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar">;
+  details: Pick<BookingDetailsStore, "forCalendars" | "eraseMany">;
   now?: () => number;
 }
 

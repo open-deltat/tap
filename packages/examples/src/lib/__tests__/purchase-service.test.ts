@@ -352,8 +352,9 @@ describe("cancelling", () => {
     await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
     f.clock.now = T + 90 * MIN;
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: OWNER })).ok).toBe(false);
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: BEN })).ok).toBe(true);
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments };
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: OWNER })).ok).toBe(false);
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: BEN })).ok).toBe(true);
     await payments.settleAll();
     expect((await f.books()).charged).toBe(1);
   });

@@ -9,7 +9,7 @@ The first time your agent connects, it asks you to sign in. Every calendar it cr
 | Tool | The agent uses it to |
 | --- | --- |
 | `create_calendar` | Make a calendar in your account: name, time zone, slot length, weekly hours, places at the same time, time between bookings |
-| `import_calendar`, `list_imports`, `open_import`, `undo_import` | [Bring over a calendar](/docs/guides/bring-your-calendar) from Google, Outlook or a booking system, with its bookings |
+| `import_calendar`, `list_imports`, `switch_import`, `undo_import` | [Bring over a calendar](/docs/guides/bring-your-calendar) from Google, Outlook or a booking system, with its bookings |
 | `list_my_calendars` | See your calendars, with their ids and booking links |
 | `how_to_model_calendars` | Learn how to set up a business as calendars, from the examples on this site, before creating them |
 | `list_calendar_in_search`, `remove_calendar_from_search` | Let search find one of your calendars by what it is and where, or take it out again; calendars start out of search |

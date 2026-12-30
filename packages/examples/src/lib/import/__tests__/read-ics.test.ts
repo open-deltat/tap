@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readIcs } from "../read-ics";
+import { readIcs, type IcsOptions } from "../read-ics";
 import type { Window } from "../source";
 import { TooMuchWork } from "../turns";
 
@@ -13,8 +13,8 @@ const WINDOW: Window = { from: NOW - 182 * DAY, now: NOW, until: NOW + 365 * DAY
 const file = (...events: readonly (readonly string[])[]) => wrap([], events);
 const wrap = (head: readonly string[], events: readonly (readonly string[])[]) =>
   ["BEGIN:VCALENDAR", "VERSION:2.0", ...head, ...events.flatMap((e) => ["BEGIN:VEVENT", ...e, "END:VEVENT"]), "END:VCALENDAR", ""].join("\r\n");
-const read = async (text: string, options: { zone?: string; window?: Window } = {}) => {
-  const result = await readIcs(text, { window: options.window ?? WINDOW, zone: options.zone, fallback: "Europe/Berlin" });
+const read = async (text: string, options: Partial<IcsOptions> = {}) => {
+  const result = await readIcs(text, { window: WINDOW, fallback: "Europe/Berlin", ...options });
   if (!result.ok) throw new Error(result.error);
   return result.value;
 };
@@ -22,6 +22,8 @@ const ahead = async (text: string) => (await read(text)).entries.filter((e) => e
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16);
 
 const TUESDAYS = ["UID:tue", "DTSTART;TZID=Europe/Berlin:20270105T090000", "DTEND;TZID=Europe/Berlin:20270105T100000", "SUMMARY:Court 1"];
+/** One date of it, changed. */
+const changed = (day: string, ...lines: string[]) => ["UID:tue", `RECURRENCE-ID;TZID=Europe/Berlin:${day}T090000`, ...lines];
 
 describe("single entries", () => {
   test("a time in a zone, in UTC, and without a zone", async () => {
@@ -42,17 +44,43 @@ describe("single entries", () => {
     expect(await ahead(file(["UID:h", "DTSTART;VALUE=DATE:20270110"]))).toEqual(["2027-01-09T23:00 2027-01-10T23:00"]);
   });
 
-  test("cancelled, free and lengthless entries are left out and counted; tentative ones are kept", async () => {
-    const at = (uid: string, ...more: string[]) => [`UID:${uid}`, "DTSTART:20270105T090000Z", "DTEND:20270105T100000Z", ...more];
+  test("cancelled and free entries are left out by name, one without an end is shown, and tentative ones are kept", async () => {
+    const at = (uid: string, ...more: string[]) => [`UID:${uid}`, `SUMMARY:Entry ${uid}`, "DTSTART:20270105T090000Z", "DTEND:20270105T100000Z", ...more];
     const r = await read(
       file(at("a", "STATUS:CANCELLED"), at("b", "TRANSP:TRANSPARENT"), at("c", "X-MICROSOFT-CDO-BUSYSTATUS:FREE"), at("d", "STATUS:TENTATIVE"), ["UID:e", "DTSTART:20270105T090000Z", "SUMMARY:Reminder"])
     );
-    expect(r.leftOut).toEqual({ cancelled: 1, free: 2, noLength: 1 });
+    const nine = Date.parse("2027-01-05T09:00:00Z");
+    expect(r.leftOut).toEqual({ cancelled: [{ what: "Entry a", at: nine }], free: [{ what: "Entry b", at: nine }, { what: "Entry c", at: nine }] });
+    expect(r.unsure).toEqual([{ what: "Reminder", at: nine, problem: "has no end", copied: false }]);
     expect(r.entries.map((e) => [e.uid, e.unconfirmed])).toEqual([["d", true]]);
   });
 
   test("a calendar that takes everything back takes nothing up", async () => {
     expect((await read(wrap(["METHOD:CANCEL"], [TUESDAYS]))).entries).toEqual([]);
+  });
+});
+
+describe("one UID for several bookings", () => {
+  const event = (hour: string, ...more: string[]) => ["UID:same", `DTSTART:20270105T${hour}0000Z`, "DURATION:PT1H", ...more];
+
+  test("they are all there", async () => {
+    expect(await ahead(file(event("09"), event("11"), event("13")))).toHaveLength(3);
+  });
+
+  test("one that is there twice, word for word, is one", async () => {
+    expect(await ahead(file(event("09"), event("09")))).toHaveLength(1);
+  });
+
+  test("of two versions the newer counts, and the older one's time is shown", async () => {
+    const r = await read(file(event("15", "SEQUENCE:2", "SUMMARY:Visit"), event("09", "SEQUENCE:1", "SUMMARY:Visit")));
+    expect(r.entries.map((e) => iso(e.start))).toEqual(["2027-01-05T15:00"]);
+    expect(r.unsure).toMatchObject([{ what: "Visit", at: Date.parse("2027-01-05T09:00:00Z"), copied: false }]);
+  });
+
+  test("without any UID, each is its own", async () => {
+    const bare = (hour: string) => event(hour).slice(1);
+    const uids = (await read(file(bare("09"), bare("11"), bare("11")))).entries.map((e) => e.uid);
+    expect([uids.length, new Set(uids).size]).toEqual([3, 3]);
   });
 });
 
@@ -63,6 +91,10 @@ describe("repeating entries", () => {
     expect(times).toContain("2027-03-23T08:00 2027-03-23T09:00");
     expect(times).toContain("2027-03-30T07:00 2027-03-30T08:00");
     expect(times).toContain("2027-11-02T08:00 2027-11-02T09:00");
+  });
+
+  test("end when they say, also when that is written by their own clock", async () => {
+    expect(await ahead(file([...TUESDAYS, "RRULE:FREQ=WEEKLY;UNTIL=20270119T090000"]))).toHaveLength(3);
   });
 
   test("without an end are written out for a year", async () => {
@@ -76,7 +108,6 @@ describe("repeating entries", () => {
   });
 
   test("dates that were taken out, moved, cancelled and added", async () => {
-    const changed = (day: string, ...lines: string[]) => ["UID:tue", `RECURRENCE-ID;TZID=Europe/Berlin:${day}T090000`, ...lines];
     const times = await ahead(
       file(
         [...TUESDAYS, "RRULE:FREQ=WEEKLY;COUNT=6", "EXDATE;TZID=Europe/Berlin:20270112T090000", "RDATE;TZID=Europe/Berlin:20270107T090000"],
@@ -87,6 +118,21 @@ describe("repeating entries", () => {
     expect(times.map((t) => t.slice(0, 16)).sort()).toEqual(["2027-01-05T08:00", "2027-01-07T08:00", "2027-01-20T13:00", "2027-02-02T08:00", "2027-02-09T08:00"]);
   });
 
+  test("a date moved without an end stays as long as the others", async () => {
+    const times = await ahead(file([...TUESDAYS, "RRULE:FREQ=WEEKLY;COUNT=2"], changed("20270112", "DTSTART;TZID=Europe/Berlin:20270112T150000")));
+    expect(times).toEqual(["2027-01-05T08:00 2027-01-05T09:00", "2027-01-12T14:00 2027-01-12T15:00"]);
+  });
+
+  test("a date and all after it, moved together", async () => {
+    const later = ["UID:tue", "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Berlin:20270119T090000", "DTSTART;TZID=Europe/Berlin:20270120T110000", "DTEND;TZID=Europe/Berlin:20270120T130000"];
+    expect(await ahead(file([...TUESDAYS, "RRULE:FREQ=WEEKLY;COUNT=4"], later))).toEqual([
+      "2027-01-05T08:00 2027-01-05T09:00",
+      "2027-01-12T08:00 2027-01-12T09:00",
+      "2027-01-20T10:00 2027-01-20T12:00",
+      "2027-01-27T10:00 2027-01-27T12:00",
+    ]);
+  });
+
   test("a change written in UTC still finds its date", async () => {
     const times = await ahead(file([...TUESDAYS, "RRULE:FREQ=WEEKLY;COUNT=2"], ["UID:tue", "RECURRENCE-ID:20270112T080000Z", "DTSTART:20270112T120000Z", "DTEND:20270112T130000Z"]));
     expect(times).toEqual(["2027-01-05T08:00 2027-01-05T09:00", "2027-01-12T12:00 2027-01-12T13:00"]);
@@ -95,11 +141,6 @@ describe("repeating entries", () => {
   test("whole days repeat as days, with the last one included", async () => {
     const times = await ahead(file(["UID:w", "DTSTART;VALUE=DATE:20270322", "RRULE:FREQ=WEEKLY;UNTIL=20270405", "EXDATE;VALUE=DATE:20270329"]));
     expect(times).toEqual(["2027-03-21T23:00 2027-03-22T23:00", "2027-04-04T22:00 2027-04-05T22:00"]);
-  });
-
-  test("of two versions of one entry the newer counts", async () => {
-    const v = (sequence: number, hour: string) => ["UID:v", `SEQUENCE:${sequence}`, `DTSTART:20270105T${hour}0000Z`, "DURATION:PT1H"];
-    expect(await ahead(file(v(2, "15"), v(1, "09")))).toEqual(["2027-01-05T15:00 2027-01-05T16:00"]);
   });
 });
 
@@ -113,10 +154,24 @@ describe("whose clock", () => {
     ]);
   });
 
-  test("a made-up zone is read by the calendar's clock, and the owner is told", async () => {
-    const r = await read(file(["UID:1", "DTSTART;TZID=Customized Time Zone:20270105T090000", "DURATION:PT1H"]));
-    expect(iso(r.entries[0]?.start ?? 0)).toBe("2027-01-05T08:00");
-    expect(r.unreadable).toEqual(['the time zone "Customized Time Zone", read as Europe/Berlin']);
+  test("a made-up zone goes by the rules the file brings along, also after the clocks change", async () => {
+    const newYork = [
+      "BEGIN:VTIMEZONE", "TZID:Customized Time Zone",
+      "BEGIN:STANDARD", "DTSTART:16010101T020000", "TZOFFSETFROM:-0400", "TZOFFSETTO:-0500", "RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=11", "END:STANDARD",
+      "BEGIN:DAYLIGHT", "DTSTART:16010101T020000", "TZOFFSETFROM:-0500", "TZOFFSETTO:-0400", "RRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3", "END:DAYLIGHT",
+      "END:VTIMEZONE",
+    ];
+    const at = (day: string) => [`UID:${day}`, `DTSTART;TZID=Customized Time Zone:${day}T090000`, "DURATION:PT1H"];
+    const weekly = ["UID:weekly", "DTSTART;TZID=Customized Time Zone:20270312T090000", "DURATION:PT1H", "RRULE:FREQ=WEEKLY;COUNT=2"];
+    expect((await ahead(wrap(newYork, [at("20270105"), at("20270705"), weekly]))).map((t) => t.slice(0, 16))).toEqual(["2027-01-05T14:00", "2027-07-05T13:00", "2027-03-12T14:00", "2027-03-19T13:00"]);
+  });
+
+  test("a name nobody can place is asked about, its bookings are shown, and the answer is used", async () => {
+    const text = file(["UID:1", "SUMMARY:Lesson", "DTSTART;TZID=IST:20270105T090000", "DURATION:PT1H"]);
+    const r = await read(text);
+    expect([r.unknownZones, r.entries]).toEqual([["IST"], []]);
+    expect(r.unsure).toMatchObject([{ what: "Lesson", problem: expect.stringContaining("2027-01-05 09:00"), copied: false }]);
+    expect(iso((await read(text, { zoneNames: { IST: "Asia/Kolkata" } })).entries[0]?.start ?? 0)).toBe("2027-01-05T03:30");
   });
 
   test("the calendar is where most of its entries are, unless it says or the owner does", async () => {
@@ -128,7 +183,7 @@ describe("whose clock", () => {
   });
 });
 
-test("who booked is the guest, never the host or the room", async () => {
+test("who booked is the guest, never the host or a room, and every room counts", async () => {
   const [entry] = (
     await read(
       file([
@@ -136,11 +191,12 @@ test("who booked is the guest, never the host or the room", async () => {
         "ORGANIZER;CN=Me:mailto:me@example.com",
         "ATTENDEE;CN=Me:mailto:ME@example.com",
         "ATTENDEE;CUTYPE=ROOM;CN=Blue room:mailto:blue@example.com",
+        "ATTENDEE;CUTYPE=ROOM;CN=Red room:mailto:red@example.com",
         "ATTENDEE;CN=Anna Guest;PARTSTAT=ACCEPTED:mailto:anna@example.com",
       ])
     )
   ).entries;
-  expect(entry).toMatchObject({ title: "Consultation", name: "Anna Guest", email: "anna@example.com", labels: { room: "Blue room", place: "Main street 1" } });
+  expect(entry).toMatchObject({ title: "Consultation", name: "Anna Guest", email: "anna@example.com", labels: { room: ["Blue room", "Red room"], place: ["Main street 1"] } });
   expect(JSON.stringify(entry)).not.toContain("Private matter");
 });
 
@@ -148,6 +204,19 @@ describe("files that are wrong or meant to hurt", () => {
   const refusal = async (text: string) => {
     const r = await readIcs(text, { window: WINDOW, fallback: "Europe/Berlin" });
     return r.ok ? null : r.error;
+  };
+  /** The longest anybody else had to wait while `work` ran. */
+  const longestWait = async (work: () => Promise<unknown>) => {
+    const waits: number[] = [];
+    let last = performance.now();
+    const beat = setInterval(() => {
+      waits.push(performance.now() - last);
+      last = performance.now();
+    }, 5);
+    const result = await work().catch((err: unknown) => err);
+    waits.push(performance.now() - last);
+    clearInterval(beat);
+    return { result, wait: Math.max(...waits) };
   };
 
   test("a cut-off file is refused whole: half of it would leave sold times on sale", async () => {
@@ -160,7 +229,7 @@ describe("files that are wrong or meant to hurt", () => {
   test("one entry that makes no sense is named, and the others are read", async () => {
     const r = await read(file(TUESDAYS, ["UID:x", "DTSTART:garbage", "DURATION:PT1H", "SUMMARY:Broken"], ["UID:y", "DTSTART:20270105T090000Z", "DTEND:20270104T090000Z", "SUMMARY:Backwards"]));
     expect(r.entries.map((e) => e.uid)).toEqual(["tue"]);
-    expect(r.unreadable).toEqual(["Broken", "Backwards"]);
+    expect(r.unsure).toMatchObject([{ what: "Broken", at: null, copied: false }, { what: "Backwards", at: Date.parse("2027-01-05T09:00:00Z"), problem: "ends before it begins", copied: false }]);
   });
 
   test.each(["FREQ=DAILY;BYMONTHDAY=31;BYMONTH=2", "FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=DAILY;INTERVAL=1000000000", "FREQ=SECONDLY", "FREQ=DAILY;INTERVAL=0"])(
@@ -172,18 +241,19 @@ describe("files that are wrong or meant to hurt", () => {
     }
   );
 
+  test("one rule with every hour, minute and second listed keeps nobody waiting for long, and is shown", async () => {
+    const upTo = (n: number) => Array.from({ length: n }, (_, i) => i).join(",");
+    const rule = `RRULE:FREQ=DAILY;BYHOUR=${upTo(24)};BYMINUTE=${upTo(60)};BYSECOND=${upTo(60)}`;
+    const { result, wait } = await longestWait(() => read(file([...TUESDAYS, rule])));
+    expect(result).toMatchObject({ entries: [], unsure: [{ what: "Court 1", copied: false }] });
+    expect(wait).toBeLessThan(500);
+  });
+
   test("a file made to keep the server busy is stopped, and others get their turn meanwhile", async () => {
     const heavy = Array.from({ length: 30_000 }, (_, i) => [`UID:${i}`, "DTSTART:20200105T090000Z", "DURATION:PT1M", "RRULE:FREQ=MINUTELY;BYDAY=TU"]);
-    const waits: number[] = [];
-    let last = performance.now();
-    const beat = setInterval(() => {
-      waits.push(performance.now() - last);
-      last = performance.now();
-    }, 5);
-    const result = await readIcs(file(...heavy), { window: WINDOW, fallback: "Europe/Berlin" }).catch((err: unknown) => err);
-    clearInterval(beat);
+    const { result, wait } = await longestWait(() => read(file(...heavy)));
     expect(result).toBeInstanceOf(TooMuchWork);
-    expect(Math.max(...waits.slice(1))).toBeLessThan(400);
+    expect(wait).toBeLessThan(400);
   }, 30_000);
 
   test("an endless number of entries is refused before they fill the memory", async () => {

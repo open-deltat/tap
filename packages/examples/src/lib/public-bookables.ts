@@ -65,15 +65,14 @@ export interface BookableRecord {
 
 export type NotOpenYet =
   /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
-  | { readonly why: "loading" }
-  /** Its old calendar still takes the bookings: until this day there (YYYY-MM-DD), or until the owner says so. */
-  | { readonly why: "old calendar"; readonly until: string | null };
+  | "loading"
+  /** Its old calendar takes the bookings until the owner switches over. */
+  | "old calendar";
 
 /** What cannot be read keeps the calendar closed: opening it by mistake sells times that are taken. */
 function readNotOpenYet(stored: unknown): NotOpenYet | null {
   if (stored === undefined || stored === null) return null;
-  const { why, until }: { why?: unknown; until?: unknown } = Object(stored);
-  return why === "loading" ? { why } : { why: "old calendar", until: typeof until === "string" ? until : null };
+  return stored === "loading" ? "loading" : "old calendar";
 }
 
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */

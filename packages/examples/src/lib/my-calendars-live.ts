@@ -1,3 +1,4 @@
+import { bookingDetails } from "./booking-details-live";
 import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
@@ -16,4 +17,5 @@ export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= c
   bookingBase: publicBaseUrl,
   revokePasses: (owner, calendarId) => bookingPasses.revokeAllOn(owner, calendarId),
   payments,
+  details: bookingDetails,
 }));

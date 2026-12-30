@@ -48,6 +48,7 @@ export interface BookingDetailsStore {
   putMany(details: readonly BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
+  forCalendars(calendarIds: readonly string[]): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
   /** Delete the rows for one booking, or every row with this email (case-insensitive). Returns how many. */
@@ -190,6 +191,10 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
     },
     async forCalendar(calendarId) {
       return [...rows.values()].filter((d) => d.calendarId === calendarId);
+    },
+    async forCalendars(calendarIds) {
+      const wanted = new Set(calendarIds);
+      return [...rows.values()].filter((d) => wanted.has(d.calendarId));
     },
     async forAccount(account) {
       return [...rows.values()].filter((d) => d.account === account);

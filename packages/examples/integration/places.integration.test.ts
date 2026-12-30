@@ -119,7 +119,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, now });
     const meetings = createMeetingService({ dt, registry, store: requests, details, notify, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const calendars = createMyCalendars({ dt, registry, details, payments: noPayments, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);

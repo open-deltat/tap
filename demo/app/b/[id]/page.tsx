@@ -28,8 +28,8 @@ export default async function BookablePage({ params }: { params: Promise<{ id: s
   if (!record) notFound();
   // The link of one table or seat opens the whole place, with that one picked out.
   const place = record.partOf === null ? record : await getPublicBookable(record.partOf);
-  const notOpenYet = (place ?? record).notOpenYet;
-  if (notOpenYet) return <NotOpenYet name={(place ?? record).name} reason={notOpenYet} />;
+  const { name, notOpenYet } = place ?? record;
+  if (notOpenYet) return <NotOpenYet name={name} />;
   if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} />;
   const View = VIEWS[record.display];
   return <View record={record} />;

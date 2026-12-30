@@ -1,9 +1,9 @@
 import ICAL from "ical.js";
 import { RRuleTemporal } from "rrule-temporal";
 import { collapseDisplayText } from "../display-text";
-import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, type LabelKind, type Read, type Reading, type SourceEntry, type Window } from "./source";
+import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, type LabelKind, type Mention, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
 import { takeTurns } from "./turns";
-import { placeOfZone, type ZoneDefinition } from "./zones";
+import { instantAt, wallAt, zoneOf, type Observance, type Zone, type ZoneDefinition } from "./zones";
 
 // An iCalendar file (.ics) as a list of taken times. ical.js reads the format; rrule-temporal writes
 // repeating entries out. ical.js could do that too, but some rules send it into an endless loop (a
@@ -11,6 +11,7 @@ import { placeOfZone, type ZoneDefinition } from "./zones";
 
 type Property = [name: string, params: Record<string, string | string[]>, type: string, ...values: unknown[]];
 type Component = [name: string, properties: Property[], components: Component[]];
+type RuleData = Parameters<typeof ICAL.Recur.fromData>[0];
 
 const textOf = (value: unknown): string | null => {
   const text = typeof value === "string" ? collapseDisplayText(value) : "";
@@ -24,66 +25,116 @@ const param = (property: Property, name: string): string | null => {
   return textOf(Array.isArray(value) ? value[0] : value);
 };
 
+/** Why an entry could not be copied, in words that go on after its title. */
+class NotUnderstood extends Error {}
+
 /** A moment as the file writes it: a day, or a time on some clock. */
-type Moment = { readonly day: string } | { readonly wall: string; readonly zone: string };
+type Moment = { readonly day: string } | { readonly wall: string; readonly zone: Zone };
 
 const instantOf = (moment: Moment, zone: string): number =>
-  "day" in moment
-    ? Temporal.PlainDate.from(moment.day).toZonedDateTime(zone).epochMilliseconds
-    : Temporal.PlainDateTime.from(moment.wall).toZonedDateTime(moment.zone).epochMilliseconds;
+  "day" in moment ? Temporal.PlainDate.from(moment.day).toZonedDateTime(zone).epochMilliseconds : instantAt(moment.wall, moment.zone);
 
 interface Clock {
   /** For whole days, and for times written without a zone. */
   readonly zone: string;
-  readonly definitions: readonly ZoneDefinition[];
-  /** Zones nobody can place. Their times are read by the clock above. */
+  readonly zoneNamed: (tzid: string) => Zone | null;
   readonly unknown: Set<string>;
 }
 
 function momentsOf(property: Property, clock: Clock): Moment[] {
   const [, , type, ...values] = property;
   const tzid = param(property, "tzid");
-  const place = tzid === null ? clock.zone : placeOfZone(tzid, clock.definitions);
-  if (place === null && tzid !== null) clock.unknown.add(tzid);
   return values.flatMap((value): Moment[] => {
     // A period is a start with an end or a length, and only the start is asked for here.
     const written = Array.isArray(value) ? value[0] : value;
     if (typeof written !== "string") return [];
     if (type === "date") return [{ day: written }];
-    return [written.endsWith("Z") ? { wall: written.slice(0, -1), zone: "UTC" } : { wall: written, zone: place ?? clock.zone }];
+    if (written.endsWith("Z")) return [{ wall: written.slice(0, -1), zone: "UTC" }];
+    const zone = tzid === null ? clock.zone : clock.zoneNamed(tzid);
+    if (zone === null) {
+      clock.unknown.add(tzid ?? "");
+      throw new NotUnderstood(`is at ${written.replace("T", " ").slice(0, 16)} in a time zone called “${tzid}”, which we don’t know`);
+    }
+    return [{ wall: written, zone }];
   });
 }
 
+const momentIn = (event: Component, name: string, clock: Clock): Moment | undefined => {
+  const property = first(event, name);
+  return property && momentsOf(property, clock)[0];
+};
+
 const DAY_MS = 86_400_000;
 
-/** How long it lasts, in days for whole days and in ms otherwise; null when the file doesn't say. */
-function lengthOf(event: Component, start: Moment, clock: Clock): { days: number } | { ms: number } | null {
-  const endProperty = first(event, "dtend");
-  const end = endProperty && momentsOf(endProperty, clock)[0];
-  if ("day" in start) {
-    if (end && "day" in end) return { days: Temporal.PlainDate.from(start.day).until(Temporal.PlainDate.from(end.day)).days };
-    const duration = textIn(event, "duration");
-    return { days: duration ? Math.max(1, Math.round(Temporal.Duration.from(duration).total({ unit: "days", relativeTo: start.day }))) : 1 };
-  }
-  if (end) return { ms: instantOf(end, clock.zone) - instantOf(start, clock.zone) };
+/** How long it lasts, in days for whole days and in ms otherwise; null when the file doesn't say, or says no time at all. */
+type Length = { readonly days: number } | { readonly ms: number };
+const lengthMs = (length: Length): number => ("ms" in length ? length.ms : length.days * DAY_MS);
+
+function lengthOf(event: Component, start: Moment, clock: Clock): Length | null {
+  const end = momentIn(event, "dtend", clock);
   const duration = textIn(event, "duration");
-  return duration ? { ms: Temporal.Duration.from(duration).total({ unit: "milliseconds", relativeTo: Temporal.PlainDateTime.from(start.wall).toZonedDateTime(start.zone) }) } : null;
+  const length = ((): Length | null => {
+    if ("day" in start) {
+      if (end && "day" in end) return { days: Temporal.PlainDate.from(start.day).until(Temporal.PlainDate.from(end.day)).days };
+      return { days: duration ? Math.max(1, Math.round(Temporal.Duration.from(duration).total({ unit: "days", relativeTo: start.day }))) : 1 };
+    }
+    if (end) return { ms: instantOf(end, clock.zone) - instantOf(start, clock.zone) };
+    if (!duration) return null;
+    // Days go by the calendar, hours by the clock that never changes.
+    const { weeks, days, hours, minutes, seconds } = Temporal.Duration.from(duration);
+    const day = Temporal.PlainDateTime.from(start.wall).add({ weeks, days }).toString();
+    return { ms: instantAt(day, start.zone) + ((hours * 60 + minutes) * 60 + seconds) * 1_000 - instantAt(start.wall, start.zone) };
+  })();
+  if (length === null || lengthMs(length) === 0) return null;
+  if (lengthMs(length) < 0) throw new NotUnderstood("ends before it begins");
+  if (lengthMs(length) > MAX_ENTRY_MS) throw new NotUnderstood("lasts longer than a year");
+  return length;
 }
 
 const compact = (written: string): string => written.replaceAll("-", "").replaceAll(":", "");
+const ruleText = (rule: unknown): string => ICAL.Recur.fromData(rule as RuleData).toString();
+const untilOf = (rule: unknown): string | null => {
+  const { until }: { until?: unknown } = Object(rule);
+  return typeof until === "string" ? until : null;
+};
+
+/** More often than every hour for a year is no booking, and writing it out would keep everybody else waiting. */
+const MOST_REPEATS = 10_000;
+/** A rule can list every second of the day. That is known before it is worked out, which takes seconds. */
+const MOST_TIMES_A_DAY = 96;
+const timesListed = (rule: unknown): number => {
+  const { byhour, byminute, bysecond }: { byhour?: unknown; byminute?: unknown; bysecond?: unknown } = Object(rule);
+  return [byhour, byminute, bysecond].reduce<number>((n, list) => n * (Array.isArray(list) ? list.length : 1), 1);
+};
 
 /** Every start of a repeating entry in the window, as the moments the file would have written. */
-function repeats(event: Component, start: Moment, clock: Clock, window: Window, lengthMs: number): Moment[] {
-  // Whole days are counted on a clock without changes, then read as days again.
-  const zone = "day" in start ? "UTC" : start.zone;
+function repeats(event: Component, start: Moment, clock: Clock, window: Window, length: number): Moment[] {
+  // Whole days, and times on a clock only the file knows, are counted on a clock without changes and then read as what they are.
+  const own = "day" in start || typeof start.zone !== "string" ? start : null;
+  const zone = "wall" in start && typeof start.zone === "string" ? start.zone : "UTC";
   const dtstart = "day" in start ? `${compact(start.day)}T000000` : compact(start.wall);
-  // A day on each side, because a whole day is counted by another clock than the window.
-  const [after, before] = [new Date(window.from - lengthMs - DAY_MS), new Date(window.until + DAY_MS)];
-  const ruled = all(event, "rrule").flatMap(([, , , rule]) =>
-    new RRuleTemporal({ rruleString: `DTSTART;TZID=${zone}:${dtstart}\nRRULE:${ICAL.Recur.fromData(rule as Parameters<typeof ICAL.Recur.fromData>[0]).toString()}`, maxIterations: 50_000 })
-      .between(after, before, true)
-      .map((z): Moment => ("day" in start ? { day: z.toPlainDate().toString() } : { wall: z.toPlainDateTime().toString(), zone }))
-  );
+  // A day on each side, because those are counted by another clock than the window.
+  const [after, before] = [new Date(window.from - length - DAY_MS), new Date(window.until + DAY_MS)];
+  const ruled = all(event, "rrule").flatMap(([, , , rule]) => {
+    if (timesListed(rule) > MOST_TIMES_A_DAY) throw new NotUnderstood("repeats more often than a booking does");
+    const until = untilOf(rule);
+    // The library wants the end of a rule in UTC, which many calendars write in their own time.
+    const end = ((): string | null => {
+      if (until === null || !until.includes("T") || "day" in start) return null;
+      if (own) return until.endsWith("Z") ? `${wallAt(Date.parse(until), start.zone).toString({ smallestUnit: "second" })}Z` : `${until}Z`;
+      return until.endsWith("Z") ? null : Temporal.Instant.fromEpochMilliseconds(instantAt(until, start.zone)).toString({ smallestUnit: "second" });
+    })();
+    const shifted = end === null ? rule : { ...Object(rule), until: end };
+    const dates = ((): readonly { toPlainDate(): { toString(): string }; toPlainDateTime(): { toString(): string } }[] => {
+      try {
+        return new RRuleTemporal({ rruleString: `DTSTART;TZID=${zone}:${dtstart}\nRRULE:${ruleText(shifted)}`, maxIterations: 50_000 }).between(after, before, true);
+      } catch {
+        throw new NotUnderstood("repeats in a way we cannot work out");
+      }
+    })();
+    if (dates.length > MOST_REPEATS) throw new NotUnderstood("repeats more often than a booking does");
+    return dates.map((z): Moment => ("day" in start ? { day: z.toPlainDate().toString() } : { wall: z.toPlainDateTime().toString(), zone: start.zone }));
+  });
   const extra = all(event, "rdate").flatMap((p) => momentsOf(p, clock));
   return [start, ...ruled, ...extra];
 }
@@ -108,12 +159,14 @@ function detailsOf(event: Component, calendar: string | null) {
   const isRoom = (p: Property) => ROOMS.includes(param(p, "cutype")?.toUpperCase() ?? "");
   const host = addressOf(first(event, "organizer"))?.toLowerCase();
   const guest = attendees.find((p) => !isRoom(p) && addressOf(p)?.toLowerCase() !== host);
-  const room = attendees.find(isRoom);
   const email = addressOf(guest);
-  const labels: Partial<Record<LabelKind, string | null>> = {
-    room: (room && (param(room, "cn") ?? addressOf(room))) ?? textIn(event, "resources"),
-    calendar,
-    place: textIn(event, "location"),
+  const invited = attendees.filter(isRoom).map((room) => param(room, "cn") ?? addressOf(room));
+  const named = all(event, "resources").flatMap(([, , , ...values]) => values.map(textOf));
+  const labels: Record<LabelKind, readonly (string | null)[]> = {
+    room: invited.length > 0 ? invited : named,
+    calendar: [calendar],
+    staff: [],
+    place: [textIn(event, "location")],
   };
   return {
     title: textIn(event, "summary"),
@@ -121,15 +174,20 @@ function detailsOf(event: Component, calendar: string | null) {
     email,
     phone: null,
     people: null,
-    labels: Object.fromEntries(Object.entries(labels).filter(([, v]) => v)) as SourceEntry["labels"],
+    labels: Object.fromEntries(
+      Object.entries(labels).flatMap(([kind, names]) => {
+        const given = [...new Set(names.filter((n) => n !== null))];
+        return given.length > 0 ? [[kind, given]] : [];
+      })
+    ) as SourceEntry["labels"],
   };
 }
 
-/** The version of one entry that counts, where a file holds several: the highest SEQUENCE, then the last written. */
-const latest = (events: readonly Component[]): Component | undefined => {
-  const sequence = (e: Component) => Number(first(e, "sequence")?.[3] ?? 0);
-  return events.reduce<Component | undefined>((best, e) => (best === undefined || sequence(e) >= sequence(best) ? e : best), undefined);
-};
+const sequenceOf = (event: Component): number => Number(first(event, "sequence")?.[3] ?? 0);
+
+/** Everything that makes it another booking than one with the same UID. */
+const contentOf = (event: Component): string =>
+  JSON.stringify(["dtstart", "dtend", "duration", "rrule", "rdate", "exdate", "summary", "location", "attendee"].map((name) => all(event, name)));
 
 interface Occurrence {
   readonly event: Component;
@@ -138,51 +196,84 @@ interface Occurrence {
   readonly wholeDay: boolean;
 }
 
-/** One entry with everything that was changed about single dates of it. */
-function occurrencesOf(events: readonly Component[], clock: Clock, window: Window): { occurrences: Occurrence[]; noLength: boolean } {
-  const isChange = (e: Component) => first(e, "recurrence-id") !== undefined;
-  const master = latest(events.filter((e) => !isChange(e)));
-  const at = (event: Component, name: string) => {
-    const property = first(event, name);
-    const moment = property && momentsOf(property, clock)[0];
-    return moment === undefined ? null : instantOf(moment, clock.zone);
-  };
-  const changesByDate = Map.groupBy(events.filter(isChange), (e) => at(e, "recurrence-id"));
-  const changes = [...changesByDate].flatMap(([date, versions]) => {
-    const event = latest(versions);
-    return event && date !== null ? [{ date, event }] : [];
-  });
+/** What was changed about one date of a repeating entry, or about that date and all later ones. */
+interface Change {
+  readonly event: Component;
+  readonly date: number;
+  readonly from: Moment;
+  readonly to: Moment;
+  /** Null where the change doesn't say, and then it is as long as the others. */
+  readonly length: Length | null;
+  readonly later: boolean;
+}
 
-  const spans = (event: Component, repeating: boolean): Occurrence[] | "no length" => {
-    const property = first(event, "dtstart");
-    const start = property && momentsOf(property, clock)[0];
-    if (!start) throw new Error("no start");
-    const length = lengthOf(event, start, clock);
-    if (length === null || ("ms" in length ? length.ms === 0 : length.days === 0)) return "no length";
-    const lengthMs = "ms" in length ? length.ms : length.days * DAY_MS;
-    if (lengthMs < 0 || lengthMs > MAX_ENTRY_MS) throw new Error("impossible length");
-    const moments = repeating ? repeats(event, start, clock, window, lengthMs) : [start];
-    const spanOf = (moment: Moment) => {
-      const from = instantOf(moment, clock.zone);
-      const end =
-        "days" in length && "day" in moment
-          ? instantOf({ day: Temporal.PlainDate.from(moment.day).add({ days: length.days }).toString() }, clock.zone)
-          : from + lengthMs;
-      return { event, start: from, end, wholeDay: "day" in moment };
-    };
-    return [...new Map(moments.map(spanOf).map((s) => [s.start, s])).values()];
+function changeOf(event: Component, clock: Clock): Change {
+  const property = first(event, "recurrence-id");
+  const from = property && momentsOf(property, clock)[0];
+  const to = momentIn(event, "dtstart", clock);
+  if (!property || !from || !to) throw new NotUnderstood("has no start on one of its dates");
+  return { event, from, to, date: instantOf(from, clock.zone), length: lengthOf(event, to, clock), later: param(property, "range")?.toUpperCase() === "THISANDFUTURE" };
+}
+
+/** Of several versions of the same date the newest: the highest SEQUENCE, then the last written. */
+const newestOf = (changes: readonly Change[]): Change[] =>
+  [...Map.groupBy(changes, (c) => `${c.date} ${c.later}`).values()]
+    .map((versions) => versions.reduce((best, c) => (sequenceOf(c.event) >= sequenceOf(best.event) ? c : best)))
+    .sort((a, b) => a.date - b.date);
+
+/** The moment as far from `moment` as `change` was moved from its own date. */
+function movedAlong(moment: Moment, { from, to }: Change): Moment {
+  if ("day" in moment || "day" in from || "day" in to) {
+    if (!("day" in moment && "day" in from && "day" in to)) throw new NotUnderstood("changes between whole days and times part of the way");
+    return { day: Temporal.PlainDate.from(moment.day).add(Temporal.PlainDate.from(from.day).until(to.day)).toString() };
+  }
+  const local = (m: { wall: string; zone: Zone }) => wallAt(instantAt(m.wall, m.zone), moment.zone);
+  return { wall: Temporal.PlainDateTime.from(moment.wall).add(local(from).until(local(to))).toString(), zone: moment.zone };
+}
+
+interface Understood {
+  readonly occurrences: readonly Occurrence[];
+  readonly noEnd: readonly Occurrence[];
+}
+
+/** One entry with everything that was changed about single dates of it. Changes to dates it does not have are left out unless `strays`. */
+function occurrencesOf(master: Component | null, changes: readonly Change[], strays: boolean, clock: Clock, window: Window): Understood {
+  const occurrences: Occurrence[] = [];
+  const noEnd: Occurrence[] = [];
+  const put = (event: Component, moment: Moment, length: Length | null) => {
+    const start = instantOf(moment, clock.zone);
+    const end =
+      length === null ? start : "days" in length && "day" in moment ? instantOf({ day: Temporal.PlainDate.from(moment.day).add({ days: length.days }).toString() }, clock.zone) : start + lengthMs(length);
+    (length === null ? noEnd : occurrences).push({ event, start, end, wholeDay: "day" in moment });
   };
 
-  const base = master ? spans(master, true) : [];
-  const single = changes.map(({ event }) => spans(event, false));
-  if (base === "no length") return { occurrences: single.flatMap((s) => (s === "no length" ? [] : s)), noLength: true };
+  const begins = master && momentIn(master, "dtstart", clock);
+  if (master && !begins) throw new NotUnderstood("has no start");
+  const usual = master && begins ? lengthOf(master, begins, clock) : null;
+  const single = changes.filter((c) => !c.later);
+  const later = changes.filter((c) => c.later);
+
+  const moments = master && begins ? repeats(master, begins, clock, window, usual ? lengthMs(usual) : 0) : [];
   // Dates taken out by a day alone (EXDATE;VALUE=DATE) also take out a time on that day.
   const excluded = master ? all(master, "exdate").flatMap((p) => momentsOf(p, clock)) : [];
-  const outAt = new Set([...excluded.map((m) => instantOf(m, clock.zone)), ...changes.map((c) => c.date)]);
+  const outAt = new Set([...excluded.map((m) => instantOf(m, clock.zone)), ...single.map((c) => c.date)]);
   const outOn = new Set(excluded.flatMap((m) => ("day" in m ? [m.day] : [])));
-  const dayOf = (at: number) => Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(clock.zone).toPlainDate().toString();
-  const kept = base.filter((o) => !outAt.has(o.start) && !(outOn.size > 0 && outOn.has(dayOf(o.start))));
-  return { occurrences: [...kept, ...single.flatMap((s) => (s === "no length" ? [] : s))], noLength: false };
+  const dayOf = (at: number) => wallAt(at, clock.zone).toPlainDate().toString();
+  const dates = new Map(moments.map((m) => [instantOf(m, clock.zone), m]));
+  for (const [at, moment] of dates) {
+    if (outAt.has(at) || (outOn.size > 0 && outOn.has(dayOf(at)))) continue;
+    const change = later.findLast((c) => c.date <= at);
+    if (!change || !master) {
+      if (master) put(master, moment, usual);
+      continue;
+    }
+    put(change.event, movedAlong(moment, change), change.length ?? usual);
+  }
+  for (const { event, date, to, length, later: andLater } of strays ? changes : []) {
+    // The dates of the series have it already.
+    if (!(andLater && dates.has(date))) put(event, to, length ?? usual);
+  }
+  return { occurrences, noEnd };
 }
 
 const NOT_ICS = "That is not a calendar file we can read. Export it again as an .ics file, or as a CSV of your bookings.";
@@ -200,57 +291,146 @@ function parse(text: string): Read<Component[]> {
   }
 }
 
+const NO_TITLE = "an entry without a title";
+const titleOf = (event: Component): string => textIn(event, "summary") ?? NO_TITLE;
+
 interface Group {
   readonly entries: readonly SourceEntry[];
-  readonly cancelled: boolean;
-  readonly free: boolean;
-  readonly noLength: boolean;
-  readonly unreadable: string | null;
+  readonly cancelled: readonly Mention[];
+  readonly free: readonly Mention[];
+  readonly unsure: readonly Unsure[];
 }
 
-function readGroup(uid: string, versions: readonly Component[], cancelsAll: boolean, label: string | null, clock: Clock, window: Window): Group {
-  try {
-    const { occurrences, noLength } = occurrencesOf(versions, clock, window);
-    const stated = occurrences.filter((o) => o.end > window.from).map((o) => ({ ...o, status: cancelsAll ? "cancelled" : statusOf(o.event) }));
-    const ahead = new Set(stated.filter((o) => o.end > window.now).map((o) => o.status));
-    const entries = stated
-      .filter((o) => o.status === "busy" || o.status === "tentative")
-      .map((o): SourceEntry => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, unconfirmed: o.status === "tentative", ...detailsOf(o.event, label) }));
-    return { entries, cancelled: ahead.has("cancelled"), free: ahead.has("free"), noLength, unreadable: null };
-  } catch {
-    const [entry] = versions;
-    return { entries: [], cancelled: false, free: false, noLength: false, unreadable: (entry && textIn(entry, "summary")) ?? "an entry without a title" };
-  }
+/** Everything the file has under one UID. */
+function readGroup(uid: string, events: readonly Component[], cancelsAll: boolean, label: string | null, clock: Clock, window: Window): Group {
+  const isChange = (e: Component) => first(e, "recurrence-id") !== undefined;
+  const masters = events.filter((e) => !isChange(e));
+  // Versions of one entry differ in SEQUENCE, and the highest counts. With the same one they are
+  // different bookings of a system that gives them all the same UID, unless they say the same.
+  const newest = Math.max(...masters.map(sequenceOf));
+  const current = [...new Map(masters.filter((e) => sequenceOf(e) === newest).map((e) => [contentOf(e), e])).values()];
+  const same = new Set(current.map(contentOf));
+  const older = masters.filter((e) => sequenceOf(e) !== newest && !same.has(contentOf(e)));
+
+  const unsure: Unsure[] = [];
+  const startIfKnown = (event: Component): number | null => {
+    try {
+      const start = momentIn(event, "dtstart", clock);
+      return start ? instantOf(start, clock.zone) : null;
+    } catch {
+      return null;
+    }
+  };
+  const attempt = <T>(event: Component, work: () => T): T | null => {
+    try {
+      return work();
+    } catch (err) {
+      const problem = err instanceof NotUnderstood ? err.message : "could not be understood";
+      const at = startIfKnown(event);
+      // What is over for good is nobody's concern. Something that repeats may not be.
+      if (at === null || at > window.now || first(event, "rrule")) unsure.push({ what: titleOf(event), at, problem, copied: false });
+      return null;
+    }
+  };
+
+  const changes = newestOf(events.filter(isChange).flatMap((event) => attempt(event, () => changeOf(event, clock)) ?? []));
+  const read = current.flatMap((master, i) => attempt(master, () => occurrencesOf(master, changes, i === 0, clock, window)) ?? []);
+  // Without the entry they belong to, or where that one is not understood, the changed dates still are taken.
+  if (read.length === 0) read.push(occurrencesOf(null, changes, true, clock, window));
+
+  const state = (o: Occurrence) => (cancelsAll ? "cancelled" : statusOf(o.event));
+  const isAhead = (o: Occurrence) => o.end > window.now;
+  const mention = (o: Occurrence): Mention => ({ what: titleOf(o.event), at: o.start });
+  /** The next one of each, not every date it repeats on. */
+  const nextOf = (occurrences: readonly Occurrence[]): Occurrence[] =>
+    [...Map.groupBy(occurrences.filter(isAhead), (o) => o.event).values()].map((list) => list.reduce((a, b) => (b.start < a.start ? b : a)));
+
+  const occurrences = read.flatMap((r) => r.occurrences).filter((o) => o.end > window.from);
+  const taken = (o: Occurrence) => state(o) === "busy" || state(o) === "tentative";
+  const replaced = older.flatMap((event) => {
+    const start = attempt(event, () => momentIn(event, "dtstart", clock));
+    const at = start ? instantOf(start, clock.zone) : null;
+    return at !== null && at > window.now ? [{ what: titleOf(event), at, problem: "is there in two versions. Only the newer one was copied", copied: false }] : [];
+  });
+  return {
+    entries: occurrences.filter(taken).map((o) => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, unconfirmed: state(o) === "tentative", ...detailsOf(o.event, label) })),
+    cancelled: nextOf(occurrences.filter((o) => state(o) === "cancelled")).map(mention),
+    free: nextOf(occurrences.filter((o) => state(o) === "free")).map(mention),
+    unsure: [
+      ...unsure,
+      ...replaced,
+      ...nextOf(read.flatMap((r) => r.noEnd).filter(taken)).map((o) => ({ ...mention(o), problem: `has no end${all(o.event, "rrule").length > 0 ? ", and it repeats" : ""}`, copied: false })),
+    ],
+  };
+}
+
+/** The file's own time zones, with the parts their clock changes are made of. */
+function definitionsIn(calendar: Component): ZoneDefinition[] {
+  const msOf = (offset: string): number => {
+    const [hours = 0, minutes = 0, seconds = 0] = offset.slice(1).split(":").map(Number);
+    return (offset.startsWith("-") ? -1 : 1) * ((hours * 60 + minutes) * 60 + seconds) * 1_000;
+  };
+  /** Until the end of that day: the rule is worked out by another clock than its end is written in. */
+  const generous = (rule: unknown): unknown => {
+    const until = untilOf(rule);
+    return until === null ? rule : { ...Object(rule), until: `${Temporal.PlainDate.from(until.slice(0, 10)).add({ days: 1 }).toString()}T00:00:00Z` };
+  };
+  return calendar[2]
+    .filter(([n]) => n === "vtimezone")
+    .map((zone) => {
+      const observances = zone[2].flatMap((part): Observance[] => {
+        const [start, before, after] = ["dtstart", "tzoffsetfrom", "tzoffsetto"].map((name) => textIn(part, name));
+        if (!start || !before || !after) return [];
+        const extra = all(part, "rdate").flatMap(([, , , ...values]) => values.filter((v) => typeof v === "string"));
+        return [{ start, before: msOf(before), after: msOf(after), rules: all(part, "rrule").map(([, , , rule]) => ruleText(generous(rule))), extra }];
+      });
+      return { tzid: textIn(zone, "tzid") ?? "", location: textIn(zone, "x-lic-location"), observances };
+    });
 }
 
 /** The place the calendar itself is in: as it says, or else where most of its entries are. */
-function homeOf(calendar: Component, definitions: readonly ZoneDefinition[]): string | null {
-  const named = textIn(calendar, "x-wr-timezone");
-  if (named !== null && isPlace(named)) return named;
+function homeOf(calendar: Component, zoneNamed: Clock["zoneNamed"]): string | null {
+  const place = (tzid: string | null): string | null => {
+    const zone = tzid === null ? null : zoneNamed(tzid);
+    return typeof zone === "string" && isPlace(zone) ? zone : null;
+  };
+  const named = place(textIn(calendar, "x-wr-timezone"));
+  if (named !== null) return named;
   const zones = calendar[2].filter(([n]) => n === "vevent").flatMap((e) => {
     const start = first(e, "dtstart");
-    const tzid = start ? param(start, "tzid") : null;
-    return tzid === null ? [] : [tzid];
+    return (start && param(start, "tzid")) ?? [];
   });
   const [most] = [...Map.groupBy(zones, (z) => z)].sort(([, a], [, b]) => b.length - a.length);
-  const place = most ? placeOfZone(most[0], definitions) : null;
-  return place !== null && isPlace(place) ? place : null;
+  return most ? place(most[0]) : null;
 }
 
-/**
- * `zone` is the clock the owner chose for times the file gives none for, and `fallback` the one to
- * use when neither they nor the file say. `calendarName` names the file, when it came with others.
- */
-export async function readIcs(
-  text: string,
-  { window, zone = null, fallback, calendarName = null }: { window: Window; zone?: string | null; fallback: string; calendarName?: string | null }
-): Promise<Read<Reading>> {
+export interface IcsOptions {
+  readonly window: Window;
+  /** The clock the owner chose for times the file gives none for. */
+  readonly zone?: string | null;
+  /** The one to use when neither they nor the file say. */
+  readonly fallback: string;
+  /** What the owner said the file's own names of time zones mean. */
+  readonly zoneNames?: Readonly<Record<string, string>>;
+  /** Names the file, when it came with others. */
+  readonly calendarName?: string | null;
+}
+
+export async function readIcs(text: string, { window, zone = null, fallback, zoneNames = {}, calendarName = null }: IcsOptions): Promise<Read<Reading>> {
   const parsed = parse(text);
   if (!parsed.ok) return parsed;
   const calendars = parsed.value.map((calendar) => {
-    const definitions = calendar[2].filter(([n]) => n === "vtimezone").map((z): ZoneDefinition => ({ tzid: textIn(z, "tzid") ?? "", location: textIn(z, "x-lic-location") }));
-    const home = homeOf(calendar, definitions);
-    const clock: Clock = { zone: zone ?? home ?? fallback, definitions, unknown: new Set() };
+    const definitions = definitionsIn(calendar);
+    const known = new Map<string, Zone | null>(Object.entries(zoneNames));
+    const zoneNamed = (tzid: string): Zone | null => {
+      const before = known.get(tzid);
+      if (before !== undefined) return before;
+      const found = zoneOf(tzid, definitions, window);
+      known.set(tzid, found);
+      return found;
+    };
+    const home = homeOf(calendar, zoneNamed);
+    const clock: Clock = { zone: zone ?? home ?? fallback, zoneNamed, unknown: new Set() };
     return { calendar, home, clock, label: textIn(calendar, "x-wr-calname") ?? calendarName };
   });
 
@@ -259,9 +439,19 @@ export async function readIcs(
   let count = 0;
   for (const { calendar, clock, label } of calendars) {
     const cancelsAll = textIn(calendar, "method")?.toUpperCase() === "CANCEL";
-    // An entry without a UID is known by what it says. Its place in the file changes with the next export.
-    const uidOf = (e: Component) => textIn(e, "uid") ?? JSON.stringify([first(e, "dtstart"), first(e, "dtend"), textIn(e, "summary")]);
-    for (const [uid, versions] of Map.groupBy(calendar[2].filter(([n]) => n === "vevent"), uidOf)) {
+    const events = calendar[2].filter(([n]) => n === "vevent");
+    // An entry without a UID is known by what it says, because its place in the file changes with the
+    // next export. Two that say the same are two.
+    const seen = new Map<string, number>();
+    const uidOf = (e: Component): string => {
+      const uid = textIn(e, "uid");
+      if (uid !== null) return uid;
+      const said = contentOf(e);
+      const times = (seen.get(said) ?? 0) + 1;
+      seen.set(said, times);
+      return times === 1 ? said : `${said} ${times}`;
+    };
+    for (const [uid, versions] of Map.groupBy(events, uidOf)) {
       const group = readGroup(uid, versions, cancelsAll, label, clock, window);
       groups.push(group);
       count += group.entries.length;
@@ -270,13 +460,13 @@ export async function readIcs(
     }
   }
 
-  const zoneNotes = calendars.flatMap(({ clock }) => [...clock.unknown].map((z) => `the time zone "${z.slice(0, 60)}", read as ${clock.zone}`));
   return {
     ok: true,
     value: {
       entries: groups.flatMap((g) => g.entries),
-      leftOut: { cancelled: groups.filter((g) => g.cancelled).length, free: groups.filter((g) => g.free).length, noLength: groups.filter((g) => g.noLength).length },
-      unreadable: [...groups.flatMap((g) => g.unreadable ?? []), ...zoneNotes],
+      leftOut: { cancelled: groups.flatMap((g) => g.cancelled), free: groups.flatMap((g) => g.free) },
+      unsure: groups.flatMap((g) => g.unsure),
+      unknownZones: [...new Set(calendars.flatMap((c) => [...c.clock.unknown]))],
       zone: calendars.map((c) => c.home).find((z) => z !== null) ?? null,
       name: calendars.map((c) => c.label).find((n) => n !== null) ?? null,
     },

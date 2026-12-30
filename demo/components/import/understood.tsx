@@ -4,10 +4,11 @@ import { useState, type ReactNode } from "react";
 import { cn } from "@open-deltat/shared/utils";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
 import { DOW_LABEL, DOW_ORDER, type WeekHours } from "@open-deltat/examples/builder/schedule";
-import type { Choices, Summary } from "@open-deltat/examples/lib/import/understand";
+import type { Choices, Listed, Summary } from "@open-deltat/examples/lib/import/understand";
 import type { LabelKind } from "@open-deltat/examples/lib/import/source";
 import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
 import { FIELD, PANEL, QuietButton, Row, count } from "./controls";
+import { Lines } from "./lines";
 import { TableColumns } from "./table-columns";
 import { ZoneSelect } from "./zone-select";
 
@@ -180,29 +181,35 @@ function CapacityField({ value, each, onChange }: { value: number; each: boolean
   );
 }
 
-const SHOWN = 5;
-
-function Listed({ items }: { items: readonly string[] }) {
+/** Left out on purpose, so it is folded away. */
+function LeftOut({ list, says }: { list: Listed; says: string }) {
   return (
-    <ul className="mt-1 list-disc pl-5">
-      {items.slice(0, SHOWN).map((i, n) => (
-        <li key={n} className="[overflow-wrap:anywhere]">
-          {i}
-        </li>
-      ))}
-      {items.length > SHOWN ? <li>and {items.length - SHOWN} more</li> : null}
-    </ul>
+    <details>
+      <summary className="flex min-h-11 cursor-pointer items-center underline underline-offset-4">
+        {list.count.toLocaleString("en")} {says}
+      </summary>
+      <Lines list={list} />
+    </details>
   );
 }
 
 function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; says: ReactNode }[] {
   return [
-    s.doubled.length > 0 && {
-      key: "doubled",
+    s.unsure.count > 0 && {
+      key: "unsure",
       says: (
         <>
-          {count(s.doubled.length, "booking")} {s.doubled.length === 1 ? "is" : "are"} at a time already taken by another. All that time stays taken here, and you see both names.
-          <Listed items={s.doubled.map((d) => [d.when, d.title, s.parts.length > 1 ? d.part : null].filter((x) => x !== null).join(", "))} />
+          We are not sure about {count(s.unsure.count, "entry", "entries")}. Where it says “Not copied”, the time could be booked here again. Correct it in your old calendar or your file and start over, or book that time here yourself.
+          <Lines list={s.unsure} />
+        </>
+      ),
+    },
+    s.overlaps.count > 0 && {
+      key: "overlaps",
+      says: (
+        <>
+          {count(s.overlaps.count, "booking")} {s.overlaps.count === 1 ? "is" : "are"} at a time already taken by another. All that time stays taken here, and you see both names. If more than one booking fits, such as in a class, raise “At the same time” above.
+          <Lines list={s.overlaps} />
         </>
       ),
     },
@@ -218,26 +225,17 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
         </>
       ),
     },
-    s.withoutPart > 0 && { key: "without", says: `${count(s.withoutPart, "booking")} ${s.withoutPart === 1 ? "doesn’t" : "don’t"} say where. Each gets one that is free then.` },
-    s.unconfirmed > 0 && { key: "unconfirmed", says: `${count(s.unconfirmed, "booking")} not confirmed yet. ${s.unconfirmed === 1 ? "It keeps its" : "They keep their"} time.` },
-    s.unreadable.length > 0 && {
-      key: "unreadable",
+    s.withoutPart.count > 0 && {
+      key: "without",
       says: (
         <>
-          {count(s.unreadable.length, "entry", "entries")} could not be read and will be missing. Add {s.unreadable.length === 1 ? "it" : "them"} by hand.
-          <Listed items={s.unreadable} />
+          {count(s.withoutPart.count, "booking")} {s.withoutPart.count === 1 ? "doesn’t" : "don’t"} say where. We put each where it was free.
+          <Lines list={s.withoutPart} />
         </>
       ),
     },
-    s.leftOut.cancelled + s.leftOut.free + s.leftOut.noLength > 0 && {
-      key: "left-out",
-      says: `Left out: ${[
-        s.leftOut.cancelled > 0 && `${s.leftOut.cancelled} cancelled`,
-        s.leftOut.free > 0 && `${s.leftOut.free} marked as free time`,
-        s.leftOut.noLength > 0 && `${s.leftOut.noLength} without a length (if that is a booking, add it by hand)`,
-      ]
-        .filter((x) => x !== false)
-        .join(", ")}.`,
-    },
+    s.unconfirmed > 0 && { key: "unconfirmed", says: `${count(s.unconfirmed, "booking")} not confirmed yet. ${s.unconfirmed === 1 ? "It keeps its" : "They keep their"} time.` },
+    s.cancelled.count > 0 && { key: "cancelled", says: <LeftOut list={s.cancelled} says="cancelled, so left out" /> },
+    s.markedFree.count > 0 && { key: "free", says: <LeftOut list={s.markedFree} says="marked as free time, so left out" /> },
   ].filter((n) => n !== false);
 }

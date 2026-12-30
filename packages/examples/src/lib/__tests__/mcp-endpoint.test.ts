@@ -174,7 +174,7 @@ describe("bringing an old calendar over through MCP", () => {
   const rows = Array.from({ length: 10 }, (_, n) => `${n},${day(n + 1)} 09:00,${day(n + 1)} 10:00,Guest Number${n},Court ${(n % 2) + 1}`);
   const text = ["Booking ID,Start,End,Customer,Court", ...rows].join("\n");
 
-  test("one call shows what was understood, a second makes it, and no name is in either answer", async () => {
+  test("one call shows what was understood, a second makes it closed, and only switch_import opens it", async () => {
     const { deps, meetings } = endpoint();
     const client = await connect(deps, "stranger");
     const asked = await call(client, "import_calendar", { text });
@@ -183,17 +183,31 @@ describe("bringing an old calendar over through MCP", () => {
     const seen = await call(client, "import_calendar", { text, timezone: "Europe/Berlin" });
     expect(seen.body).toMatchObject({ created: false, understood: { bookings: 10, split_by: "room", as: "calendars", slot_minutes: 60 } });
     expect(meetings.registry.listOwned(STRANGER)).toEqual([]);
-    expect(await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true })).toMatchObject({ isError: true, body: { message: expect.stringContaining("opens") } });
 
-    const made = await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true, opens: "later" });
+    const made = await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true });
     expect(made.body).toMatchObject({ created: true, import: { open: false, calendars: [{ name: "Court 1" }, { name: "Court 2" }] } });
+    // Nothing here is in question, so nobody's name is in the answers.
     expect(JSON.stringify([seen.body, made.body])).not.toContain("Number");
 
     const { import_id } = made.body.import as { import_id: string };
-    expect((await call(client, "import_calendar", { text, import_id, create: true })).body).toMatchObject({ added: 0, removed: 0, unchanged: 10 });
-    expect((await call(await connect(deps, "anna"), "open_import", { import_id, opens: "now" })).isError).toBe(true);
-    expect((await call(client, "open_import", { import_id, opens: "now" })).body).toMatchObject({ open: true });
+    expect((await call(client, "switch_import", { import_id })).isError).toBe(true);
+    expect((await call(await connect(deps, "anna"), "switch_import", { import_id, nothing_changed: true })).isError).toBe(true);
+
+    const newer = [text, `99,${day(3)} 14:00,${day(3)} 15:00,Late Guest,Court 1`].join("\n");
+    const shown = await call(client, "switch_import", { import_id, text: newer });
+    expect(shown.body).toMatchObject({ switched: false, seen: expect.any(String), differences: { unchanged: 10, new_in_the_old_calendar: { count: 1, which: [{ what: "Late Guest", in: "Court 1", when: expect.stringContaining("14:00") }] } } });
+    const { seen: token } = shown.body as { seen: string };
+    // Another file than the one that was shown.
+    expect((await call(client, "switch_import", { import_id, text, seen: token })).body).toMatchObject({ switched: false, differences: { new_in_the_old_calendar: { count: 0 } } });
+    expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: false }] });
+    expect((await call(client, "switch_import", { import_id, text: newer, seen: token })).body).toMatchObject({ switched: true, import: { open: true } });
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
+  });
+
+  test("what was not understood is in the answer with its row and why", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const seen = await call(client, "import_calendar", { text: [text, `77,${day(4)} 16:00,later,Broken Row,Court 1`].join("\n"), timezone: "Europe/Berlin" });
+    expect(seen.body).toMatchObject({ understood: { not_surely_understood: { count: 1, which: [{ what: `row 12: ${day(4)} 16:00, Broken Row`, note: "has an end we cannot read, “later”. Not copied" }] } } });
   });
 });
 
@@ -220,7 +234,6 @@ describe("asking for and answering a meeting through MCP", () => {
       "list_meeting_requests",
       "list_my_calendars",
       "my_meeting_requests",
-      "open_import",
       "release_with_pass",
       "remove_calendar_from_search",
       "request_meeting",
@@ -228,6 +241,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "search_bookable",
       "set_calendar_display",
       "set_floor_plan",
+      "switch_import",
       "undo_import",
       "update_calendar",
       "withdraw_meeting_request",

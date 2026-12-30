@@ -3,219 +3,186 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { readImportAgain, setImportStart, undoImport } from "@open-deltat/examples/actions/my-imports";
-import type { Outcome } from "@open-deltat/examples/lib/bookable-service";
-import type { Difference, ImportView, Start } from "@open-deltat/examples/lib/import/import-service";
-import { MainButton, QuietButton, Refusal, count } from "./controls";
-import { sayDay } from "./say-day";
-import { send, type OldCalendar as From } from "./send";
+import { undoImport } from "@open-deltat/examples/actions/my-imports";
+import type { Difference, ImportView } from "@open-deltat/examples/lib/import/import-service";
+import { MainButton, QuietButton, Refusal } from "./controls";
+import { Differences, type Decided } from "./differences";
+import { FILE_TYPES, NO_ANSWER, send, type OldCalendar as From } from "./send";
 
 /** In the calendar's own zone: the server draws this first, and it sits in another one than the browser. */
-const sayAtIn = (timeZone: string) => {
-  const format = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  return (at: number) => format.format(at);
-};
+const sayAt = (at: number, timeZone: string): string =>
+  new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(at);
 
-/** A newer export, read and compared but not yet copied. */
-interface Newer {
-  readonly from: From;
-  readonly gone: "remove" | "keep";
-  readonly change: Difference;
+/** What the old calendar is compared by: a newer file, its link read again, or the owner's word that nothing changed. */
+type Newer = { readonly from: From | null; readonly nothingChanged: boolean };
+
+interface Compared {
+  readonly newer: Newer;
+  readonly difference: Difference;
+  /** The decisions `difference` was worked out with. */
+  readonly with: Decided;
 }
 
-// What is left to do with the calendar somebody came from: open this one, or bring a newer export.
-// It covers every calendar of the same import, because they were one calendar over there.
-export function OldCalendar({ from: view, timezone }: { from: ImportView; timezone: string }) {
+const AS_FOUND: Decided = { gone: "keep", rooms: {} };
+
+// Moving from the old calendar to this one: compare the two, show the owner what is different, and
+// open on their yes. It covers every calendar of the same import, because they were one over there.
+export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSwitched?: (view: ImportView) => void }) {
   const router = useRouter();
-  const sayAt = sayAtIn(timezone);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [newer, setNewer] = useState<Newer | null>(null);
-  const [clashes, setClashes] = useState<Difference["clashes"]>([]);
-  const [asking, setAsking] = useState<"undo" | "day" | "unread" | "stale" | null>(null);
-  const waiting = view.state.is === "waiting" ? view.state : null;
-  const others = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
+  const [compared, setCompared] = useState<Compared | null>(null);
+  const [decided, setDecided] = useState<Decided>(AS_FOUND);
+  const [asking, setAsking] = useState<"undo" | "newer" | null>(null);
+  const all = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
+  const readAt = sayAt(view.readAt, view.zone);
+  const isUndecided = compared !== null && compared.with !== decided;
 
-  const run = async <T,>(work: () => Promise<Outcome<T>>, then: (value: T) => void) => {
+  const look = async (newer: Newer, decisions: Decided) => {
     setBusy(true);
     setError(null);
-    const done = await work().catch(() => ({ ok: false, error: "We could not reach the server. Check your connection and try again." }) as const);
+    const answer = await send(newer.from, { do: "look", importId: view.id, nothingChanged: newer.nothingChanged, ...decisions });
     setBusy(false);
-    if (!done.ok) return setError(done.error);
-    setAsking(null);
-    then(done.value);
+    if (answer.ok) {
+      setAsking(null);
+      setDecided(decisions);
+      return setCompared({ newer, difference: answer.value, with: decisions });
+    }
+    setError(answer.error);
+    // A link that no longer answers must not lock the owner out.
+    if (compared === null) setAsking("newer");
+  };
+
+  const switchOver = async ({ newer, difference, with: decisions }: Compared) => {
+    setBusy(true);
+    setError(null);
+    const answer = await send(newer.from, { do: "switch", importId: view.id, nothingChanged: newer.nothingChanged, ...decisions, seen: difference.seen });
+    setBusy(false);
+    if (!answer.ok) return setError(answer.error);
+    if (!answer.value.switched) {
+      setCompared({ newer, difference: answer.value.difference, with: decisions });
+      return setError("Your old calendar changed while you were looking, so nothing was done yet. What you see above is now what it says. Look through it once more.");
+    }
+    setCompared(null);
+    toast.success(view.open ? "Up to date." : "Open. People can book now.");
+    onSwitched?.(answer.value.import);
     router.refresh();
   };
 
-  const start = (when: Start) => run(() => setImportStart(view.id, when), () => toast.success(when.when === "now" ? "Open. People can book now." : "Changed."));
-  const openNow = async () => {
-    await run(
-      async () => {
-        const opened = await setImportStart(view.id, { when: "now" });
-        // Only a link can fail to be read, and a dead one must not lock the owner out.
-        if (!opened.ok && view.readsFrom !== null) setAsking("unread");
-        return opened;
-      },
-      () => toast.success("Open. People can book now.")
-    );
-  };
-  const landed = (d: Difference) => {
-    setNewer(null);
-    setClashes(d.clashes);
-    toast.success(d.add + d.remove === 0 ? "Nothing new in your old calendar." : `${count(d.add, "booking")} added, ${d.remove} removed.`);
-  };
-  const compare = async (from: From, gone: Newer["gone"]) => {
+  const undo = async () => {
     setBusy(true);
     setError(null);
-    const answer = await send(from, { do: "refresh", importId: view.id, gone, apply: false });
+    const done = await undoImport(view.id).catch(() => ({ ok: false, error: NO_ANSWER }) as const);
     setBusy(false);
-    if (answer.ok) setNewer({ from, gone, change: answer.value });
-    else setError(answer.error);
+    if (!done.ok) return setError(done.error);
+    router.push("/dashboard");
+    router.refresh();
   };
-  const copy = (n: Newer) =>
-    run(async () => {
-      const answer = await send(n.from, { do: "refresh", importId: view.id, gone: n.gone, apply: true });
-      return answer.ok ? { ok: true, value: answer.value } : answer;
-    }, landed);
+
+  const leave = () => {
+    setCompared(null);
+    setAsking(null);
+    setError(null);
+  };
+
+  const newerFile = (
+    <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-dt-line-strong px-5 text-[14.5px] font-medium text-dt-ink has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-dt-ink/30 hover:bg-dt-sunken">
+      Add a newer file
+      <input
+        type="file"
+        accept={FILE_TYPES}
+        disabled={busy}
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void look({ from: { kind: "file", file }, nothingChanged: false }, AS_FOUND);
+        }}
+      />
+    </label>
+  );
 
   return (
-    <section className={waiting ? "flex flex-col gap-4 rounded-3xl border border-dt-line bg-dt-surface px-5 py-5 shadow-dt-surface sm:px-6" : "flex flex-col gap-3"}>
-      {waiting ? (
-        <div>
-          <h2 className="text-balance text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">{waiting.until === null ? "Not open yet" : `Opens ${sayDay(waiting.until)}`}</h2>
-          <p className="mt-1 text-[14.5px] leading-relaxed text-dt-ink-2">
-            Until {waiting.until === null ? "you open it" : "then"}, people keep booking in your old calendar.
-            {view.readsFrom === null ? ` Last file from ${sayAt(view.lastRead.at)}.` : ` We read ${view.readsFrom} every hour, last on ${sayAt(view.lastRead.at)}.`}
-          </p>
-        </div>
+    <section className={view.open ? "flex flex-col gap-3" : "flex flex-col gap-4 rounded-3xl border border-dt-line bg-dt-surface px-5 py-5 shadow-dt-surface sm:px-6"}>
+      {view.open ? (
+        <p className="text-sm text-dt-ink-2">This came from another calendar, last read on {readAt}. If more was booked there, add a newer file. Nothing is ever there twice.</p>
       ) : (
-        <p className="text-sm text-dt-ink-2">This came from another calendar on {sayAt(view.lastRead.at)}. If more was booked there, add a newer file. Nothing is ever there twice.</p>
+        <div>
+          <h2 className="text-balance text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">{compared ? "What changed since the copy" : "Not open yet"}</h2>
+          {compared || asking ? null : (
+            <p className="mt-1 text-[14.5px] leading-relaxed text-dt-ink-2">
+              Copied on {readAt}. When you want to move, stop your old calendar from taking bookings first. Then switch over: you see what changed there since the copy, and {all ? "they open" : "it opens"} when you say so.
+            </p>
+          )}
+        </div>
       )}
 
-      {view.lastRead.problem ? <Refusal>{view.lastRead.problem}</Refusal> : null}
-      {error ? <Refusal>{error}</Refusal> : null}
-      {clashes.length > 0 ? (
-        <Refusal>
-          Sold in both calendars, so talk to one of the two people:
-          <ul className="mt-1 list-disc pl-5">
-            {clashes.map((c, i) => (
-              <li key={i} className="[overflow-wrap:anywhere]">
-                {[c.when, c.title].filter((x) => x !== null).join(", ")}
-              </li>
-            ))}
-          </ul>
-        </Refusal>
-      ) : null}
+      {error && !compared ? <Refusal>{error}</Refusal> : null}
 
-      {newer ? (
-        <NewerExport newer={newer} busy={busy} onGone={(gone) => void compare(newer.from, gone)} onCopy={() => void copy(newer)} onLeave={() => setNewer(null)} />
+      {compared ? (
+        <>
+          <Differences
+            d={compared.difference}
+            decided={decided}
+            busy={busy}
+            onDecide={(next) => {
+              setDecided(next);
+              setError(null);
+            }}
+          />
+          {compared.difference.opens ? (
+            <p className="border-t border-dt-line pt-4 text-[14.5px] leading-relaxed text-dt-ink">
+              <span className="font-semibold">Has your old calendar stopped taking bookings?</span> One made there from now on would be missing here.
+            </p>
+          ) : null}
+          {/* Beside the button that was pressed: the list above it can be long. */}
+          {error ? <Refusal>{error}</Refusal> : null}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <MainButton busy={busy} onClick={() => void (isUndecided ? look(compared.newer, decided) : switchOver(compared))}>
+              {isUndecided ? "Show what that changes" : compared.difference.opens ? `It has stopped, open ${all ?? "it"}` : "Bring this up to date"}
+            </MainButton>
+            <QuietButton disabled={busy} onClick={leave}>
+              Leave it as it is
+            </QuietButton>
+          </div>
+        </>
       ) : asking === "undo" ? (
-        <Asked says={`This deletes ${others ?? "this calendar"} here with every booking brought over. Your old calendar stays as it is.`} yes={others ? `Delete ${others}` : "Delete this calendar"} busy={busy} onYes={() => void run(() => undoImport(view.id), () => router.push("/dashboard"))} onNo={() => setAsking(null)} />
-      ) : asking === "unread" ? (
-        <Asked says="You can open it without reading your old calendar again. Whatever was booked there since the last reading is then missing here." yes="Open without reading" busy={busy} onYes={() => void start({ when: "now", unread: true })} onNo={() => setAsking(null)} />
-      ) : asking === "stale" ? (
-        <Asked says={`Was anything booked in your old calendar since ${sayAt(view.lastRead.at)}? Then add a newer file first, or it is missing here.`} yes="Nothing new, open it" busy={busy} onYes={() => void openNow()} onNo={() => setAsking(null)} />
+        <div className="flex flex-col gap-3">
+          <p className="text-[14.5px] leading-relaxed text-dt-ink">This deletes {all ?? "this calendar"} here with every booking brought over. Your old calendar stays as it is.</p>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            <MainButton busy={busy} onClick={() => void undo()}>
+              {all ? `Delete ${all}` : "Delete this calendar"}
+            </MainButton>
+            <QuietButton disabled={busy} onClick={leave}>
+              Leave it as it is
+            </QuietButton>
+          </div>
+        </div>
+      ) : asking === "newer" ? (
+        <div className="flex flex-col gap-3">
+          <p className="text-[14.5px] leading-relaxed text-dt-ink">Was anything booked, moved or cancelled in your old calendar since {readAt}? Then export it again, or that is missing here.</p>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            {newerFile}
+            <QuietButton disabled={busy} onClick={() => void look({ from: null, nothingChanged: true }, AS_FOUND)}>
+              Nothing changed since then
+            </QuietButton>
+            <QuietButton disabled={busy} onClick={leave}>
+              Leave it as it is
+            </QuietButton>
+          </div>
+        </div>
+      ) : view.open ? (
+        <div>{newerFile}</div>
       ) : (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-          {waiting ? (
-            <MainButton busy={busy} onClick={() => (view.readsFrom === null ? setAsking("stale") : void openNow())}>
-              {others ? `Open ${others} now` : "Open it now"}
-            </MainButton>
-          ) : null}
-          {view.readsFrom === null ? (
-            <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full px-1 text-[14px] font-medium text-dt-ink-2 underline-offset-4 has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-dt-ink/30 hover:text-dt-ink hover:underline">
-              Add a newer file
-              <input
-                type="file"
-                accept=".ics,.ical,.csv,.tsv,.txt,.zip,text/calendar,text/csv,application/zip"
-                disabled={busy}
-                className="sr-only"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (file) void compare({ kind: "file", file }, "keep");
-                }}
-              />
-            </label>
-          ) : (
-            <>
-              <QuietButton disabled={busy} onClick={() => void run(() => readImportAgain(view.id), landed)}>
-                Read it again now
-              </QuietButton>
-              <QuietButton disabled={busy} onClick={() => setAsking("day")} aria-expanded={asking === "day"}>
-                Change the day
-              </QuietButton>
-            </>
-          )}
-          {waiting ? (
-            <QuietButton disabled={busy} onClick={() => setAsking("undo")}>
-              Take it back
-            </QuietButton>
-          ) : null}
-          {asking === "day" ? (
-            <input
-              type="date"
-              aria-label="First day people book here"
-              defaultValue={waiting?.until ?? ""}
-              onChange={(e) => {
-                if (e.target.value) void start({ when: "on", day: e.target.value });
-              }}
-              className="h-11 w-full rounded-xl border border-dt-line-strong bg-dt-surface px-3 text-base text-dt-ink outline-none focus-visible:border-dt-ink sm:w-56"
-            />
-          ) : null}
+          <MainButton busy={busy} onClick={() => (view.readsFrom === null ? setAsking("newer") : void look({ from: null, nothingChanged: false }, AS_FOUND))}>
+            Switch over now
+          </MainButton>
+          <QuietButton disabled={busy} onClick={() => setAsking("undo")}>
+            Take it back
+          </QuietButton>
         </div>
       )}
     </section>
-  );
-}
-
-function Asked({ says, yes, busy, onYes, onNo }: { says: string; yes: string; busy: boolean; onYes: () => void; onNo: () => void }) {
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-[14.5px] leading-relaxed text-dt-ink">{says}</p>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <MainButton busy={busy} onClick={onYes}>
-          {yes}
-        </MainButton>
-        <QuietButton disabled={busy} onClick={onNo}>
-          Leave it as it is
-        </QuietButton>
-      </div>
-    </div>
-  );
-}
-
-function NewerExport({ newer, busy, onGone, onCopy, onLeave }: { newer: Newer; busy: boolean; onGone: (gone: Newer["gone"]) => void; onCopy: () => void; onLeave: () => void }) {
-  const { change: c, gone } = newer;
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-[15px] text-dt-ink">
-        <span className="font-semibold tabular-nums">{c.add} new</span>, <span className="tabular-nums">{c.unchanged}</span> already here.
-      </p>
-      {c.missing > 0 ? (
-        <fieldset>
-          <legend className="text-[14.5px] text-dt-ink">
-            {count(c.missing, "booking")} from before {c.missing === 1 ? "is" : "are"} not in this file.
-          </legend>
-          {([["keep", "Keep them, the file covers only a part"], ["remove", "Remove them, they were cancelled or moved"]] as const).map(([value, says]) => (
-            <label key={value} className="flex min-h-11 cursor-pointer items-center gap-3 text-[14.5px] text-dt-ink">
-              <input type="radio" name="gone" checked={gone === value} disabled={busy} onChange={() => onGone(value)} className="size-5 accent-dt-ink" />
-              {says}
-            </label>
-          ))}
-        </fieldset>
-      ) : null}
-      {c.newParts.length > 0 ? <Refusal>Not here yet, so their bookings are left out: {c.newParts.join(", ")}. Bring them over as a calendar of their own.</Refusal> : null}
-      {c.unreadable.length > 0 ? <Refusal>{count(c.unreadable.length, "entry", "entries")} could not be read and will be missing.</Refusal> : null}
-      {c.clashes.length > 0 ? <Refusal>{count(c.clashes.length, "booking")} at a time somebody has booked here. You see which ones after this.</Refusal> : null}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <MainButton busy={busy} onClick={onCopy}>
-          {c.add + c.remove === 0 ? "Nothing new, done" : `Add ${c.add}${c.remove > 0 ? ` and remove ${c.remove}` : ""}`}
-        </MainButton>
-        <QuietButton disabled={busy} onClick={onLeave}>
-          Leave it as it is
-        </QuietButton>
-      </div>
-    </div>
   );
 }

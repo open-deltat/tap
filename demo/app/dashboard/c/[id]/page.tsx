@@ -67,7 +67,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
         </div>
       </div>
 
-      {cameFrom?.state.is === "waiting" ? <OldCalendar from={cameFrom} timezone={record.timezone} /> : null}
+      {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
       <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
@@ -150,10 +150,10 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
             </div>
           )}
-          {cameFrom?.state.is === "open" ? (
+          {cameFrom?.open ? (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Your old calendar</h3>
-              <OldCalendar from={cameFrom} timezone={record.timezone} />
+              <OldCalendar from={cameFrom} />
             </div>
           ) : null}
           <p className="text-muted-foreground border-t pt-6 text-sm">
