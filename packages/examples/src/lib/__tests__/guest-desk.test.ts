@@ -144,6 +144,9 @@ describe("a booking that delt.at asks about twice", () => {
     expect([both[1], again]).toEqual([both[0], both[0]] as typeof both);
     expect(state.bookings).toHaveLength(1);
     expect((await book(id, holdId, HUGO)).kind).not.toBe("booked");
+    const next = await held(id, 1);
+    const [hers, his] = await Promise.all([book(id, next), book(id, next, HUGO)]);
+    expect([hers.kind, his.kind]).toEqual(["booked", "refused"]);
   });
 
   test("when deltat's own answer was lost, the second question finds out", async () => {

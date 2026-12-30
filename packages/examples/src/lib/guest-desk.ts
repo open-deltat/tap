@@ -136,11 +136,12 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
           return held.ok ? { ok: true, value: { holdId: held.value.holdId, forMs: Math.max(1, held.value.expiresAt - Date.now()) } } : held;
         }
         case "book": {
-          // delt.at asks again when it hears nothing. Both get the answer of the one booking.
-          const running = booking.get(ask.holdId);
+          // delt.at asks again when it hears nothing. Both get the answer of the one booking, and nobody but this guest does.
+          const theirs = `${ask.guest} ${ask.holdId}`;
+          const running = booking.get(theirs);
           if (running) return running;
-          const done = book(ask).finally(() => booking.delete(ask.holdId));
-          booking.set(ask.holdId, done);
+          const done = book(ask).finally(() => booking.delete(theirs));
+          booking.set(theirs, done);
           return done;
         }
         case "release":
