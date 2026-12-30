@@ -1,6 +1,6 @@
 import { createPublicKey } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { exportJWK,generateKeyPair, jwtVerify } from "jose";
+import { exportJWK, generateKeyPair, jwtVerify } from "jose";
 import Provider, { errors, type JWK, type KoaContextWithOIDC } from "oidc-provider";
 import { z } from "zod";
 import { REFUSED, SIGN_IN_CLAIM, holderOf, isRefusal, signInId, type Account, type Accounts, type Refusal, type Welcome } from "./accounts";

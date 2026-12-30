@@ -313,15 +313,19 @@ describe("what a sign-in store does when it is full", () => {
     expect(await store("Session").find("another")).toBeDefined();
   });
 
-  test("assistants nobody let in make room after a day", async () => {
+  test("anybody can register assistants, and only the ones nobody let in make room for the next", async () => {
     const clock = { at: Date.now() };
-    const store = openOidcStore(join(dir, "clients.json"), always, () => clock.at)("Client");
-    const add = (id: string) => store.upsert(id, { client_id: id, client_id_issued_at: Math.floor(clock.at / 1000) }, 0);
+    const store = openOidcStore(join(dir, "clients.json"), always, () => clock.at);
+    const clients = store("Client");
+    const add = (id: string) => clients.upsert(id, { client_id: id, client_id_issued_at: Math.floor(clock.at / 1000) }, 0);
     for (let i = 0; i < MAX_CLIENTS; i++) await add(`c${i}`);
-    expect(add("one more")).rejects.toThrow("full");
-    clock.at += 25 * 3_600_000;
+    await store("Grant").upsert("yes", { clientId: "c0" }, 90 * 86_400);
     await add("one more");
-    expect(await store.find("one more")).toBeDefined();
+    const there = async (id: string) => (await clients.find(id)) !== undefined;
+    expect(await Promise.all(["c0", "c1", "c2", "one more"].map(there))).toEqual([true, false, true, true]);
+    clock.at += 25 * 3_600_000;
+    await add("tomorrow");
+    expect(await Promise.all(["c0", "c2", "one more", "tomorrow"].map(there))).toEqual([true, false, false, true]);
   });
 });
 

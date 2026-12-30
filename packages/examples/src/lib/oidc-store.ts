@@ -30,13 +30,14 @@ export function openOidcStore(path: string, signedIn: (accountId: string) => boo
   const underWay = new Map<string, Row>();
 
   const stands = ({ payload, until }: Row) => (until === null || until > now()) && (typeof payload.accountId !== "string" || signedIn(payload.accountId));
+  /** Assistants nobody has let in, the oldest first. */
+  const unusedClients = () => {
+    const used = new Set([...keptRows].filter(([key]) => key.startsWith("Grant:")).map(([, row]) => row.payload.clientId));
+    return [...keptRows].filter(([key, { payload }]) => key.startsWith("Client:") && !used.has(payload.client_id));
+  };
   const sweep = () => {
-    const usedClients = new Set([...keptRows].filter(([key]) => key.startsWith("Grant:")).map(([, row]) => row.payload.clientId));
-    for (const [key, row] of keptRows) {
-      const { payload } = row;
-      const unused = key.startsWith("Client:") && !usedClients.has(payload.client_id) && Number(payload.client_id_issued_at) * 1000 < now() - UNUSED_CLIENT_MS;
-      if (unused || !stands(row)) keptRows.delete(key);
-    }
+    for (const [key, row] of keptRows) if (!stands(row)) keptRows.delete(key);
+    for (const [key, { payload }] of unusedClients()) if (Number(payload.client_id_issued_at) * 1000 < now() - UNUSED_CLIENT_MS) keptRows.delete(key);
   };
 
   return (model) => {
@@ -52,8 +53,11 @@ export function openOidcStore(path: string, signedIn: (accountId: string) => boo
         return;
       }
       sweep();
-      const clients = model === "Client" ? [...keptRows.keys()].filter((key) => key.startsWith("Client:")).length : 0;
-      if (keptRows.size >= MAX_KEPT || clients >= MAX_CLIENTS) throw new Error("The sign-in store is full.");
+      if (model === "Client" && [...keptRows.keys()].filter((key) => key.startsWith("Client:")).length >= MAX_CLIENTS) {
+        const [oldest] = unusedClients();
+        if (oldest) keptRows.delete(oldest[0]);
+      }
+      if (keptRows.size >= MAX_KEPT) throw new Error("The sign-in store is full.");
     };
     const read = (key: string): AdapterPayload | undefined => {
       const row = rows.get(key);
