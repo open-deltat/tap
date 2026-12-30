@@ -42,6 +42,7 @@ function body(): string {
     "how to set up a business from the examples below), asks for meetings and books with booking passes.",
     "search_bookable finds calendars near a point by kind, price and time, with the times free right now;",
     "it finds only calendars whose owners listed them (list_calendar_in_search).",
+    "Each calendar has its owner's booking rules: approval, limits, how far ahead, own questions, cancelling.",
     "Calendars are created only through the MCP; the website shows them. To run your own Δt, agents use",
     "the open-source MCP server (npx @open-deltat/mcp): find_slots, hold_slot, commit_hold.",
     "",

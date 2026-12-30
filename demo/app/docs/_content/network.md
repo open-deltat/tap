@@ -32,7 +32,7 @@ The check looks at the page as the server sends it. A website that writes its li
 
 ## What a copy is worth
 
-A copy is a few minutes old and good for an hour. The owner's server decides: a time that is gone is refused there, and if the price differs from the one the search showed, the booking page says so before you book. An assistant passes the price the person agreed to, when it holds the time and again when it books, and is refused if the real one is higher.
+A copy is a few minutes old and good for an hour. The owner's server decides: a time that is gone is refused there, and so is one that the owner's [booking rules](/docs/booking-rules) do not allow. What they already rule out is not published: full days, and times that are too far ahead or too soon. If the price differs from the one the search showed, the booking page says so before you book. An assistant passes the price the person agreed to, when it holds the time and again when it books, and is refused if the real one is higher.
 
 A server that is slow, down or sends nonsense costs a search nothing, because searches only look at copies. When a server stops answering, its places disappear within the hour.
 

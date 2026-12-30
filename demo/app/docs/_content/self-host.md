@@ -39,6 +39,8 @@ If the browser warns about the certificate, the name does not point at the serve
 
 On the dashboard, or by telling an assistant. Any assistant that speaks MCP can do it: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough.
 
+How many times one person can book, how far ahead, until when they can cancel and what they have to tell you: that is up to you, for each calendar. See [booking rules](/docs/booking-rules).
+
 Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site does not email such links:
 
 ```bash
