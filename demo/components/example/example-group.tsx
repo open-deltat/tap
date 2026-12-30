@@ -15,9 +15,10 @@ interface Sight {
 }
 
 const pageOf = ({ id }: BookableRecord) => `/dashboard/c/${id}`;
-const bookingsAt = (place: BookableRecord, when: When): string => {
+const bookingsAt = (place: BookableRecord, when: When & { readonly table?: string }): string => {
   const time = exampleTime(place, when);
-  return time === null ? pageOf(place) : `${pageOf(place)}?at=${new Date(time).toISOString()}`;
+  if (time === null) return pageOf(place);
+  return `${pageOf(place)}?${new URLSearchParams({ at: new Date(time).toISOString(), ...(when.table && { table: when.table }) })}`;
 };
 
 /**
@@ -32,13 +33,13 @@ const sightsOf = (records: readonly BookableRecord[]): Sight[] => {
       ? [
           { label: "Two tables for one large party", href: bookingsAt(place, LARGE_PARTY) },
           { label: "An evening closed for a party", href: bookingsAt(place, CLOSED_EVENING) },
-          { label: "The table you booked", href: "/dashboard/bookings" },
+          { label: "A booking of your own", href: "/dashboard/bookings" },
           { label: "Opening hours", href: `${pageOf(place)}?tab=availability` },
           { label: "How people would find it in search", href: `${pageOf(place)}?tab=settings#search` },
         ]
       : []),
     ...(priced ? [{ label: "Card payments for a class", href: `${pageOf(priced)}?tab=settings#payments` }] : []),
-    { label: "An old booking calendar, brought over", href: "/dashboard/import?example" },
+    { label: "Bringing an old booking calendar over", href: "/dashboard/import?example" },
   ];
 };
 
@@ -55,7 +56,7 @@ export function ExampleGroup({ calendars }: { calendars: readonly { readonly rec
         <h2 id="example" className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-dt-ink">
           Example restaurant
         </h2>
-        <p className="text-[13px] text-dt-ink-3">Only you see it, until {until}</p>
+        <p className="text-[13px] text-dt-ink-3">Only you see it. Removed on {until}.</p>
       </div>
       <CalendarList calendars={calendars.map(({ row }) => row)} />
       <ul className="overflow-hidden rounded-3xl border border-dt-line bg-dt-surface">

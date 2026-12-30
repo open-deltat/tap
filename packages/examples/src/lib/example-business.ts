@@ -81,7 +81,7 @@ const FULL_DAY: readonly { readonly at: string; readonly tables: readonly string
 const PARTY = { inDays: 1, from: "17:00", stillComes: "D3" } as const;
 
 /** Times at the restaurant the dashboard points to: two tables booked as one, and the evening nobody new can come. */
-export const LARGE_PARTY: When = { inDays: 0, at: "19:00" };
+export const LARGE_PARTY: When & { readonly table: string } = { inDays: 0, at: "19:00", table: "D5" };
 export const CLOSED_EVENING: When = { inDays: PARTY.inDays, at: "19:00" };
 
 /** Today is full, and every day after it a little emptier, as days ahead are. */

@@ -111,7 +111,8 @@ describe.skipIf(!enabled)("the made-up business on a live deltat", () => {
     expect(await readPlaceDay(s.booking, id, day(1))).toHaveLength(3);
     // Where the dashboard points to: the party is on that time, and nobody new can come on the other.
     const [party, closedEvening] = [the(exampleTime(record, LARGE_PARTY)), the(exampleTime(record, CLOSED_EVENING))];
-    expect(bookings.some((b) => b.start === party && b.alongWith.length > 0)).toBe(true);
+    const joined = the(record.floor?.items.find((i) => i.name === LARGE_PARTY.table)).id;
+    expect(bookings.some((b) => b.start === party && b.resourceId === joined && b.alongWith.length > 0)).toBe(true);
     expect(closed.some((c) => c.resourceId === id && c.start <= closedEvening && closedEvening < c.end)).toBe(true);
     // Its own account has one booking there, to see and cancel under Your bookings.
     expect((await s.details.forAccount(owner)).map((d) => d.name)).toEqual(["You"]);
