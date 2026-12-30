@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
 import { DetailsFull, isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
 import { temporaryName } from "../temporary-name";
 import { tmpPath } from "./meeting-fixtures";
@@ -39,6 +40,62 @@ describe("the booking-details store", () => {
     await Bun.write(path, JSON.stringify({ version: 1, rows: [old] }));
     expect(await openBookingDetailsStore(path, { now: () => NOW }).get("b1")).toEqual(row({ account: null }));
   });
+
+  test("rows of a newer version stay in the file while an older one runs, are shown to nobody, and can be erased", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = (bookingId: string, email: string) => ({ ...row({ bookingId, email }), source: "from_the_future", more: { start: 1 } });
+    const [cleo, dan, eve] = [newer("n1", "cleo@example.com"), newer("n2", "dan@example.com"), newer("n3", "eve@example.com")];
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [cleo, dan, eve] }));
+    const stored = async () => (await Bun.file(path).json()).rows;
+
+    const store = openBookingDetailsStore(path, { now: () => NOW });
+    await store.put(row());
+    expect(await stored()).toEqual([row(), cleo, dan, eve]);
+    expect(await store.get("n1")).toBeUndefined();
+    expect((await store.forCalendar("cal1")).map((d) => d.bookingId)).toEqual(["b1"]);
+
+    expect(await store.erase({ email: "Dan@Example.com" })).toBe(1);
+    expect(await store.erase({ bookingId: "n3" })).toBe(1);
+    expect(await stored()).toEqual([row(), cleo]);
+  });
+
+  test("rows of a newer version stay through every other write, whatever shape they have", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = { ...row({ bookingId: "n1", createdAt: 1 }), source: "from_the_future" };
+    const strange = [newer, { ...newer, name: "The same booking" }, { bookingId: 7, email: ["anna@example.com"] }, "a line", null];
+    const old = { ...row({ bookingId: "old", createdAt: 1 }), oldEntry: { label: "ref_1", start: 1, end: 2, wholeDay: false, places: 1, lacks: [] } };
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [...strange, old, row({ bookingId: "b2", createdAt: 1 })] }));
+    const stored = async () => (await Bun.file(path).json()).rows;
+
+    const [store, other] = [openBookingDetailsStore(path, { now: () => NOW }), openBookingDetailsStore(path, { now: () => NOW })];
+    await store.put(row());
+    await other.put(row({ name: "Changed" }));
+    expect(await store.erase({ bookingId: ["b1"] })).toBe(1);
+    expect(await other.sweep(async () => new Set())).toBe(2);
+    expect(await stored()).toEqual(strange);
+    expect([await store.forAccount("https://issuer.test#anna"), await store.oldEntries(), await store.forCalendars(["cal1"])]).toEqual([[], [], []]);
+    expect(await store.erase({ bookingId: ["n1", "none"] })).toBe(2);
+    await other.put(row());
+    expect(await stored()).toEqual([row(), ...strange.slice(2)]);
+  });
+
+  test("one that was erased does not come back from another process that writes all the time", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = Array.from({ length: 100 }, (_, i) => ({ ...row({ bookingId: `n${i}`, email: `n${i}@example.com` }), source: "from_the_future" }));
+    await Bun.write(path, JSON.stringify({ version: 1, rows: newer }));
+    const file = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
+    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(0); }`]);
+    const store = openBookingDetailsStore(path);
+    while (!(await store.get("w0"))) await Bun.sleep(1);
+    for (const { bookingId, email } of newer.slice(1)) {
+      await store.erase(Number(bookingId.slice(1)) % 2 ? { email: email ?? "" } : { bookingId });
+      await Bun.sleep(0);
+    }
+    expect(await writer.exited).toBe(0);
+    const rows: { bookingId: string }[] = (await Bun.file(path).json()).rows;
+    expect(rows.map((d) => d.bookingId).filter((id) => id.startsWith("n"))).toEqual(["n0"]);
+    expect(rows).toHaveLength(301);
+  }, 30_000);
 
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {
     const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });

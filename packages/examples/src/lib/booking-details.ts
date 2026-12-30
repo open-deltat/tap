@@ -220,13 +220,31 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
+/**
+ * A row this version cannot read, by a newer one that ran on this file before a rollback. Shown to
+ * nobody here and written back as it is, because the newer version comes back for it.
+ */
+interface Unread {
+  readonly unread: unknown;
+}
+type Kept = BookingDetails | Unread;
+const isRead = (row: Kept): row is BookingDetails => !("unread" in row);
+
+/** The two things a row is erased by. */
+const saidIn = (row: unknown): { readonly bookingId?: unknown; readonly email?: unknown } => (typeof row === "object" && row !== null ? row : {});
+
 /** Null where there is nothing that can be read. */
-function load(path: string): Map<string, BookingDetails> | null {
+function load(path: string): Map<string, Kept> | null {
   try {
     if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows) ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }])) : null;
+    const stored: unknown = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
+    if (!Array.isArray(stored)) return null;
+    const rows = stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }] as const);
+    // Under the same key in every process and after every reading, so that one erased here is not taken
+    // over again from what another process wrote. Two with one booking id both stay.
+    const unread = Map.groupBy(stored.filter((d) => !isDetails(d)), (d) => String(saidIn(d).bookingId ?? JSON.stringify(d)));
+    return new Map<string, Kept>([...rows, ...[...unread].flatMap(([id, same]) => same.map((d, n) => [`unread ${n} ${id}`, { unread: d }] as const))]);
   } catch {
     return null;
   }
@@ -236,15 +254,14 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const shared = sharedRows<BookingDetails>(path, { read: () => load(path), content: (rows) => ({ version: 1, rows: [...rows.values()] }) });
-  const save = shared.write;
-  const remove = (ids: ReadonlySet<string>): number => {
-    const rows = shared.now();
-    const next = new Map([...rows].filter(([id]) => !ids.has(id)));
-    const gone = rows.size - next.size;
-    if (gone > 0) save(next);
-    return gone;
-  };
+  const shared = sharedRows<Kept>(path, {
+    read: () => load(path),
+    content(rows) {
+      const all = [...rows.values()];
+      return { version: 1, rows: [...all.filter(isRead), ...all.flatMap((row) => (isRead(row) ? [] : [row.unread]))] };
+    },
+  });
+  const readable = (): BookingDetails[] => [...shared.now().values()].filter(isRead);
 
   return {
     async put(...details) {
@@ -252,42 +269,49 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       const rows = shared.now();
       const added = details.filter((d) => !rows.has(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
-      if (added.length > 0 && rows.size + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
-      save(new Map([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
+      // Those that cannot be read don't count: after a rollback nobody could book otherwise.
+      if (added.length > 0 && readable().length + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      shared.write(new Map<string, Kept>([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
     },
     async get(bookingId) {
-      return shared.now().get(bookingId);
+      const row = shared.now().get(bookingId);
+      return row && isRead(row) ? row : undefined;
     },
     async forCalendar(calendarId) {
-      return [...shared.now().values()].filter((d) => d.calendarId === calendarId);
+      return readable().filter((d) => d.calendarId === calendarId);
     },
     async forCalendars(calendarIds) {
       const wanted = new Set(calendarIds);
-      return [...shared.now().values()].filter((d) => wanted.has(d.calendarId));
+      return readable().filter((d) => wanted.has(d.calendarId));
     },
     async oldEntries() {
-      return [...shared.now().values()].filter((d) => d.oldEntry !== undefined);
+      return readable().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      return [...shared.now().values()].filter((d) => d.account === account);
+      return readable().filter((d) => d.account === account);
     },
     async erase(match) {
-      if ("bookingId" in match) return remove(new Set([match.bookingId].flat()));
-      const theirs = [...shared.now().values()].filter((d) => sameEmail(d.email, match.email));
-      if (theirs.length === 0) return 0;
+      const ids = "bookingId" in match ? new Set<unknown>([match.bookingId].flat()) : null;
+      const isMeant = (row: Kept): boolean => {
+        const { bookingId, email } = saidIn(isRead(row) ? row : row.unread);
+        return "email" in match ? typeof email === "string" && sameEmail(email, match.email) : ids?.has(bookingId) === true;
+      };
+      // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
+      const meant = [...shared.now()].filter(([, row]) => isMeant(row));
+      if (meant.length === 0) return 0;
       const next = new Map(shared.now());
-      for (const d of theirs) {
-        if (d.oldEntry) next.set(d.bookingId, { ...d, name: "Text deleted", email: null, note: null });
-        else next.delete(d.bookingId);
+      for (const [key, row] of meant) {
+        if ("email" in match && isRead(row) && row.oldEntry) next.set(key, { ...row, name: "Text deleted", email: null, note: null });
+        else next.delete(key);
       }
-      save(next);
-      return theirs.length;
+      shared.write(next);
+      return meant.length;
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
-      const calendars = [...new Set([...shared.now().values()].map((d) => d.calendarId))];
+      const calendars = [...new Set(readable().map((d) => d.calendarId))];
       const live = new Map(await Promise.all(calendars.map(async (c) => [c, await liveIds(c).catch(() => null)] as const)));
-      const orphans = [...shared.now().values()]
+      const orphans = readable()
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
           if (d.oldEntry) return d.oldEntry.end < cutoff;
@@ -295,7 +319,10 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })
         .map((d) => d.bookingId);
-      return remove(new Set(orphans));
+      if (orphans.length === 0) return 0;
+      const gone = new Set(orphans);
+      shared.write(new Map([...shared.now()].filter(([key]) => !gone.has(key))));
+      return gone.size;
     },
   };
 }
