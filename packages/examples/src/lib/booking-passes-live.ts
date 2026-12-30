@@ -1,3 +1,4 @@
+import { canonicalPrincipalId } from "./auth-config";
 import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { openBookingPassStore } from "./booking-passes";
@@ -19,7 +20,7 @@ const PASS_LOOKUPS_PER_HOUR = 120;
 export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ??= createBookingPassService({
   dt: dtPublic,
   registry: publicRegistry,
-  store: openBookingPassStore(process.env.BOOKING_PASSES_PATH?.trim() || "./data/booking-passes.json"),
+  store: openBookingPassStore(process.env.BOOKING_PASSES_PATH?.trim() || "./data/booking-passes.json", { canonicalAccount: (account) => canonicalPrincipalId(account) }),
   details: bookingDetails,
   lookups: createRateLimiter({ limit: PASS_LOOKUPS_PER_HOUR, windowMs: 3_600_000 }),
   notify: ownerNotifier,

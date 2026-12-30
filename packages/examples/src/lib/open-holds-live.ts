@@ -1,3 +1,4 @@
+import { canonicalPrincipalId } from "./auth-config";
 import { openOpenHolds, type OpenHolds } from "./open-holds";
 
 // The one process-wide record of open holds, on the data volume beside the registry. On globalThis for
@@ -5,5 +6,6 @@ import { openOpenHolds, type OpenHolds } from "./open-holds";
 const shared = globalThis as typeof globalThis & { __deltatOpenHolds?: OpenHolds };
 
 export const openHolds: OpenHolds = (shared.__deltatOpenHolds ??= openOpenHolds(
-  process.env.OPEN_HOLDS_PATH?.trim() || "./data/open-holds.json"
+  process.env.OPEN_HOLDS_PATH?.trim() || "./data/open-holds.json",
+  { canonicalAccount: (account) => canonicalPrincipalId(account) }
 ));

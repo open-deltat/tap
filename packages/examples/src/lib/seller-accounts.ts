@@ -21,14 +21,17 @@ export interface SellerAccountStore {
   save(account: SellerAccount): void;
 }
 
-export function openSellerAccountStore(path: string): SellerAccountStore {
+/** `canonicalAccount` maps a stored owner to the one id that person has now (auth-config.ts canonicalPrincipalId). */
+export function openSellerAccountStore(path: string, { canonicalAccount = (account) => account }: { canonicalAccount?: (account: string) => string } = {}): SellerAccountStore {
   // A damaged file throws. Read as empty, it would make every paid calendar free without a word.
   const rows = new Map(
     existsSync(path)
       ? z
           .object({ rows: z.array(SellerAccount) })
           .parse(JSON.parse(readFileSync(path, "utf-8")))
-          .rows.map((a) => [a.owner, a])
+          // Two rows of one person: the one Stripe has finished with goes last, and so is the one kept.
+          .rows.toSorted((a, b) => Number(a.status !== "new") - Number(b.status !== "new"))
+          .map((a) => [canonicalAccount(a.owner), { ...a, owner: canonicalAccount(a.owner) }])
       : []
   );
   return {

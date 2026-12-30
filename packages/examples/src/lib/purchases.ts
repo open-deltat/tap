@@ -79,9 +79,17 @@ function load(path: string): Purchase[] {
   return z.object({ rows: z.array(Purchase) }).parse(JSON.parse(readFileSync(path, "utf-8"))).rows;
 }
 
-export function openPurchaseStore(path: string, opts?: { now?: () => number }): PurchaseStore {
+export function openPurchaseStore(
+  path: string,
+  opts?: {
+    now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    canonicalAccount?: (account: string) => string;
+  }
+): PurchaseStore {
   const now = opts?.now ?? Date.now;
-  const kept = { rows: new Map(load(path).map((p) => [p.id, p])) };
+  const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
+  const kept = { rows: new Map(load(path).map((p) => [p.id, { ...p, account: canonicalAccount(p.account) }])) };
   const where = (matches: (p: Purchase) => boolean): Purchase[] => [...kept.rows.values()].filter(matches);
 
   // On the disk before the next step runs, and by rename, so a crash leaves the old file or the new one.

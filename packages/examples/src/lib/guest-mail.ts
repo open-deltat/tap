@@ -219,6 +219,24 @@ const Stored = z.object({
 });
 type Stored = z.infer<typeof Stored>;
 
+/**
+ * What is stored, with the ids its people have now. Two rows of one person become one, and what they
+ * chose or confirmed wins over what every new account starts with. The daily counts in `used` keep the
+ * old ids, so they start over once.
+ */
+function withAccounts(stored: Stored, canonicalAccount: (account: string) => string): Stored {
+  const one = (rows: readonly Account[]): Account => ({
+    email: rows.findLast((a) => a.email !== NEW_ACCOUNT.email)?.email ?? NEW_ACCOUNT.email,
+    when: rows.findLast((a) => a.when !== NEW_ACCOUNT.when)?.when ?? NEW_ACCOUNT.when,
+  });
+  const people = Map.groupBy(Object.entries(stored.accounts), ([account]) => canonicalAccount(account));
+  return {
+    ...stored,
+    rows: stored.rows.map((r) => (r.reader.who === "owner" ? { ...r, reader: { ...r.reader, owner: canonicalAccount(r.reader.owner) } } : r)),
+    accounts: Object.fromEntries([...people].map(([account, rows]) => [account, one(rows.map(([, a]) => a))])),
+  };
+}
+
 type Text = Pick<Mail, "subject" | "text" | "calendarFile">;
 const asText = (paragraphs: readonly (string | false)[]) => `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`;
 
@@ -344,15 +362,17 @@ export function openGuestMail(
     /** The address an account was made with, on a site that signs people in by itself and checks none. */
     readonly typedAddressOf?: (account: string) => string | null;
     readonly now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    readonly canonicalAccount?: (account: string) => string;
   }
 ): GuestMail {
-  const { server, dt, site, typedAddressOf = () => null } = deps;
+  const { server, dt, site, typedAddressOf = () => null, canonicalAccount = (account) => account } = deps;
   const now = deps.now ?? Date.now;
   const load = (): Stored => {
     const empty = { rows: [], sent: [], accounts: {}, used: {} };
     if (!existsSync(path)) return empty;
     try {
-      return Stored.parse(JSON.parse(readFileSync(path, "utf-8")));
+      return withAccounts(Stored.parse(JSON.parse(readFileSync(path, "utf-8"))), canonicalAccount);
     } catch {
       // Put aside, because a site that takes no bookings is worse than messages that wait for a person.
       renameSync(path, `${path}.unreadable`);
