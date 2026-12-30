@@ -43,6 +43,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     revokePasses: (owner, calendarId) => passes.revokeAllOn(owner, calendarId),
     payments: meetings.payments,
     meetings: meetings.service,
+    cancelling: meetings.cancelling,
     details: meetings.details,
     mail: meetings.mail,
     now: () => meetings.clock.now,

@@ -12,7 +12,7 @@ const THREE = ["seat1", "seat2", "seat3"];
 /** The cinema of the fixtures, with nobody taking cards. */
 function free() {
   const f = setupPurchases();
-  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, mail: f.mail };
+  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail };
   const mine = { ...deps, meetings: f.service, notify: async (n: (typeof f.notices)[number]) => void f.notices.push(n), now: () => f.clock.now };
   const hold = (ids: readonly string[], account: string | null = ANNA, at = T) => f.holdSeats(f.payments, ids, account, at);
   const book = async (ids: readonly string[], account = ANNA) => {
@@ -85,6 +85,37 @@ describe("booked together", () => {
     expect(await f.details.forAccount(ANNA)).toEqual([]);
   });
 
+  test("who booked is written for all of them in one step", async () => {
+    const f = free();
+    const puts: string[][] = [];
+    const details = { ...f.details, put: async (...rows: Parameters<typeof f.details.put>) => (puts.push(rows.map((r) => r.calendarId)), f.details.put(...rows)) };
+    const held = await f.hold(THREE);
+    if (!held.ok) throw new Error(held.error);
+    await commitHold({ ...f.deps, details }, "seat1", held.value.holdId, "Anna Example", null, ANNA);
+    expect(puts).toEqual([THREE]);
+  });
+
+  test("cancelling leaves no table booked when only one of the group's rows is left", async () => {
+    const f = free();
+    await f.book(THREE);
+    const [kept, ...lost] = await f.details.forAccount(ANNA);
+    for (const { bookingId } of lost) await f.details.erase({ bookingId });
+    expect(await cancelMyBooking(f.mine, ANNA, kept?.bookingId ?? "")).toEqual({ ok: true, value: null });
+    expect(await f.booked()).toEqual([]);
+  });
+
+  test("the site dies among the cancels: the guest was told cancelled, and the next start makes it so", async () => {
+    const f = free();
+    await f.book(THREE);
+    const [first] = await f.booked();
+    f.state.cancelFails = "not_sent";
+    expect(await cancelMyBooking(f.mine, ANNA, first?.id ?? "")).toEqual({ ok: true, value: null });
+    expect(await f.booked()).toHaveLength(3);
+    f.state.cancelFails = null;
+    await f.cancelling.finish();
+    expect(await f.booked()).toEqual([]);
+  });
+
   test("the owner sees who sits together, and cancelling one seat cancels the group and nobody else", async () => {
     const f = free();
     await f.book(["seat1", "seat2"]);
@@ -124,7 +155,7 @@ describe("paid together", () => {
     expect(await payments.view(ANNA, holdId)).toMatchObject({ ok: true, value: { title: "Screen 1, SEAT11, SEAT1, SEAT12", amountCents: PRICE + 3_000, status: { kind: "paid" } } });
     expect(await f.books()).toEqual({ charged: 1, reserved: 0, bookings: 3 });
 
-    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, notify: async () => {}, mail: f.mail, now: () => f.clock.now };
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, notify: async () => {}, mail: f.mail, now: () => f.clock.now };
     const list = await listMyBookings(deps, ANNA);
     expect(list).toMatchObject({ ok: true, value: [{ paid: { amountCents: PRICE + 3_000 } }] });
     const [last] = await f.dt.bookings.get("seat12");
@@ -160,7 +191,7 @@ describe("paid together", () => {
       await before.settleAll();
       const { payments } = f.server(kill);
       const [middle] = await f.dt.bookings.get("seat2");
-      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "cinema", owner: BEN, bookingId: middle?.id ?? "" });
+      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "cinema", owner: BEN, bookingId: middle?.id ?? "" });
       await payments.settleAll();
     });
     expect(ends.length).toBeGreaterThan(8);

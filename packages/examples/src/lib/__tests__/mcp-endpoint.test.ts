@@ -42,6 +42,7 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
       details: meetings.details,
       payments: { ...meetings.payments, start: async () => ({ ok: false, error: "Nobody takes cards here." }) },
       meetings: meetings.service,
+      cancelling: meetings.cancelling,
       notify: async (n) => void meetings.notices.push(n),
       mail: meetings.mail,
       holdBudget: createHoldBudget(),

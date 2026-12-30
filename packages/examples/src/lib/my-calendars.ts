@@ -18,6 +18,7 @@ import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { BookingDetailsStore } from "./booking-details";
+import type { Cancelling } from "./cancelling";
 import { keepOwnerAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
@@ -58,6 +59,7 @@ export interface MyCalendarsDeps {
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
   meetings: Pick<MeetingService, "bookingCancelled">;
+  cancelling: Pick<Cancelling, "cancel">;
   details: BookingDetailsStore;
   mail: GuestNotes & Pick<GuestMail, "owners">;
   /** Left out: everybody signed in may. Somebody's own site lets only its owners (accounts-live.ts). */

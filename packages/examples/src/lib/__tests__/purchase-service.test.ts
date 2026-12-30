@@ -184,7 +184,7 @@ describe("attacks", () => {
       for (let i = 0; i < delay; i += 1) await Bun.sleep(0);
       const booking = (await f.dt.bookings.get("court"))[0];
       if (booking) {
-        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
+        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
       }
       await charging;
       await payments.settleAll();
@@ -231,7 +231,7 @@ describe("deltat answers late, twice or never", () => {
     const charging = payments.settleAll();
     await Bun.sleep(5);
     const [booking] = await f.dt.bookings.get("court");
-    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
+    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
     gate.resolve();
     expect((await cancel).ok).toBe(true);
     await charging;
@@ -268,6 +268,7 @@ describe("cancelling", () => {
     details: f.details,
     meetings: f.service,
     payments,
+    cancelling: f.cancelling,
     notify: async (n: (typeof f.notices)[number]) => {
       f.notices.push(n);
     },
@@ -340,7 +341,7 @@ describe("cancelling", () => {
     const { payments } = f.server();
     const first = await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
-    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail };
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail };
     expect((await cancelOwnedBooking(deps, { id: "court", owner: OWNER, bookingId: first.bookingId })).ok).toBe(false);
     expect((await cancelOwnedBooking(deps, { id: "court", owner: BEN, bookingId: first.bookingId })).ok).toBe(true);
     await payments.settleAll();
@@ -386,7 +387,7 @@ describe("the server dies", () => {
     const ends = await dieEverywhere(async (f, kill) => {
       const { bookingId } = await f.paid(f.server().payments);
       const { payments } = f.server(kill);
-      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId });
+      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId });
       await payments.settleAll();
     });
     expect(ends.length).toBeGreaterThan(8);

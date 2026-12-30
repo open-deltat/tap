@@ -19,6 +19,7 @@ function setup() {
     details,
     meetings,
     payments,
+    cancelling: fixture.cancelling,
     notify: async (n) => {
       notices.push(n);
     },

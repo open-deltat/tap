@@ -6,8 +6,8 @@ import { ANNA, BEN, MIN, NOW, OWNER, T, annaContact, setupMeetings } from "./mee
 
 function setup() {
   const fixture = setupMeetings();
-  const { dt, registry, details, payments, mail, service: meetings, state } = fixture;
-  const deps = { dt, registry, details, payments, meetings, mail, now: () => NOW };
+  const { dt, registry, details, payments, cancelling, mail, service: meetings, state } = fixture;
+  const deps = { dt, registry, details, payments, cancelling, meetings, mail, now: () => NOW };
   const cancel = (bookingId: string, owner = OWNER) => cancelOwnedBooking(deps, { id: "cal1", owner, bookingId });
   /** A meeting Anna asked for and the owner approved. */
   const approved = async () => {

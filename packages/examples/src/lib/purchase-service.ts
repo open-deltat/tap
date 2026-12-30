@@ -202,18 +202,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         // then it finds the payment too.
         if (p.booker) {
           const { name, email } = p.booker;
-          for (const booked of [{ bookingId, calendarId: p.calendarId }, ...p.more]) {
-            await details.put({
-              bookingId: booked.bookingId,
-              calendarId: booked.calendarId,
-              account: p.account,
-              name,
-              email,
-              note: null,
-              source: "web",
-              createdAt: now(),
-            });
-          }
+          const who = { account: p.account, name, email, note: null, source: "web", createdAt: now() } as const;
+          await details.put(...[{ bookingId, calendarId: p.calendarId }, ...p.more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who })));
         }
         if (await provider().charge(p.seller, paymentId)) {
           // Before "paid", which forgets the address. Run again after a crash, it is still one message.

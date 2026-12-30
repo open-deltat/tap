@@ -18,6 +18,7 @@ import type { WeekHours } from "../src/examples/builder/schedule";
 import { PICK_FROM_PLAN, commitHold, holdSlot, holdTogether, openTime, releaseHold } from "../src/lib/bookable-service";
 import { offeredTimes, timesIn } from "../src/lib/offered-times";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
+import { openCancelling } from "../src/lib/cancelling";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
 import { openBookingPassStore } from "../src/lib/booking-passes";
 import { MAX_READS, searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
@@ -115,13 +116,15 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const openHolds = openOpenHolds(file("holds"));
   const passStore = openBookingPassStore(file("passes"), { now });
   const requests = openMeetingRequestStore(file("requests"), { now });
+  const cancelFile = file("cancelling");
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
-    const booking = { dt, registry, openHolds, details, payments: noPayments, mail: noGuestMail };
+    const cancelling = openCancelling(cancelFile, { dt });
+    const booking = { dt, registry, openHolds, details, payments: noPayments, cancelling, mail: noGuestMail };
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
     const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestMail, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);
@@ -135,7 +138,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, cancelling, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;
@@ -355,7 +358,9 @@ describe.skipIf(!enabled)("many at once", () => {
         await cancelMyBooking(s.over(dt).mine, ANNA, the(mine, "a booking").id);
       },
       async () => {
-        // Whatever is left is still one entry, and cancelling it once more ends it.
+        // The next start goes on where it stopped: all of them are gone, or none was touched.
+        await s.over(s.dt).booking.cancelling.finish();
+        expect([0, 3]).toContain(await count());
         for (const b of must(await listMyBookings(s.mine, ANNA))) must(await cancelMyBooking(s.mine, ANNA, b.id));
         expect(await count()).toBe(0);
       }

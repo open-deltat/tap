@@ -13,6 +13,7 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
@@ -365,6 +366,13 @@ async function settlePayments(): Promise<void> {
   setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
 }
 void settlePayments();
+
+// Groups of tables or seats whose cancel a restart, or an outage of deltat, left halfway.
+async function finishCancels(): Promise<void> {
+  await cancelling.finish().catch((err: unknown) => console.error(`cancels could not be finished: ${String(err)}`));
+  setTimeout(() => void finishCancels(), SETTLE_EVERY_MS);
+}
+void finishCancels();
 
 // Messages to guests that a restart, or a mail server that was down, left waiting.
 async function sendGuestMail(): Promise<void> {

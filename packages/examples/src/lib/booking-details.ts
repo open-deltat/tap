@@ -43,7 +43,8 @@ export interface BookingDetails {
 type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
 
 export interface BookingDetailsStore {
-  put(details: BookingDetails): Promise<void>;
+  /** All of these or none, so nobody has half of what was booked in one go. */
+  put(...details: BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
@@ -179,9 +180,9 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
   };
 
   return {
-    async put(details) {
-      if (!rows.has(details.bookingId) && rows.size >= MAX_ROWS) throw new Error("Too many booking details are stored right now.");
-      rows.set(details.bookingId, details);
+    async put(...details) {
+      if (rows.size + details.filter((d) => !rows.has(d.bookingId)).length > MAX_ROWS) throw new Error("Too many booking details are stored right now.");
+      details.forEach((d) => rows.set(d.bookingId, d));
       flush();
     },
     async get(bookingId) {

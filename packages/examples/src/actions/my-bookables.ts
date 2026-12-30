@@ -3,6 +3,7 @@
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { cancelling } from "../lib/cancelling-live";
 import { OWNER_MAIL, type OwnerMail, type OwnerSetting } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
 import { meetings } from "../lib/meetings";
@@ -29,7 +30,7 @@ import { getSessionPrincipal } from "../lib/auth-session";
 // Saving availability expands a week into rules; cap it so a script cannot hammer replaceOpenHours.
 const perPrincipalSaves = createRateLimiter({ limit: 120, windowMs: 3_600_000 });
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, payments, meetings, mail: guestMail };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, payments, meetings, cancelling, mail: guestMail };
 
 async function owner(): Promise<string | null> {
   return (await getSessionPrincipal())?.principalId ?? null;

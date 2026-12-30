@@ -1,6 +1,6 @@
 import { expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
 import { bookedTogether, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
-import { cancelForSure } from "./commit-outcome";
+import type { Cancelling } from "./cancelling";
 import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
@@ -344,6 +344,7 @@ export async function cancelOwnedBooking(
     details: BookingDetailsStore;
     payments: Pick<Purchases, "refundBooking" | "paidFor">;
     meetings: Pick<MeetingService, "bookingCancelled">;
+    cancelling: Pick<Cancelling, "cancel">;
     mail: GuestNotes;
   },
   input: { id: string; owner: string; bookingId: string }
@@ -362,9 +363,9 @@ export async function cancelOwnedBooking(
   try {
     // Written down first, so a booking that was paid for is never gone without its refund.
     const refund = await deps.payments.refundBooking(booking);
-    const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
+    const gone = await deps.cancelling.cancel(together);
     // With a refund written down the cancel is certain: it is tried again until deltat answers.
-    if (refund === "not_paid" && !gone.every((yes) => yes)) {
+    if (refund === "not_paid" && !gone) {
       return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
     }
     deps.meetings.bookingCancelled(input.bookingId);

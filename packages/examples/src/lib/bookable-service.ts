@@ -402,7 +402,7 @@ export async function commitHold(
     const { bookingId } = outcome;
     // A failed write loses the person on the owner's side, never the booking they were told about.
     const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now() } as const;
-    await Promise.all([{ bookingId, calendarId: id }, ...more].map((b) => deps.details.put({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }).catch(() => {})));
+    await deps.details.put(...[{ bookingId, calendarId: id }, ...more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }))).catch(() => {});
     return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title, mailed: message.willSend } };
   } finally {
     message.done();

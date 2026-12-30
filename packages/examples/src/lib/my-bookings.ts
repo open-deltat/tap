@@ -1,8 +1,8 @@
 import type { DeltaT } from "@open-deltat/client";
 import { bookedTogether, type BookingDetailsStore, type BookingSource } from "./booking-details";
-import { cancelForSure } from "./commit-outcome";
+import type { Cancelling } from "./cancelling";
 import { noGuestNotes, tellOwner, type GuestNotes } from "./guest-mail";
-import { nameTogether, type BookableRegistry } from "./public-bookables";
+import { nameTogether, resourceIdsOf, type BookableRegistry } from "./public-bookables";
 import type { Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
 import type { Notifier } from "./notify";
@@ -19,6 +19,7 @@ export interface MyBookingsDeps {
   details: BookingDetailsStore;
   meetings: Pick<MeetingService, "bookingCancelled">;
   payments: Pick<Purchases, "paidFor" | "refundBooking">;
+  cancelling: Pick<Cancelling, "cancel">;
   notify: Notifier;
   mail: GuestNotes;
   now: () => number;
@@ -79,9 +80,6 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
 /**
  * Cancel a booking the account made, and all that was booked in one go with it. Safe to repeat: a
  * booking that is already gone counts as cancelled, and two cancels at once tell the owner once.
- *
- * deltat cancels one booking at a time. If the server dies among several unpaid ones, the rest still
- * stand, are still in the person's list and can be cancelled there.
  */
 export async function cancelMyBooking(deps: MyBookingsDeps, account: string, bookingId: string): Promise<Outcome<null>> {
   const details = await deps.details.get(bookingId);
@@ -90,8 +88,11 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
 
   const failed = { ok: false, error: "We could not cancel that booking. Try again in a moment." } as const;
 
-  const calendars = [...new Set((await deps.details.forAccount(account)).map((d) => d.calendarId))];
-  const kept = await deps.dt.bookings.getMany(calendars).catch(() => null);
+  const record = deps.registry.get(details.calendarId);
+  // The whole place, and not only the tables in this account's rows: the label in deltat says what was
+  // booked together, so a row that is missing leaves no table booked behind.
+  const place = record?.partOf ? deps.registry.get(record.partOf) : record;
+  const kept = await deps.dt.bookings.getMany(place ? resourceIdsOf(place) : [details.calendarId]).catch(() => null);
   if (kept === null) return failed;
   const all = Object.values(kept).flat();
   const booking = all.find((b) => b.id === bookingId);
@@ -101,7 +102,6 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   if (startsAt !== undefined && startsAt <= deps.now()) {
     return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
   }
-  const record = deps.registry.get(details.calendarId);
   const calendarIds = together.map((b) => b.resourceId);
   const what = nameTogether(deps.registry, calendarIds);
   const message =
@@ -115,11 +115,11 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   // Written down first, so a booking that was paid for is never gone without its refund.
   const cancelled = async () => {
     const refund = await deps.payments.refundBooking(booking ?? { id: bookingId });
-    return { refund, gone: await Promise.all(together.map((b) => cancelForSure(deps.dt, b))) };
+    return { refund, gone: await deps.cancelling.cancel(together) };
   };
   const { refund, gone } = await cancelled().finally(message.done);
   // With a refund written down the cancel is certain: it is tried again until deltat answers.
-  if (refund === "not_paid" && !gone.every((yes) => yes)) return failed;
+  if (refund === "not_paid" && !gone) return failed;
 
   if (details.source === "meeting_request") deps.meetings.bookingCancelled(bookingId);
   // Last, because the rows are what lets the account try again. Whoever removes the row of the lowest

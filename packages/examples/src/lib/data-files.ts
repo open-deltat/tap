@@ -13,6 +13,7 @@ const DATA_FILES = {
   ACCOUNTS_PATH: "./data/accounts.json",
   BOOKING_DETAILS_PATH: "./data/booking-details.json",
   BOOKING_PASSES_PATH: "./data/booking-passes.json",
+  CANCELLING_PATH: "./data/cancelling.json",
   GUEST_MAIL_PATH: "./data/guest-mail.json",
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
   LISTING_KEY_PATH: "./data/listing-key.json",

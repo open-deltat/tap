@@ -38,6 +38,7 @@ import {
 import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
+import { openCancelling } from "../src/lib/cancelling";
 import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "../src/lib/my-bookings";
 import { noGuestNotes, type GuestNotes } from "../src/lib/guest-mail";
 import { deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
@@ -320,6 +321,7 @@ describe.skipIf(!enabled)("a person's own bookings", () => {
     const notices: OwnerNotice[] = [];
     const deps: MyBookingsDeps = {
       ...d(),
+      cancelling: openCancelling(join(scratchDir, `cancelling-${randomUUID()}.json`), d()),
       meetings: { bookingCancelled: () => {} },
       notify: async (n) => {
         notices.push(n);

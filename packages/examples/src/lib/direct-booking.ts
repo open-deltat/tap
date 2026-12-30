@@ -28,6 +28,7 @@ export interface DirectBookingDeps extends HoldDeps {
   details: BookingDetailsStore;
   payments: Pick<Purchases, "takesPayment" | "start" | "paidFor" | "refundBooking">;
   meetings: MyBookingsDeps["meetings"];
+  cancelling: MyBookingsDeps["cancelling"];
   notify: MyBookingsDeps["notify"];
   mail: GuestNotes;
   holdBudget: (caller: HoldCaller) => HoldVerdict;

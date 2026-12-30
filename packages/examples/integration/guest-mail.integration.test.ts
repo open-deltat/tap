@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { DeltaT } from "@open-deltat/client";
 import { commitHold, holdSlot, holdTogether } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
+import { openCancelling } from "../src/lib/cancelling";
 import { openGuestMail } from "../src/lib/guest-mail";
 import type { Mail } from "../src/lib/mail-server";
 import { cancelMyBooking } from "../src/lib/my-bookings";
@@ -46,7 +47,7 @@ async function restaurant() {
   const sent: Mail[] = [];
   /** Over the file on the disk, so a second one is the site after a restart. */
   const outbox = (now = Date.now) => openGuestMail(mailFile, { dt, site: null, now, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
-  const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: outbox(), meetings: { bookingCancelled: () => {} } };
+  const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, cancelling: openCancelling(file("cancelling"), { dt }), mail: outbox(), meetings: { bookingCancelled: () => {} } };
   const calendars = createMyCalendars({ ...deps, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const { id } = must(

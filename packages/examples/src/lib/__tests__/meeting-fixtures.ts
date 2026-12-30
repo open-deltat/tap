@@ -9,6 +9,7 @@ import { openMeetingRequestStore, type RequestContact } from "../meeting-request
 import { createMeetingService } from "../meeting-request-service";
 import type { OwnerNotice } from "../notify";
 import { openBookingDetailsStore } from "../booking-details";
+import { openCancelling } from "../cancelling";
 import { openOpenHolds } from "../open-holds";
 
 // Shared by the meeting-request tests: a calendar that takes requests, a fake deltat that records
@@ -268,7 +269,8 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
   const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
-  return { registry, store, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, payments: noPayments };
+  const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, now: () => clock.now });
+  return { registry, store, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, cancelling, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */
