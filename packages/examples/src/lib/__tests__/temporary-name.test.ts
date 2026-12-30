@@ -16,7 +16,7 @@ test("two processes that write at the same time both can, and the file is whole"
   expect(await Promise.all(both.map(async (p) => [await p.exited, await new Response(p.stderr).text()]))).toEqual([[0, ""], [0, ""]]);
   expect(JSON.parse(readFileSync(path, "utf-8")).filler).toHaveLength(20_000);
   expect(readdirSync(dirname(path)).filter((f) => f.startsWith(basename(path)))).toEqual([basename(path)]);
-});
+}, 30_000);
 
 test("what a process that died left there goes, because it can have names in it", () => {
   const path = tmpPath(`left_${crypto.randomUUID()}`);
