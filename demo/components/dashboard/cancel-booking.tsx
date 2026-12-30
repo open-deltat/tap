@@ -4,11 +4,22 @@ import { cancelCalendarBooking } from "@open-deltat/examples/actions/my-bookable
 import { AskFirst } from "./ask-first";
 
 /** Cancels a booking on the owner's calendar. */
-export function CancelBooking({ calendarId, bookingId, onCancelled }: { calendarId: string; bookingId: string; onCancelled: () => Promise<void> | void }) {
+export function CancelBooking({
+  calendarId,
+  bookingId,
+  alongWith = "",
+  onCancelled,
+}: {
+  calendarId: string;
+  bookingId: string;
+  /** The names of what was booked in one go with it, and goes with it. */
+  alongWith?: string;
+  onCancelled: () => Promise<void> | void;
+}) {
   return (
     <AskFirst
       label="Cancel booking"
-      question="Cancel it for good? No message goes out, so tell them yourself."
+      question={`Cancel it for good${alongWith && `, with ${alongWith}`}? No message goes out, so tell them yourself.`}
       yes="Yes, cancel it"
       run={async () => {
         const result = await cancelCalendarBooking(calendarId, bookingId);

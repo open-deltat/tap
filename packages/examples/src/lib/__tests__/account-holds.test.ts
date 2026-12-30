@@ -65,6 +65,13 @@ describe("whose hold it is", () => {
     expect((await deps.details.get(first.value.bookingId))?.account).toBeNull();
     expect((await deps.details.get(second.value.bookingId))?.account).toBeNull();
   });
+
+  test("whoever was signed in finds the booking in their list, on a free calendar that takes visitors too", async () => {
+    const { deps, held, book } = setup();
+    const booked = await book("open", await held("open", 0, ANNA), ANNA);
+    if (!booked.ok) throw new Error(booked.error);
+    expect((await deps.details.get(booked.value.bookingId))?.account).toBe(ANNA);
+  });
 });
 
 describe("two open holds for each account", () => {
@@ -136,7 +143,7 @@ describe("a confirmation whose answer got lost", () => {
 
 describe("the record of open holds", () => {
   const hold = (over: Partial<OpenHold> = {}): OpenHold => ({
-    holdId: "h1", calendarId: "paid", start: T, end: at(1), expiresAt: 1_000, account: ANNA, ...over,
+    holdId: "h1", calendarId: "paid", start: T, end: at(1), expiresAt: 1_000, account: ANNA, more: [], ...over,
   });
 
   test("survives a restart, so a deploy neither loses a hold nor resets the limit", () => {
@@ -146,7 +153,7 @@ describe("the record of open holds", () => {
     before.open(hold({ holdId: "h2" }));
     const after = openOpenHolds(path, { now: () => 0 });
     expect(after.get("h1")).toEqual(hold());
-    expect(after.open(hold({ holdId: "h3" }))).toEqual({ ok: false, freeAt: 1_000 });
+    expect(after.open(hold({ holdId: "h3" }))).toEqual({ ok: false, why: "holds", freeAt: 1_000 });
   });
 
   test("forgets a hold the moment it runs out", () => {
@@ -157,7 +164,7 @@ describe("the record of open holds", () => {
     clock.now = 1_000;
     expect(holds.get("h1")).toBeUndefined();
     expect(holds.open(hold({ holdId: "h3", expiresAt: 3_000 }))).toEqual({ ok: true });
-    expect(holds.open(hold({ holdId: "h4", expiresAt: 3_000 }))).toEqual({ ok: false, freeAt: 2_000 });
+    expect(holds.open(hold({ holdId: "h4", expiresAt: 3_000 }))).toEqual({ ok: false, why: "holds", freeAt: 2_000 });
   });
 
   test("a damaged file starts empty: open holds must be placed again, none is handed to the wrong person", async () => {

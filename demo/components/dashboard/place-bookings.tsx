@@ -114,19 +114,22 @@ export function PlaceBookings({
   const openedNow = opened && at(opened);
   const list = opened ? onItem(view.bookings, opened.id).sort((a, b) => a.start - b.start) : [];
   const nameOf = new Map(floor.items.map((i) => [i.id, i.name]));
+  const namesOf = (ids: readonly string[]) => ids.map((id) => nameOf.get(id) ?? "").join(", ");
   const listed = (some: readonly LiveBooking[], { named }: { named: boolean }) => (
     <ul className="flex flex-col gap-3 text-sm">
-      {some.map((b) => (
+      {/* A group is one line, under the first of its tables. */}
+      {some.filter((b, i) => !some.slice(0, i).some((o) => o.start === b.start && o.alongWith.includes(b.resourceId))).map((b) => (
         <li key={b.id} className="flex flex-col gap-2 border-t border-dt-line pt-3">
           <div className="[overflow-wrap:anywhere]">
             <p className="font-medium tabular-nums text-dt-ink">
-              {named ? `${nameOf.get(b.resourceId) ?? ""}, ` : ""}
+              {named ? `${namesOf([b.resourceId, ...b.alongWith])}, ` : ""}
               {clock.format(b.start)} to {clock.format(b.end)}
             </p>
             <p className="text-dt-ink-2">{who(b)}</p>
+            {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
             {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
           </div>
-          <CancelBooking calendarId={place.id} bookingId={b.id} onCancelled={refresh} />
+          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} onCancelled={refresh} />
         </li>
       ))}
     </ul>

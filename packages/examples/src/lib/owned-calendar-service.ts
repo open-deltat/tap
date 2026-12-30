@@ -1,5 +1,6 @@
 import { expandRecurrence, type DeltaT } from "@open-deltat/client";
-import { withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { bookedTogether, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { cancelForSure } from "./commit-outcome";
 import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
@@ -350,24 +351,21 @@ export async function cancelOwnedBooking(
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
-  const find = () =>
-    deps.dt.bookings.getMany(resourceIdsOf(record)).then((all) => Object.values(all).flat().find((b) => b.id === input.bookingId));
-  const booking = await find();
+  const here = Object.values(await deps.dt.bookings.getMany(resourceIdsOf(record))).flat();
+  const booking = here.find((b) => b.id === input.bookingId);
   if (!booking) return { ok: false, error: "That booking is not on this calendar." };
   // Written down first, so a booking that was paid for is never gone without its refund.
   const refund = await deps.payments.refundBooking(booking);
-  // A cancel that reports an error may still have happened, so deltat is asked whether it did.
-  const stillThere = await deps.dt.bookings.cancel(input.bookingId).then(
-    () => undefined,
-    () => find().catch(() => null)
-  );
+  // What was booked and paid in one go goes in one go.
+  const together = bookedTogether(here, booking);
+  const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
   // With a refund written down the cancel is certain: it is tried again until deltat answers.
-  if (stillThere !== undefined && refund === "not_paid") {
+  if (refund === "not_paid" && !gone.every((yes) => yes)) {
     return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
   }
   deps.meetings.bookingCancelled(input.bookingId);
   // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
-  await deps.details.erase({ bookingId: input.bookingId }).catch(() => 0);
+  await Promise.all(together.map((b) => deps.details.erase({ bookingId: b.id }).catch(() => 0)));
   return { ok: true, value: null };
 }
 

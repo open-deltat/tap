@@ -7,7 +7,7 @@ import type { PurchaseDeps } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
-import { PAST_THE_HOLD_MS, PRICE, SELLER, killer, setupPurchases } from "./purchase-fixtures";
+import { PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
 
 // Nobody is charged without a booking, nobody books a paid time without paying, and a cancelled
 // booking always gives the money back, whoever attacks and wherever the server dies.
@@ -23,7 +23,7 @@ describe("paying for a held time", () => {
     expect(await f.books()).toEqual(ONE_SALE);
     expect(await payments.view(ANNA, holdId)).toEqual({
       ok: true,
-      value: { start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
+      value: { title: "Court 1", start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
     });
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
     expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
@@ -360,26 +360,6 @@ describe("cancelling", () => {
 });
 
 describe("the server dies", () => {
-  /** Every point where it can die, until a run survives. Then the restarted server settles what is left. */
-  async function dieEverywhere(run: (f: ReturnType<typeof setupPurchases>, kill: ReturnType<typeof killer>) => Promise<void>) {
-    const ends: { at: number; when: string; books: Awaited<ReturnType<ReturnType<typeof setupPurchases>["books"]>> }[] = [];
-    for (const when of ["before", "after"] as const) {
-      for (let at = 1; ; at += 1) {
-        const f = setupPurchases();
-        const kill = killer(at, when);
-        await run(f, kill).catch(() => undefined);
-        const { payments, purchases } = f.server();
-        await payments.settleAll();
-        f.clock.now += PAST_THE_HOLD_MS;
-        await payments.settleAll();
-        expect(purchases.unfinished()).toEqual([]);
-        ends.push({ at, when, books: await f.books() });
-        if (!kill.died()) break;
-      }
-    }
-    return ends;
-  }
-
   test("at any step of a payment: charged exactly when booked, and nothing left reserved", async () => {
     const ends = await dieEverywhere(async (f, kill) => {
       const { payments } = f.server(kill);

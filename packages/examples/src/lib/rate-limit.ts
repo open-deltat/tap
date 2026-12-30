@@ -10,7 +10,8 @@ export interface RateLimitVerdict {
 }
 
 export interface RateLimiter {
-  check(key: string): RateLimitVerdict;
+  /** `cost` is how much of the limit this takes. What is refused takes nothing. */
+  check(key: string, cost?: number): RateLimitVerdict;
   /** Live window count. Exists so the pruning behaviour is testable rather than assumed. */
   size(): number;
 }
@@ -39,17 +40,17 @@ export function createRateLimiter(opts: {
   };
 
   return {
-    check(key: string): RateLimitVerdict {
+    check(key: string, cost = 1): RateLimitVerdict {
       const at = now();
       prune(at);
 
       const window = windows.get(key);
       if (!window) {
-        windows.set(key, { start: at, count: 1 });
+        windows.set(key, { start: at, count: cost });
         return { allowed: true, retryAfterMs: 0 };
       }
-      if (window.count < limit) {
-        window.count += 1;
+      if (window.count + cost <= limit) {
+        window.count += cost;
         return { allowed: true, retryAfterMs: 0 };
       }
       return { allowed: false, retryAfterMs: window.start + windowMs - at };

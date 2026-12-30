@@ -14,8 +14,8 @@ import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 // book a calendar and the ones that book a table or seat on a plan.
 
 export interface Wanted extends Slot {
-  /** What is held: the calendar, or the table or seat on its plan. */
-  readonly id: string;
+  /** What is held: the calendar, or the tables or seats picked on its plan. */
+  readonly ids: readonly [string, ...string[]];
 }
 export interface Held extends Wanted {
   readonly holdId: string;
@@ -173,7 +173,7 @@ export function useHold({
   /** Hold this. Whatever the visitor held before is given back once the new hold stands. */
   const pick = (wanted: Wanted) => {
     start(async () => {
-      const result = await holdPublicSlot(wanted.id, wanted.start, wanted.end);
+      const result = await holdPublicSlot(wanted.ids, wanted.start, wanted.end);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         // Signing in is a way forward, so it is shown in place of the form, not flashed as a toast.
@@ -198,7 +198,7 @@ export function useHold({
   const confirm = () => {
     if (!held) return;
     start(async () => {
-      const result = await commitPublicHold(held.id, held.holdId, name.trim(), email.trim() || null);
+      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
@@ -225,7 +225,7 @@ export function useHold({
   const pay = (agreed: { amountCents: number; currency: string } | null) => {
     if (!held) return;
     start(async () => {
-      const result = await startPayment(held.id, held.holdId, name.trim(), email.trim() || null, agreed).catch(
+      const result = await startPayment(held.ids[0], held.holdId, name.trim(), email.trim() || null, agreed).catch(
         () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
       );
       if (!result.ok) {
@@ -237,18 +237,23 @@ export function useHold({
       dropHold();
       paying.current = true;
       // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
-      window.history.replaceState(null, "", `/b/${held.id}/payment/${held.holdId}`);
+      window.history.replaceState(null, "", `/b/${held.ids[0]}/payment/${held.holdId}`);
       window.location.assign(result.value.url);
     });
   };
 
+  /** Until what was let go has been read as free again, the page would show it as taken by somebody. */
+  const [lettingGo, setLettingGo] = useState(false);
   /** Give back what is held and start over. */
   const letGo = () => {
-    void giveBack();
+    if (outstanding.current) {
+      setLettingGo(true);
+      void giveBack().finally(() => setLettingGo(false));
+    }
     setHeld(null);
     setSignInFor(null);
     resetForm();
   };
 
-  return { held, signInFor, secondsLeft, pending, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
+  return { held, signInFor, secondsLeft, pending, lettingGo, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
 }

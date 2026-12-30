@@ -1,0 +1,58 @@
+import { expect, test } from "bun:test";
+import { createDirectBookings } from "../direct-booking";
+import { createHoldBudget } from "../hold-budget";
+import { ANNA, BEN, T } from "./meeting-fixtures";
+import { PRICE, setupPurchases } from "./purchase-fixtures";
+
+// An agent booking for its person where the owner takes cards. The free side is in mcp-endpoint.test.ts.
+
+function setup(bookingBase: string | null = "https://tap.test") {
+  const f = setupPurchases();
+  const { payments } = f.server();
+  const direct = createDirectBookings({
+    dt: f.dt,
+    registry: f.registry,
+    openHolds: f.openHolds,
+    details: f.details,
+    payments,
+    meetings: f.service,
+    notify: async () => {},
+    holdBudget: createHoldBudget(),
+    bookingBase,
+    now: () => f.clock.now,
+  });
+  const hold = async () => {
+    const held = await direct.hold(ANNA, { calendarId: "cinema", names: ["SEAT1", "seat2"], start: T });
+    if (!held.ok) throw new Error(held.error);
+    return held.value;
+  };
+  return { ...f, payments, direct, hold };
+}
+
+test("paid by card: one link for the sum, booked when it is paid, and cancelling pays it back", async () => {
+  const { cards, direct, hold, payments, books } = setup();
+  const held = await hold();
+  expect(held).toMatchObject({ totalCents: 2 * PRICE, paidByCard: true });
+  const toPay = await direct.book(ANNA, { holdId: held.holdId, name: "Anna", email: null });
+  if (!toPay.ok || toPay.value.kind !== "to_pay") throw new Error(JSON.stringify(toPay));
+  expect(await books()).toMatchObject({ bookings: 0 });
+  expect(await direct.list(ANNA)).toEqual({ ok: true, value: [] });
+
+  cards.pay(toPay.value.url);
+  await payments.settleAll();
+  const mine = await direct.list(ANNA);
+  if (!mine.ok) throw new Error(mine.error);
+  expect(mine.value).toMatchObject([{ paid: { amountCents: 2 * PRICE } }]);
+  await direct.cancel(ANNA, mine.value[0]?.id ?? "");
+  await payments.settleAll();
+  expect(await books()).toEqual({ charged: 0, reserved: 0, bookings: 0 });
+});
+
+test("somebody else's hold is not paid for or booked, and a server without an address takes no payment", async () => {
+  const other = setup();
+  const { holdId } = await other.hold();
+  expect((await other.direct.book(BEN, { holdId, name: "Ben", email: null })).ok).toBe(false);
+  const nowhere = setup(null);
+  expect((await nowhere.direct.book(ANNA, { holdId: (await nowhere.hold()).holdId, name: "Anna", email: null })).ok).toBe(false);
+  expect(await nowhere.books()).toEqual({ charged: 0, reserved: 0, bookings: 0 });
+});

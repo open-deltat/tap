@@ -16,9 +16,10 @@ export function refusalOf(error: string): Refusal {
   return { kind: "message", text: error };
 }
 
-/** A booking page opened on a day, or on one exact time. */
-export function bookingHref(id: string, on: { day: DayKey } | { at: number }): string {
-  return "day" in on ? `/b/${id}?day=${on.day}` : `/b/${id}?at=${on.at}`;
+/** A booking page opened on a day, or on one exact time, there also with more tables or seats picked. */
+export function bookingHref(id: string, on: { day: DayKey } | { at: number; more?: readonly string[] }): string {
+  if ("day" in on) return `/b/${id}?day=${on.day}`;
+  return `/b/${id}?at=${on.at}${on.more?.length ? `&more=${on.more.join(",")}` : ""}`;
 }
 
 /** Sign in, then come back to the same calendar or table, on the same day or time. */

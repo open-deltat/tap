@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { toast } from "sonner";
 import { CalendarCheck, Globe, Loader2, Minus, Plus, TriangleAlert } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
-import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { mostHeldAt, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
@@ -57,6 +58,12 @@ export function PlaceBooker({
   /** What is free, for the day it was read for. */
   const [read, setRead] = useState<{ day: DayKey; times: readonly PlaceTime[] } | null>(null);
   const [booked, setBooked] = useState<Held | null>(null);
+  const itemById = useMemo(() => new Map(floor.items.map((i) => [i.id, i])), [floor.items]);
+  /** What the visitor wants to book together, in the order they picked it. A link can bring some along. */
+  const [picks, setPicks] = useState<readonly string[]>(() =>
+    [...new Set([pickedId ?? "", ...(params.get("more") ?? "").split(",")])].filter((id) => itemById.has(id))
+  );
+  const most = mostHeldAt(floor.items.length);
 
   const largest = Math.max(...floor.items.map((i) => i.people));
   /** Rows of single seats, where two people take two seats and not one that is large enough. */
@@ -64,9 +71,15 @@ export function PlaceBooker({
   const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), seated ? 1 : largest));
   const fits = useMemo(() => floor.items.filter((i) => i.people >= people), [floor.items, people]);
 
-  const itemById = useMemo(() => new Map(floor.items.map((i) => [i.id, i])), [floor.items]);
-  const nameOf = (id: string) => itemById.get(id)?.name ?? "";
+  const itemsOf = (ids: readonly string[]) => ids.flatMap((id) => itemById.get(id) ?? []);
+  const namesOf = (ids: readonly string[]) => itemsOf(ids).map((i) => i.name).join(", ");
   const priceOf = (item: FloorItem) => item.priceCents ?? place.priceCents;
+  const totalOf = (ids: readonly string[]) => itemsOf(ids).reduce((sum, i) => sum + (priceOf(i) ?? 0), 0);
+  /** How many people fit at these together. Of single seats everybody sees how many there are. */
+  const seatsOf = (ids: readonly string[]) => {
+    const picked = itemsOf(ids);
+    return picked.some((i) => i.people > 1) ? `, ${picked.length > 1 ? "together for" : "for"} ${picked.reduce((sum, i) => sum + i.people, 0)}` : "";
+  };
   /** Nothing where it costs nothing: "Free" beside a table would read as "not taken". */
   const costOf = (item: FloorItem) => (priceOf(item) ? formatPrice(priceOf(item), place.currency) : null);
 
@@ -104,7 +117,16 @@ export function PlaceBooker({
     }
   }, [place.id, day]);
 
-  const hold = useHold({ pageId: place.id, prefill, signedIn, reload: load, onBooked: setBooked });
+  const hold = useHold({
+    pageId: place.id,
+    prefill,
+    signedIn,
+    reload: load,
+    onBooked: (done) => {
+      setBooked(done);
+      setPicks([]);
+    },
+  });
   const { held, signInFor, refresh } = hold;
 
   useEffect(() => {
@@ -129,7 +151,12 @@ export function PlaceBooker({
   const at = (ms: number) => `${longDay.format(pickerDateOf(dayKeyIn(ms, tz)))}, ${clock.format(ms)}`;
   const viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  const shownName = itemById.get(held?.id ?? signInFor?.id ?? "")?.name;
+  /** What the visitor holds is not free either, and neither is what they are just giving back. */
+  const settled = known && freeNow !== undefined && held === null && !hold.pending && !hold.lettingGo;
+  const picked = settled ? picks.filter((id) => freeNow.has(id)) : picks;
+  const lost = settled ? picks.filter((id) => !freeNow.has(id)) : [];
+
+  const shownName = itemById.get(picked.at(-1) ?? "")?.name;
   useEffect(() => {
     if (shownName !== undefined) keepInView(shownName);
   }, [shownName]);
@@ -142,16 +169,30 @@ export function PlaceBooker({
     setBooked(null);
     apply();
   };
-  const pick = (item: FloorItem) => {
-    if (!slot || hold.pending || held?.id === item.id) return;
+  /** Pick a table or seat, or put it back. Nothing is held until all are picked. */
+  const toggle = (item: FloorItem) => {
+    if (!slot || hold.pending) return;
+    const off = picked.includes(item.id);
+    if (!off && picked.length >= most) {
+      toast.info(`You can book ${most} here at once. For more, ask them directly.`);
+      return;
+    }
+    // Another choice, so what was held for the old one is given back.
+    hold.letGo();
     setBooked(null);
-    // From here on this time is meant, also when its last table is the one being held.
+    // From here on this time is meant, also when its last table is the one being picked.
     setChosen(slot.start);
-    hold.pick({ id: item.id, start: slot.start, end: slot.end });
+    setPicks(off ? picked.filter((id) => id !== item.id) : [...picked, item.id]);
+  };
+  const book = () => {
+    const [first, ...more] = picked;
+    if (!slot || !first) return;
+    setPicks(picked);
+    hold.pick({ ids: [first, ...more], start: slot.start, end: slot.end });
   };
 
   const toneOf = (item: FloorItem): ItemTone => {
-    if (held?.id === item.id || booked?.id === item.id) return "picked";
+    if (picked.includes(item.id) || booked?.ids.includes(item.id)) return "picked";
     if (!known) return "quiet";
     if (!freeNow?.has(item.id)) return "taken";
     return item.people >= people ? "free" : "quiet";
@@ -161,7 +202,7 @@ export function PlaceBooker({
       item.name,
       largest > 1 && `for ${item.people}`,
       costOf(item),
-      tone === "picked" ? "yours" : tone === "taken" ? "taken" : tone === "quiet" && known ? "too small" : tone === "free" && "free",
+      picked.includes(item.id) ? "picked" : tone === "picked" ? "yours" : tone === "taken" ? "taken" : known && "free",
     ]
       .filter(Boolean)
       .join(", ");
@@ -191,10 +232,9 @@ export function PlaceBooker({
   }
   if (open && open.byDay.size === 0) return <Notice>{noFreeTimesMessage(open.horizonDays)}</Notice>;
 
-  const offered = pickedId === null ? undefined : itemById.get(pickedId);
-  const offer = offered && !held && !booked && slot && freeNow?.has(offered.id) ? offered : null;
-  const heldItem = held && itemById.get(held.id);
-  const panelOpen = held !== null || signInFor !== null || booked !== null;
+  const picking = known && slot !== null && picked.length > 0;
+  const panelOpen = held !== null || signInFor !== null || booked !== null || picking;
+  const lostText = lost.length > 0 ? <p className="text-sm text-dt-held-ink">{`${namesOf(lost)} ${lost.length > 1 ? "are" : "is"} taken then.`}</p> : null;
 
   return (
     // Room below on a phone, so that a table at the foot of the plan can rise above the sheet.
@@ -260,9 +300,8 @@ export function PlaceBooker({
                   key={item.id}
                   item={item}
                   tone={tone}
-                  ring={offer?.id === item.id || signInFor?.id === item.id}
                   pressLabel={labelOf(item, tone)}
-                  onPress={tone === "free" ? () => pick(item) : undefined}
+                  onPress={known && (picked.includes(item.id) || freeNow?.has(item.id)) ? () => toggle(item) : undefined}
                 />
               );
             })}
@@ -271,24 +310,24 @@ export function PlaceBooker({
 
         {panelOpen ? (
           <div className={cn(PHONE_SHEET, "flex flex-col gap-4 lg:rounded-2xl lg:border lg:p-5 lg:shadow-dt-surface")}>
-            {held && heldItem ? (
+            {held ? (
               <HoldForm
                 key={held.holdId}
                 hold={hold}
-                title={heldItem.people > 1 ? `Holding ${heldItem.name}, seats ${heldItem.people}` : `Holding ${heldItem.name}`}
+                title={`Holding ${namesOf(held.ids)}${seatsOf(held.ids)}`}
                 when={at(held.start)}
-                priceCents={priceOf(heldItem)}
+                priceCents={totalOf(held.ids)}
                 currency={place.currency}
-                paidByCard={paidIds.includes(held.id)}
+                paidByCard={held.ids.some((id) => paidIds.includes(id))}
                 autoPayCard={autoPayCard}
                 autoFocus={prefill.name === ""}
               />
             ) : signInFor ? (
-              <Answer title={nameOf(signInFor.id)} when={at(signInFor.start)}>
+              <Answer title={namesOf(signInFor.ids)} when={at(signInFor.start)}>
                 <p className="text-sm text-dt-ink-2">{SIGN_IN_TO_BOOK}</p>
                 <div className="flex gap-2">
                   <Button asChild className="h-11 flex-1 sm:h-9">
-                    <a href={signInHref(signInFor.id, { at: signInFor.start })}>Sign in</a>
+                    <a href={signInHref(signInFor.ids[0], { at: signInFor.start, more: signInFor.ids.slice(1) })}>Sign in</a>
                   </Button>
                   <Button variant="ghost" className="h-11 sm:h-9" onClick={hold.letGo}>
                     Back
@@ -296,7 +335,7 @@ export function PlaceBooker({
                 </div>
               </Answer>
             ) : booked ? (
-              <Answer title={`${nameOf(booked.id)} is yours`} when={at(booked.start)} icon={<CalendarCheck className="size-6 text-dt-accent" />}>
+              <Answer title={`${namesOf(booked.ids)} ${booked.ids.length > 1 ? "are" : "is"} yours`} when={at(booked.start)} icon={<CalendarCheck className="size-6 text-dt-accent" />}>
                 <div className="flex flex-col gap-2">
                   {signedIn ? (
                     <Button asChild className="h-11 sm:h-9">
@@ -305,6 +344,22 @@ export function PlaceBooker({
                   ) : null}
                   <Button variant={signedIn ? "ghost" : "outline"} className="h-11 sm:h-9" onClick={() => setBooked(null)}>
                     Book another
+                  </Button>
+                </div>
+              </Answer>
+            ) : slot ? (
+              <Answer title={`${namesOf(picked)}${seatsOf(picked)}`} when={at(slot.start)}>
+                {lostText}
+                {picked.length === 1 && most > 1 ? <p className="text-sm text-dt-ink-2">Pick more on the plan to book them together.</p> : null}
+                <div className="flex gap-2">
+                  <Button className="h-11 flex-1 sm:h-9" disabled={hold.pending} onClick={book}>
+                    {hold.pending ? <Loader2 className="animate-spin motion-reduce:animate-none" /> : null}
+                    {[picked.length > 2 ? `Book all ${picked.length}` : picked.length === 2 ? "Book both" : `Book ${namesOf(picked)}`, totalOf(picked) > 0 && formatPrice(totalOf(picked), place.currency)]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </Button>
+                  <Button variant="ghost" className="h-11 sm:h-9" disabled={hold.pending} onClick={() => setPicks([])}>
+                    Clear
                   </Button>
                 </div>
               </Answer>
@@ -342,14 +397,7 @@ export function PlaceBooker({
                   {freeCount(slot) === 0 ? "Nothing free for you then" : `${freeCount(slot)} free`}
                 </p>
               </div>
-              {offer ? (
-                <Button className="h-11 sm:h-9" disabled={hold.pending} onClick={() => pick(offer)}>
-                  {["Book " + offer.name, costOf(offer)].filter(Boolean).join(", ")}
-                </Button>
-              ) : offered && !panelOpen && freeNow && !freeNow.has(offered.id) ? (
-                <p className="text-sm text-dt-ink-2">{offered.name} is taken then.</p>
-              ) : null}
-              {seated ? <p className="text-sm text-dt-ink-2">One seat per booking. Book the next one right after.</p> : null}
+              {lostText}
               <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-dt-ink-2">
                 <Key className="border-dt-accent bg-dt-accent-soft">{prices ? `Free, ${prices}` : "Free"}</Key>
                 <Key className="border-transparent bg-dt-ink-3/25">Taken</Key>

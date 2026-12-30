@@ -41,7 +41,7 @@ export function PaymentProgress({
 }: {
   purchaseId: string;
   calendarId: string;
-  calendar: { name: string; timezone: string } | null;
+  calendar: { timezone: string } | null;
   initial: PurchaseView;
 }) {
   const router = useRouter();
@@ -141,15 +141,11 @@ function Heading({ icon, title, children }: { icon: React.ReactNode; title: stri
   );
 }
 
-function Facts({ view, calendar, money }: { view: PurchaseView; calendar: { name: string; timezone: string } | null; money: string }) {
+function Facts({ view, calendar, money }: { view: PurchaseView; calendar: { timezone: string } | null; money: string }) {
   return (
     <dl className="flex flex-col gap-2 border-y border-dt-line py-4 text-[15px]">
-      {calendar ? (
-        <>
-          <Fact label="Where">{calendar.name}</Fact>
-          <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone)}</Fact>
-        </>
-      ) : null}
+      <Fact label="What">{view.title}</Fact>
+      {calendar ? <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone)}</Fact> : null}
       <Fact label="Price">{money}</Fact>
     </dl>
   );

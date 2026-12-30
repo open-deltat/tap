@@ -10,15 +10,18 @@ import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-p
 import type { MyCalendarsService } from "./my-calendars";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
+import type { DirectBookings } from "./direct-booking";
+import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
 
-// The hosted MCP surface: the caller's own calendars, meeting requests and booking passes, nothing
-// else. Deliberately not the full deltat MCP server, which runs with a tenant's password and can
-// cancel any booking in it; exposing that to everyone who can sign in would hand the whole public
-// tenant to strangers. Every tool here acts as the verified caller, and the services decide what that
-// caller may do: anyone signed in may create their own calendars, look and ask, only a calendar's
-// owner may answer, and booking directly takes a pass the owner handed out (booking-passes-mcp.ts).
+// The hosted MCP surface: the caller's own calendars and bookings, meeting requests and booking
+// passes, nothing else. Deliberately not the full deltat MCP server, which runs with a tenant's
+// password and can cancel any booking in it; exposing that to everyone who can sign in would hand the
+// whole public tenant to strangers. Every tool here acts as the verified caller, and the services
+// decide what that caller may do: anyone signed in may create their own calendars, look and ask, and
+// book where the booking page would let them (direct-booking-mcp.ts); only a calendar's owner may
+// answer, and booking past the owner's approval takes a pass they handed out (booking-passes-mcp.ts).
 
-export const MEETINGS_MCP_VERSION = "0.4.0";
+export const MEETINGS_MCP_VERSION = "0.5.0";
 
 export interface MeetingsCaller {
   /** `iss#sub`, verified by the endpoint before this server is built. */
@@ -71,6 +74,7 @@ export function createMeetingsMcpServer(
   passes: BookingPassService,
   calendars: MyCalendarsService,
   search: CalendarSearch,
+  direct: DirectBookings,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null
 ): McpServer {
@@ -78,7 +82,7 @@ export function createMeetingsMcpServer(
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {
@@ -88,6 +92,7 @@ export function createMeetingsMcpServer(
   registerCalendarTools(server, calendars, { principalId: caller.principalId, contact: contactOnce });
   registerBookingPassTools(server, passes, { principalId: caller.principalId, contact: contactOnce });
   registerSearchTool(server, search, bookingBase);
+  registerDirectBookingTools(server, direct, { principalId: caller.principalId, contact: contactOnce });
 
   server.registerTool(
     "find_meeting_times",

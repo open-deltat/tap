@@ -14,14 +14,22 @@ export type HoldVerdict = "allowed" | "wait" | "sign-in";
  * Addresses can be forged or rented, so visitors also share one budget. Signed-in people are never
  * charged to it: if they were, whoever emptied it would have stopped all booking for an hour. With
  * it empty, a visitor is asked to sign in, and booking stays open for everyone who does.
+ *
+ * A group is one hold for an account, which can have only so much of a place held at once
+ * (open-holds.ts). Nothing else bounds a visitor, so theirs costs as many as the seats in it.
  */
-export function createHoldBudget(now: () => number = Date.now): (caller: HoldCaller) => HoldVerdict {
+export function createHoldBudget(now: () => number = Date.now): (caller: HoldCaller, seats?: number) => HoldVerdict {
   const perAccount = createRateLimiter({ limit: PER_CALLER, windowMs: HOUR_MS, now });
   const perAddress = createRateLimiter({ limit: PER_CALLER, windowMs: HOUR_MS, now });
   const anonymous = createRateLimiter({ limit: ALL_ANONYMOUS, windowMs: HOUR_MS, now });
-  return (caller) => {
+  return (caller, seats = 1) => {
     if ("principalId" in caller) return perAccount.check(caller.principalId).allowed ? "allowed" : "wait";
-    if (!perAddress.check(caller.address).allowed) return "wait";
-    return anonymous.check("all").allowed ? "allowed" : "sign-in";
+    if (!perAddress.check(caller.address, seats).allowed) return "wait";
+    return anonymous.check("all", seats).allowed ? "allowed" : "sign-in";
   };
 }
+
+// One budget however somebody asks, on the site or through an agent. On globalThis for the registry's
+// reason (public-registry.ts).
+const shared = globalThis as typeof globalThis & { __deltatHoldBudget?: ReturnType<typeof createHoldBudget> };
+export const holdBudget = (shared.__deltatHoldBudget ??= createHoldBudget());

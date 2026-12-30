@@ -68,6 +68,13 @@ export const opaqueRef = (): string => `${REF_PREFIX}${crypto.randomUUID().repla
 
 export const isOpaqueRef = (label: string): boolean => label.startsWith(REF_PREFIX) && !label.includes(" ");
 
+/**
+ * What was booked in one go with this booking, itself included. The label ties them together, and it is
+ * the only thing that does: no list of a group can disagree with the bookings there are.
+ */
+export const bookedTogether = <B extends { readonly id: string; readonly label: string | null }>(all: readonly B[], one: B): B[] =>
+  one.label !== null && isOpaqueRef(one.label) ? all.filter((b) => b.label === one.label) : [one];
+
 export interface Who {
   readonly name: string;
   readonly email: string | null;
@@ -90,6 +97,8 @@ export interface BookingWithWho {
   readonly start: number;
   readonly end: number;
   readonly who: Who | null;
+  /** The other calendars, tables or seats booked in one go with it, by id. They are cancelled together. */
+  readonly alongWith: readonly string[];
 }
 
 /**
@@ -100,6 +109,7 @@ export async function withWho(
   store: BookingDetailsStore,
   bookings: readonly { id: string; resourceId: string; start: number; end: number; label: string | null }[]
 ): Promise<BookingWithWho[]> {
+  const groups = Map.groupBy(bookings.filter((b) => b.label !== null && isOpaqueRef(b.label)), (b) => b.label);
   return Promise.all(
     bookings.map(async (b) => ({
       id: b.id,
@@ -107,6 +117,7 @@ export async function withWho(
       start: b.start,
       end: b.end,
       who: whoBooked(b, await store.get(b.id).catch(() => undefined)),
+      alongWith: (groups.get(b.label) ?? []).filter((o) => o.id !== b.id).map((o) => o.resourceId),
     }))
   );
 }

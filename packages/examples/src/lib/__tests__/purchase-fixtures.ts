@@ -1,6 +1,6 @@
 import { createAutoPay, type AutoPay } from "../auto-pay";
 import type { CardPayments, CardSetupState } from "../card-payments";
-import { PAID_HOLD_TTL_MS, commitHold, holdSlot } from "../bookable-service";
+import { PAID_HOLD_TTL_MS, commitHold, holdSlot, holdTogether } from "../bookable-service";
 import { createPurchases, type PurchaseDeps, type Purchases } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSavedCardStore } from "../saved-cards";
@@ -12,6 +12,8 @@ import { ANNA, BEN, MIN, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 export const PRICE = 2_000;
 export const SELLER = "acct_owner";
+/** The seats of "cinema", twelve, so one account may hold three at a time. */
+export const SEATS: readonly string[] = Array.from({ length: 12 }, (_, i) => `seat${i + 1}`);
 /** Holds are timed by the wall clock, which runs on while a test's own clock stands still. A slow computer gets a minute of that. */
 export const PAST_THE_HOLD_MS = PAID_HOLD_TTL_MS + MIN;
 
@@ -156,11 +158,44 @@ export function killer(at: number, when: "before" | "after") {
   return { guard, died: () => dead };
 }
 
+/** Every point where the server can die, until a run survives. Then the restarted server settles what is left. */
+export async function dieEverywhere(run: (f: ReturnType<typeof setupPurchases>, kill: ReturnType<typeof killer>) => Promise<void>) {
+  const ends: { at: number; when: string; books: Awaited<ReturnType<ReturnType<typeof setupPurchases>["books"]>> }[] = [];
+  for (const when of ["before", "after"] as const) {
+    for (let at = 1; ; at += 1) {
+      const f = setupPurchases();
+      const kill = killer(at, when);
+      await run(f, kill).catch(() => undefined);
+      const { payments, purchases } = f.server();
+      await payments.settleAll();
+      f.clock.now += PAST_THE_HOLD_MS;
+      await payments.settleAll();
+      if (purchases.unfinished().length > 0) throw new Error(`killed ${when} step ${at}: a purchase never finished`);
+      ends.push({ at, when, books: await f.books() });
+      if (!kill.died()) break;
+    }
+  }
+  return ends;
+}
+
 export function setupPurchases() {
   const fixture = setupMeetings({ mode: "instant" });
   const { registry, clock, dt, details, openHolds, state } = fixture;
   registry.register({ id: "court", name: "Court 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
   state.resources.set("court", { id: "court", parentId: null, name: "Court 1", capacity: 1, bufferAfter: null });
+  registry.register({ id: "cinema", name: "Screen 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
+  registry.updateOwned("cinema", BEN, {
+    week: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((dow) => [dow, [{ start: "10:00", end: "22:00" }]])),
+    floor: {
+      width: 20,
+      height: 4,
+      marks: [],
+      turnoverMinutes: 0,
+      revision: 1,
+      // The last one is dearer than the calendar, the one before it costs nothing.
+      items: SEATS.map((id, i) => ({ id, name: id.toUpperCase(), people: 1, shape: "rect", x: i, y: 0, width: 1, height: 1, turn: 0, priceCents: i === 11 ? 3_000 : i === 10 ? 0 : null })),
+    },
+  });
   // Holds are timed by the wall clock and the fixtures by their own, so the clock starts at the wall's.
   clock.now = Date.now();
   const cards = fakeCards();
@@ -178,7 +213,7 @@ export function setupPurchases() {
       autoPay,
       dt: {
         ...dt,
-        holds: { ...dt.holds, commit: guard(dt.holds.commit) },
+        holds: { ...dt.holds, commit: guard(dt.holds.commit), commitMany: guard(dt.holds.commitMany) },
         bookings: { ...dt.bookings, cancel: guard(dt.bookings.cancel) },
       } as PurchaseDeps["dt"],
       registry,
@@ -247,8 +282,22 @@ export function setupPurchases() {
   const books = async () => ({
     charged: [...cards.cards.values()].filter((c) => c.status === "charged" && !c.refunded).length,
     reserved: [...cards.cards.values()].filter((c) => c.status === "reserved").length,
-    bookings: (await dt.bookings.get("court")).length,
+    bookings: (await Promise.all(["court", ...SEATS].map((id) => dt.bookings.get(id)))).flat().length,
   });
 
-  return { ...fixture, cards, sellers, purchasesPath, server, withAutoPay, hold, start, bookFree, paid, books };
+  /** Seats of the cinema, held together. */
+  const holdSeats = (payments: Pick<Purchases, "takesPayment">, ids: readonly string[], account: string | null = ANNA, at = T) =>
+    holdTogether({ dt, registry, openHolds, payments }, ids, at, at + 60 * MIN, account);
+  /** Paid for in one go, all the way through. */
+  const paidSeats = async (payments: ReturnType<typeof server>["payments"], ids: readonly string[], account = ANNA) => {
+    const held = await holdSeats(payments, ids, account);
+    if (!held.ok) throw new Error(held.error);
+    const { holdId } = held.value;
+    const started = await payments.start({ agreed: null, calendarId: ids[0] ?? "", holdId, bookedBy: "Anna Example", email: null, account, returnUrl: "https://tap.test/pay" });
+    if (!started.ok) throw new Error(started.error);
+    cards.pay(started.value.url);
+    return holdId;
+  };
+
+  return { ...fixture, holdSeats, paidSeats, cards, sellers, purchasesPath, server, withAutoPay, hold, start, bookFree, paid, books };
 }

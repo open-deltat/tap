@@ -1,6 +1,7 @@
 import type { DeltaT } from "@open-deltat/client";
-import type { BookingDetailsStore, BookingSource } from "./booking-details";
-import type { BookableRegistry } from "./public-bookables";
+import { bookedTogether, type BookingDetailsStore, type BookingSource } from "./booking-details";
+import { cancelForSure } from "./commit-outcome";
+import { nameTogether, type BookableRegistry } from "./public-bookables";
 import type { Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
 import type { Notifier } from "./notify";
@@ -22,8 +23,10 @@ export interface MyBookingsDeps {
 }
 
 export interface MyBooking {
+  /** One of the bookings made in one go. Cancelling it cancels them all. */
   readonly id: string;
   readonly calendarId: string;
+  /** With every table or seat booked together. */
   readonly calendarName: string;
   readonly timezone: string;
   readonly start: number;
@@ -43,18 +46,21 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
   if (!kept) return { ok: false, error: "Your bookings could not be loaded." };
 
   const now = deps.now();
-  const upcoming = Object.values(kept)
+  const ahead = Object.values(kept)
     .flat()
-    .filter((b) => b.end > now)
+    .filter((b) => b.end > now && mine.has(b.id));
+  const upcoming = ahead
     .flatMap((b): MyBooking[] => {
       const details = mine.get(b.id);
       const record = deps.registry.get(b.resourceId);
-      if (!details || !record) return [];
+      const together = bookedTogether(ahead, b);
+      // What was booked in one go is one entry, under the first of it.
+      if (!details || !record || together[0] !== b) return [];
       return [
         {
           id: b.id,
           calendarId: record.id,
-          calendarName: record.name,
+          calendarName: nameTogether(deps.registry, together.map((t) => t.resourceId)),
           timezone: record.timezone,
           start: b.start,
           end: b.end,
@@ -69,19 +75,25 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
 }
 
 /**
- * Cancel a booking the account made. Safe to repeat: a booking that is already gone counts as
- * cancelled, and two cancels at once tell the owner once.
+ * Cancel a booking the account made, and all that was booked in one go with it. Safe to repeat: a
+ * booking that is already gone counts as cancelled, and two cancels at once tell the owner once.
+ *
+ * deltat cancels one booking at a time. If the server dies among several unpaid ones, the rest still
+ * stand, are still in the person's list and can be cancelled there.
  */
 export async function cancelMyBooking(deps: MyBookingsDeps, account: string, bookingId: string): Promise<Outcome<null>> {
   const details = await deps.details.get(bookingId);
   // One answer for a booking that is gone and one that is someone else's, so it reveals nothing.
   if (!details || details.account !== account) return { ok: false, error: "That is not one of your bookings any more." };
 
-  const find = () => deps.dt.bookings.get(details.calendarId).then((all) => all.find((b) => b.id === bookingId));
   const failed = { ok: false, error: "We could not cancel that booking. Try again in a moment." } as const;
 
-  const booking = await find().catch(() => null);
-  if (booking === null) return failed;
+  const calendars = [...new Set((await deps.details.forAccount(account)).map((d) => d.calendarId))];
+  const kept = await deps.dt.bookings.getMany(calendars).catch(() => null);
+  if (kept === null) return failed;
+  const all = Object.values(kept).flat();
+  const booking = all.find((b) => b.id === bookingId);
+  const together = booking ? bookedTogether(all, booking) : [];
   // deltat forgets a finished booking after a week. The payment still knows when it was.
   const startsAt = booking?.start ?? deps.payments.paidFor(bookingId)?.start;
   if (startsAt !== undefined && startsAt <= deps.now()) {
@@ -89,25 +101,22 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   }
   // Written down first, so a booking that was paid for is never gone without its refund.
   const refund = await deps.payments.refundBooking(booking ?? { id: bookingId });
-  if (booking) {
-    // A cancel that reports an error may still have happened, so deltat is asked whether it did.
-    const stillThere = await deps.dt.bookings.cancel(bookingId).then(
-      () => undefined,
-      () => find().catch(() => null)
-    );
-    // With a refund written down the cancel is certain: it is tried again until deltat answers.
-    if (stillThere !== undefined && refund === "not_paid") return failed;
-  }
+  const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
+  // With a refund written down the cancel is certain: it is tried again until deltat answers.
+  if (refund === "not_paid" && !gone.every((yes) => yes)) return failed;
 
   if (details.source === "meeting_request") deps.meetings.bookingCancelled(bookingId);
-  // Last, because the row is what lets the account try again. Whoever removes it tells the owner,
-  // except for a paid one, whose row the refund may have removed already.
-  const removed = await deps.details.erase({ bookingId });
-  const first = refund === "not_paid" ? removed > 0 : refund === "started";
+  // Last, because the rows are what lets the account try again. Whoever removes the row of the lowest
+  // id tells the owner, so that two cancels of the same group agree on who it is. A paid one's rows may
+  // have gone with the refund already.
+  const ids = [...new Set([bookingId, ...together.map((b) => b.id)])].sort();
+  const removed = await Promise.all(ids.map((id) => deps.details.erase({ bookingId: id })));
+  const first = refund === "not_paid" ? (removed[0] ?? 0) > 0 : refund === "started";
   const record = deps.registry.get(details.calendarId);
   if (first && booking && record) {
+    const what = nameTogether(deps.registry, together.map((b) => b.resourceId));
     // The name is quoted, so an owner's agent reads it as data.
-    const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${record.name}`;
+    const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${what}`;
     // Not waited for: the booking is cancelled whether or not the owner's channel answers.
     void deps.notify({ kind: "booking_cancelled", calendarId: record.id, bookingId, text }).catch(() => {
       console.warn("Owner notification for a cancelled booking failed; the booking is cancelled.");

@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT, expandRecurrence } from "@open-deltat/client";
 import type { WeekHours } from "../src/examples/builder/schedule";
-import { PICK_FROM_PLAN, commitHold, holdSlot, openTime, releaseHold } from "../src/lib/bookable-service";
+import { PICK_FROM_PLAN, commitHold, holdSlot, holdTogether, openTime, releaseHold } from "../src/lib/bookable-service";
 import { offeredTimes, timesIn } from "../src/lib/offered-times";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
@@ -126,10 +126,15 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
       const held = await hold(id, time, account);
       return held.ok ? commitHold(booking, id, held.value.holdId, "Anna", null, account) : held;
     };
+    const holdAll = (ids: readonly string[], time: { start: number; end: number }, account = person()) => holdTogether(booking, ids, time.start, time.end, account);
+    const bookTogether = async (ids: readonly string[], time: { start: number; end: number }, account = person()) => {
+      const held = await holdAll(ids, time, account);
+      return held.ok ? commitHold(booking, ids[0] ?? "", held.value.holdId, "Anna", null, account) : held;
+    };
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, holdAll, bookTogether, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;
@@ -256,6 +261,105 @@ describe.skipIf(!enabled)("many at once", () => {
     }
     // Both ends have to be seen, or the race was not one.
     expect(new Set(played.map((p) => p.removed))).toEqual(new Set([true, false]));
+  }, 20_000);
+
+  test("groups that want overlapping seats, picked in any order: never two on a seat, never half a group", async () => {
+    const s = site();
+    const { id, table } = await s.place(seats(40));
+    const time = await s.firstTime(id);
+    // Group i wants S(i) to S(i+4), so each one overlaps its neighbours, and every other one picks backwards.
+    const wants = Array.from({ length: 36 }, (_, i) => {
+      const names = Array.from({ length: 5 }, (_, k) => table(`S${i + k + 1}`));
+      return i % 2 ? names.reverse() : names;
+    });
+    const groups = await Promise.all(wants.map(async (ids) => ({ ids, booked: await s.bookTogether(ids, time) })));
+    const winners = groups.filter((g) => g.booked.ok).flatMap((g) => g.ids);
+    expect(winners.length).toBeGreaterThan(0);
+    expect(new Set(winners).size).toBe(winners.length);
+    const { bookings } = must(await getOwnedCalendar(s.booking, { id, owner: OWNER }));
+    expect(bookings.map((b) => b.resourceId).sort()).toEqual(winners.toSorted());
+    expect(new Set(bookings.map((b) => b.alongWith.length))).toEqual(new Set([4]));
+    // Whoever lost gave everything back: the rest is free, and nothing is held.
+    expect((await s.readDay(id))[0]?.free).toHaveLength(40 - winners.length);
+  });
+
+  test("two people who want the same two tables, one of them in reverse: exactly one gets both", async () => {
+    const s = site();
+    const play = async (i: number, apart: number) => {
+      const { id, table } = await s.place(tables("A", "B"), {}, person());
+      const [a, b, time] = [table("A"), table("B"), await s.firstTime(id)];
+      const [one, two] = await Promise.all([s.holdAll([a, b], time), Bun.sleep(i * apart).then(() => s.holdAll([b, a], time))]);
+      const left = await Promise.all([a, b].map(async (t) => (await s.dt.holds.get(t)).length));
+      return { won: [one, two].filter((h) => h.ok).length, left };
+    };
+    expect(await waves(play)).toEqual(Array.from({ length: 18 }, () => ({ won: 1, left: [1, 1] })));
+  }, 20_000);
+
+  test("two tables booked while the owner removes one of them: both or neither", async () => {
+    const s = site();
+    const play = async (i: number, apart: number) => {
+      const owner = person();
+      const { id, table } = await s.place(tables("A", "B", "C"), {}, owner);
+      const [a, b, time] = [table("A"), table("B"), await s.firstTime(id)];
+      const remove = () => s.draw(id, tables("A", "C"), owner);
+      const later = Bun.sleep(i * apart);
+      const [visit, removal] = await Promise.all(
+        i % 2 ? [s.bookTogether([a, b], time), later.then(remove)] : [later.then(() => s.bookTogether([a, b], time)), remove()]
+      );
+      const left = (await Promise.all([a, b].map((t) => s.dt.bookings.get(t)))).map((x) => x.length);
+      return { visit: visit.ok, removed: removal.ok, left };
+    };
+    const played = await waves(play);
+    for (const p of played) {
+      expect(p.left).toEqual(p.visit ? [1, 1] : [0, 0]);
+      expect(p.visit && p.removed).toBe(false);
+    }
+    expect(new Set(played.map((p) => p.removed))).toEqual(new Set([true, false]));
+  }, 20_000);
+
+  test("the connection breaks at any step of booking or cancelling a group: never half of it, and what is left can be finished", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"));
+    const ids = ["A", "B", "C"].map(table);
+    const time = await s.firstTime(id);
+    const count = async () => (await Promise.all(ids.map((t) => s.dt.bookings.get(t)))).flat().length;
+    const steps = async (run: (dt: ReturnType<typeof atStep>["dt"]) => Promise<unknown>, after: (step: number) => Promise<void>) => {
+      for (let step = 1; step < 30; step += 1) {
+        const gone = { yet: false };
+        const broken = atStep(s.dt, step, async () => { gone.yet = true; }, () => gone.yet);
+        await run(broken.dt).catch(() => undefined);
+        await after(step);
+        if (!gone.yet) return step - 1;
+      }
+      throw new Error("never got through");
+    };
+    // Somebody new each time: what the broken site could not give back still counts for the last one.
+    const bookSteps = await steps(
+      (dt) => s.over(dt).bookTogether(ids, time),
+      async () => {
+        expect([0, 3]).toContain(await count());
+        // Such a hold runs out by itself. Here the seats are cleared at once.
+        for (const t of ids) {
+          for (const b of await s.dt.bookings.get(t)) await s.dt.bookings.cancel(b.id);
+          for (const h of await s.dt.holds.get(t)) await s.dt.holds.release(h.id);
+        }
+      }
+    );
+    expect(bookSteps).toBeGreaterThanOrEqual(2);
+
+    const cancelSteps = await steps(
+      async (dt) => {
+        if ((await count()) === 0) must(await s.bookTogether(ids, time, ANNA));
+        const [mine] = must(await listMyBookings(s.mine, ANNA));
+        await cancelMyBooking(s.over(dt).mine, ANNA, the(mine, "a booking").id);
+      },
+      async () => {
+        // Whatever is left is still one entry, and cancelling it once more ends it.
+        for (const b of must(await listMyBookings(s.mine, ANNA))) must(await cancelMyBooking(s.mine, ANNA, b.id));
+        expect(await count()).toBe(0);
+      }
+    );
+    expect(cancelSteps).toBeGreaterThanOrEqual(3);
   }, 20_000);
 
   test("of two saves drawn from the same revision, one wins and the other is told", async () => {

@@ -1,5 +1,6 @@
 "use server";
 
+import { z } from "zod";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
@@ -11,7 +12,8 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { createHoldBudget } from "../lib/hold-budget";
+import { MAX_TOGETHER } from "../lib/floor-plan";
+import { holdBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
@@ -24,7 +26,7 @@ const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, 
 
 const HOUR_MS = 3_600_000;
 
-const holdBudget = createHoldBudget();
+const PickedIds = z.array(z.string()).min(1).max(MAX_TOGETHER);
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -54,22 +56,26 @@ export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]>
   return readPlaceDay(deps, id, day);
 }
 
+/** Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. */
 export async function holdPublicSlot(
-  id: string,
+  picked: readonly string[],
   start: number,
   end: number
 ): Promise<Outcome<{ holdId: string; expiresAt: number }>> {
+  const parsed = PickedIds.safeParse(picked);
+  if (!parsed.success) return { ok: false, error: `Pick between one and ${MAX_TOGETHER}.` };
+  const ids = parsed.data;
   const person = await getSessionPrincipal();
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
-  if (service.holdNeedsSignIn(publicRegistry.get(id), person !== null)) return service.SIGN_IN_REQUIRED;
-  const verdict = holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() });
+  if (ids.some((id) => service.holdNeedsSignIn(publicRegistry.get(id), person !== null))) return service.SIGN_IN_REQUIRED;
+  const verdict = holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() }, ids.length);
   // Where sign-in is not set up, asking for it would lead nowhere.
   if (verdict === "sign-in" && authEnabled()) return service.SIGN_IN_REQUIRED;
   if (verdict !== "allowed") {
     return { ok: false, error: "Too many holds just now. Try again later." };
   }
-  return service.holdSlot(deps, id, start, end, person?.principalId ?? null);
+  return service.holdTogether(deps, ids, start, end, person?.principalId ?? null);
 }
 
 export async function commitPublicHold(

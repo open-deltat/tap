@@ -46,7 +46,7 @@ function describeHit(hit: SearchHit, bookingBase: string | null) {
     more_free_times: hit.moreSlots,
     how_to_book: hit.takesRequests
       ? "Call request_meeting with this calendar_id and a start from free; the owner answers."
-      : "Give the person the booking_link: they pick the time there and confirm it.",
+      : "Call find_free_times with this calendar_id, then hold_time. Or give the person the booking_link: they pick the time there and confirm it.",
     booking_link: bookingBase ? `${bookingBase}/b/${hit.id}` : null,
   };
 }

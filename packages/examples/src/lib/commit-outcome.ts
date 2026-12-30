@@ -1,4 +1,6 @@
 import { classifyRefusal, sqlstateOf, type DeltaT } from "@open-deltat/client";
+import { ulid } from "ulid";
+import type { HeldTogether } from "./open-holds";
 
 // Turning a hold into a booking, and saying honestly what happened when the reply goes missing.
 //
@@ -11,7 +13,7 @@ import { classifyRefusal, sqlstateOf, type DeltaT } from "@open-deltat/client";
 
 /** The calls to deltat a commit needs. */
 export interface CommitCalls {
-  readonly holds: Pick<DeltaT["holds"], "commit" | "release">;
+  readonly holds: Pick<DeltaT["holds"], "commit" | "commitMany" | "release">;
   readonly bookings: Pick<DeltaT["bookings"], "get">;
 }
 
@@ -30,6 +32,8 @@ export interface CommitTarget {
    * `opaqueRef`), never a person's name. Its uniqueness is how the read-back recognises the booking.
    */
   readonly label: string;
+  /** Booked in the same step or not at all, for the same time and under the same label. */
+  readonly more?: readonly HeldTogether[];
 }
 
 /**
@@ -45,10 +49,28 @@ export function isDefiniteRefusal(err: unknown): boolean {
 }
 
 /** Give a hold back. True once the kernel has answered that it is gone, false when nobody can tell. */
-export async function releaseForSure(dt: Pick<CommitCalls, "holds">,holdId: string): Promise<boolean> {
+export async function releaseForSure(dt: Pick<CommitCalls, "holds">, holdId: string): Promise<boolean> {
   return dt.holds.release(holdId).then(
     () => true,
     (err: unknown) => isDefiniteRefusal(err)
+  );
+}
+
+/**
+ * Cancel a booking. True once it is certainly gone. An error is no answer, since the cancel may have
+ * happened anyway, so deltat is then asked whether the booking is still there.
+ */
+export async function cancelForSure(
+  dt: { readonly bookings: Pick<DeltaT["bookings"], "get" | "cancel"> },
+  booking: { readonly id: string; readonly resourceId: string }
+): Promise<boolean> {
+  return dt.bookings.cancel(booking.id).then(
+    () => true,
+    () =>
+      dt.bookings.get(booking.resourceId).then(
+        (all) => !all.some((b) => b.id === booking.id),
+        () => false
+      )
   );
 }
 
@@ -58,21 +80,32 @@ export async function releaseForSure(dt: Pick<CommitCalls, "holds">,holdId: stri
  * shows as a booking) or after it (and finds no hold, so books nothing). A booking on exactly the
  * span under our label means it landed; none means it did not. A release that fails, other than
  * "that hold is gone" (which also leaves the bookings to decide), or a failed read, is unknown.
+ *
+ * deltat books a group in one step or not at all, so its first hold and first booking speak for all of
+ * it: a late commit that finds the first hold gone books none.
  */
-async function settleUnclearCommit(dt: CommitCalls,target: CommitTarget): Promise<CommitOutcome> {
+async function settleUnclearCommit(dt: CommitCalls, target: CommitTarget): Promise<CommitOutcome> {
   if (!(await releaseForSure(dt, target.holdId))) return { kind: "unknown" };
   const bookings = await dt.bookings.get(target.resourceId, { start: target.start, end: target.end }).catch(() => null);
   if (!bookings) return { kind: "unknown" };
   const made = bookings.find((b) => b.start === target.start && b.end === target.end && b.label === target.label);
-  return made ? { kind: "booked", bookingId: made.id } : { kind: "not_booked" };
+  if (made) return { kind: "booked", bookingId: made.id };
+  await Promise.all((target.more ?? []).map((m) => releaseForSure(dt, m.holdId)));
+  return { kind: "not_booked" };
 }
 
 /**
  * Commit a hold. `not_booked` after a definite refusal leaves the (unknown or expired) hold as it is;
  * after an unclear failure the hold has already been released. Never throws.
  */
-export async function commitAndConfirm(dt: CommitCalls,target: CommitTarget): Promise<CommitOutcome> {
-  const answered = await dt.holds.commit(target.holdId, { label: target.label }).then(
+export async function commitAndConfirm(dt: CommitCalls, target: CommitTarget): Promise<CommitOutcome> {
+  const { holdId, label, more = [] } = target;
+  const bookingId = ulid();
+  const commit =
+    more.length === 0
+      ? dt.holds.commit(holdId, { label })
+      : dt.holds.commitMany([holdId, ...more.map((m) => m.holdId)], { label, bookingIds: [bookingId, ...more.map((m) => m.bookingId)] }).then(() => ({ bookingId }));
+  const answered = await commit.then(
     ({ bookingId }): CommitOutcome => ({ kind: "booked", bookingId }),
     (err: unknown): CommitOutcome | null => (isDefiniteRefusal(err) ? { kind: "not_booked" } : null)
   );

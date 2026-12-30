@@ -199,7 +199,7 @@ export function AppointmentsBooker({
               {slots.map((s) => (
                 <button
                   key={s.start}
-                  onClick={() => hold.pick({ id: record.id, ...s })}
+                  onClick={() => hold.pick({ ids: [record.id], ...s })}
                   disabled={hold.pending}
                   className="hover:border-primary/40 hover:bg-accent rounded-md border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50"
                 >

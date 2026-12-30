@@ -9,6 +9,8 @@ import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
 import { searchCalendars } from "../calendar-search";
 import { PASS_NOT_VALID } from "../booking-pass-service";
 import { calendarGuide } from "../calendar-guide";
+import { createDirectBookings } from "../direct-booking";
+import { createHoldBudget } from "../hold-budget";
 import { ALL_EXAMPLE_IDS } from "../../examples/config";
 
 // The hosted endpoint as Claude meets it: the MCP SDK's own HTTP client against the handler served
@@ -33,6 +35,18 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
     calendars: meetings.calendars,
     calendarOf: (id) => meetings.registry.get(id),
     searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
+    direct: createDirectBookings({
+      dt: meetings.dt,
+      registry: meetings.registry,
+      openHolds: meetings.openHolds,
+      details: meetings.details,
+      payments: { ...meetings.payments, start: async () => ({ ok: false, error: "Nobody takes cards here." }) },
+      meetings: meetings.service,
+      notify: async (n) => void meetings.notices.push(n),
+      holdBudget: createHoldBudget(),
+      bookingBase: BOOKING_BASE,
+      now: () => meetings.clock.now,
+    }),
     bookingBase: BOOKING_BASE,
     contactFor: async (_token, principal) => (principal.sub === "anna" ? annaContact : null),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
@@ -117,6 +131,94 @@ describe("who gets in", () => {
   });
 });
 
+describe("booking directly through MCP", () => {
+  const day = new Date(T).toISOString().slice(0, 10);
+  const start = new Date(T).toISOString();
+  /** A bar of 12 stools, so one account may hold three at a time. */
+  async function bar() {
+    const { deps, meetings } = endpoint();
+    const owner = await connect(deps, "owner");
+    const made = await call(owner, "create_calendar", {
+      name: "Bar",
+      timezone: "UTC",
+      slot_minutes: 60,
+      weekly_hours: { sunday: [{ from: "10:00", to: "12:00" }] },
+      floor_plan: { width: 30, height: 10, rows: [{ name: "Stool ", seats: 12, x: 1, y: 1 }] },
+    });
+    if (made.isError) throw new Error(JSON.stringify(made.body));
+    return { deps, meetings, owner, calendar_id: String(made.body.calendar_id) };
+  }
+
+  test("three stools in one go: held together, booked together, one entry, one cancel", async () => {
+    const { deps, meetings, calendar_id } = await bar();
+    const anna = await connect(deps, "anna");
+    const found = await call(anna, "find_free_times", { calendar_id, day });
+    expect(found.body).toMatchObject({ times: [{ start }, { start: new Date(T + 3_600_000).toISOString() }] });
+
+    const held = await call(anna, "hold_time", { calendar_id, start, tables_or_seats: ["stool 1", "Stool 2", "Stool 3"] });
+    expect(held.body).toMatchObject({ booked: false, price: "free" });
+    expect((await call(anna, "my_bookings", {})).body).toEqual({ bookings: [] });
+    const booked = await call(anna, "book_held_time", { hold_id: held.body.hold_id });
+    expect(booked.body).toMatchObject({ booked: true });
+    expect((await call(anna, "my_bookings", {})).body).toMatchObject({
+      bookings: [{ booking_id: booked.body.booking_id, written_by_owner: "Bar, Stool 1, Stool 2, Stool 3", can_cancel: true }],
+    });
+    expect((await call(await connect(deps, "stranger"), "cancel_my_booking", { booking_id: booked.body.booking_id })).isError).toBe(true);
+    expect(meetings.state.cancelled).toEqual([]);
+    expect((await call(anna, "cancel_my_booking", { booking_id: booked.body.booking_id })).body).toEqual({ cancelled: true });
+    expect(meetings.state.cancelled).toHaveLength(3);
+  });
+
+  test("a hold is its owner's: nobody else books it or gives it back", async () => {
+    const { deps, calendar_id } = await bar();
+    const anna = await connect(deps, "anna");
+    const stranger = await connect(deps, "stranger");
+    const held = await call(anna, "hold_time", { calendar_id, start, tables_or_seats: ["Stool 1"] });
+    const hold_id = held.body.hold_id;
+    expect((await call(stranger, "book_held_time", { hold_id, your_name: "Mallory" })).isError).toBe(true);
+    expect((await call(stranger, "release_held_time", { hold_id })).isError).toBe(true);
+    expect((await call(anna, "release_held_time", { hold_id })).body).toEqual({ released: true });
+    expect((await call(anna, "book_held_time", { hold_id })).isError).toBe(true);
+  });
+
+  test("a wrong name, too many, none, twice the same, or a time nobody offers: refused, and nothing is held", async () => {
+    const { deps, meetings, calendar_id } = await bar();
+    const anna = await connect(deps, "anna");
+    const refusals = [
+      { tables_or_seats: ["Stool 99"] },
+      { tables_or_seats: ["Stool 1", "Stool 2", "Stool 3", "Stool 4"] },
+      { tables_or_seats: ["Stool 1", "STOOL 1 "] },
+      { tables_or_seats: [] },
+      {},
+      { tables_or_seats: ["Stool 1"], start: "yesterday" },
+      { tables_or_seats: ["Stool 1"], start: new Date(T + 13 * 60_000).toISOString() },
+      { tables_or_seats: ["Stool 1"], calendar_id: "nowhere" },
+    ];
+    for (const args of refusals) expect({ args, isError: (await call(anna, "hold_time", { calendar_id, start, ...args })).isError }).toEqual({ args, isError: true });
+    expect(meetings.state.placed).toEqual([]);
+  });
+
+  test("a calendar that takes requests is not booked past its owner, and one without a plan takes no names", async () => {
+    const { deps, meetings } = endpoint();
+    const anna = await connect(deps, "anna");
+    expect((await call(anna, "find_free_times", { calendar_id: "cal1", day })).isError).toBe(true);
+    expect((await call(anna, "hold_time", { calendar_id: "cal1", start })).isError).toBe(true);
+    expect((await call(anna, "hold_time", { calendar_id: "cal2", start, tables_or_seats: ["Table 1"] })).isError).toBe(true);
+    expect(meetings.state.placed).toEqual([]);
+    const held = await call(anna, "hold_time", { calendar_id: "cal2", start });
+    expect((await call(anna, "book_held_time", { hold_id: held.body.hold_id })).body).toMatchObject({ booked: true });
+  });
+
+  test("a sign-in without a name: the person's agent says it", async () => {
+    const { deps } = endpoint();
+    const nameless = await connect(deps, "nameless");
+    const held = await call(nameless, "hold_time", { calendar_id: "cal2", start });
+    const hold_id = held.body.hold_id;
+    expect(await call(nameless, "book_held_time", { hold_id })).toMatchObject({ isError: true, body: { message: expect.stringContaining("your_name") } });
+    expect((await call(nameless, "book_held_time", { hold_id, your_name: "Nora" })).body).toMatchObject({ booked: true });
+  });
+});
+
 describe("finding a calendar through MCP", () => {
   const here = { latitude: 50.94, longitude: 6.96 };
   const court = { calendar_id: "cal1", kind: "sport/tennis-court", place: "Court 1, Cologne", ...here };
@@ -174,15 +276,19 @@ describe("asking for and answering a meeting through MCP", () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
       "approve_meeting_request",
+      "book_held_time",
       "book_with_pass",
+      "cancel_my_booking",
       "close_for_once",
       "create_booking_pass",
       "create_calendar",
       "decline_meeting_request",
       "delete_calendar",
+      "find_free_times",
       "find_meeting_times",
       "find_times_with_pass",
       "get_floor_plan",
+      "hold_time",
       "hold_with_pass",
       "how_to_model_calendars",
       "list_booking_passes",
@@ -190,8 +296,10 @@ describe("asking for and answering a meeting through MCP", () => {
       "list_closed_times",
       "list_meeting_requests",
       "list_my_calendars",
+      "my_bookings",
       "my_meeting_requests",
       "open_again",
+      "release_held_time",
       "release_with_pass",
       "remove_calendar_from_search",
       "request_meeting",

@@ -2,6 +2,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import type { MeetingService } from "./meeting-request-service";
 import type { BookingPassService } from "./booking-pass-service";
+import type { DirectBookings } from "./direct-booking";
 import type { MyCalendarsService } from "./my-calendars";
 import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
@@ -28,6 +29,8 @@ export interface McpEndpointDeps {
   calendarOf: CalendarLookup;
   /** The site's search, asked as this caller. */
   searchFor: (principalId: string) => CalendarSearch;
+  /** Booking directly on anybody's calendar, as the booking page does. */
+  direct: DirectBookings;
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null;
   /** The caller's name and email for a request, from the identity provider, with the caller's own token. */
@@ -74,6 +77,7 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     deps.passes,
     deps.calendars,
     deps.searchFor(principal.principalId),
+    deps.direct,
     deps.bookingBase
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

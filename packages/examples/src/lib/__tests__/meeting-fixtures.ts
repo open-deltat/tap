@@ -79,8 +79,8 @@ export function fakeDeltaT() {
    * next release on the connection; a read alone does not wait for it, which is exactly the trap.
    */
   const late: { apply: (() => void) | null } = { apply: null };
-  const applyCommit = (holdId: string, label: string | undefined) => {
-    const booking = { id: `booking${state.bookings.length + 1}`, label };
+  const applyCommit = (holdId: string, label: string | undefined, id = `booking${state.bookings.length + 1}`) => {
+    const booking = { id, label };
     state.bookings.push(booking);
     committed.set(holdId, booking.id);
     return booking;
@@ -165,19 +165,25 @@ export function fakeDeltaT() {
         state.placed.push({ id, resourceId: h.resourceId, start: h.start, end: h.end, expiresAt: h.expiresAt });
         return { id, expiresAt: h.expiresAt };
       },
+      placeMany: async (many: { id?: string; resourceId: string; start: number; end: number; expiresAt: number }[]) => Promise.all(many.map((h) => dt.holds.place(h))),
       commit: async (holdId: string, opts?: { label?: string }) => {
+        const [bookingId = ""] = (await dt.holds.commitMany([holdId], opts)).bookingIds;
+        return { bookingId, holdId };
+      },
+      commitMany: async (holdIds: string[], opts?: { label?: string; bookingIds?: string[] }) => {
         await pause();
         // A hold becomes one booking, once.
-        const used = committed.has(holdId) || state.released.includes(holdId);
+        const used = holdIds.some((id) => committed.has(id) || state.released.includes(id));
         if (state.commitFails || used) throw Object.assign(new Error("unknown hold (expired?)"), { code: "42704" });
         if (state.commitNotSent) throw connectionReset();
+        const apply = () => holdIds.map((id, i) => applyCommit(id, opts?.label, opts?.bookingIds?.[i]).id);
         if (state.commitLandsLate) {
-          late.apply = () => applyCommit(holdId, opts?.label);
+          late.apply = apply;
           throw connectionReset();
         }
-        const booking = applyCommit(holdId, opts?.label);
+        const bookingIds = apply();
         if (state.commitReplyLost) throw connectionReset();
-        return { bookingId: booking.id, holdId };
+        return { bookingIds };
       },
       release: async (holdId: string) => {
         landLateCommit();
