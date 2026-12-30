@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { PAID_HOLD_TTL_MS } from "../bookable-service";
 import { AUTO_PAY_A_DAY_CENTS } from "../purchase-service";
 import { ANNA, BEN, MIN, OWNER, T } from "./meeting-fixtures";
-import { PRICE, killer, setupPurchases } from "./purchase-fixtures";
+import { PAST_THE_HOLD_MS, PRICE, killer, setupPurchases } from "./purchase-fixtures";
 
 // Auto-pay charges only a card its owner saved and left switched on, only the price they clicked on,
 // and only up to a day's limit. Everything else goes through Stripe's page.
@@ -42,7 +41,7 @@ describe("booking with auto-pay", () => {
     const holdId = await f.hold(payments);
     f.cards.state.down = true;
     await f.start(payments, holdId, ANNA, AGREED);
-    f.clock.now += PAID_HOLD_TTL_MS + 1;
+    f.clock.now += PAST_THE_HOLD_MS;
     expect(await payments.status(ANNA, holdId)).toEqual({ ok: true, value: { kind: "not_charged", why: "unpaid" } });
     f.cards.state.down = false;
     f.state.commitFails = true;
@@ -102,7 +101,7 @@ describe("booking with auto-pay", () => {
         await f.start(dying, holdId, ANNA, AGREED).catch(() => undefined);
         const { payments, purchases } = f.server();
         await payments.settleAll();
-        f.clock.now += PAID_HOLD_TTL_MS + 1;
+        f.clock.now += PAST_THE_HOLD_MS;
         await payments.settleAll();
         expect(purchases.unfinished()).toEqual([]);
         const { charged, reserved, bookings } = await f.books();

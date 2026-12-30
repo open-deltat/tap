@@ -39,6 +39,10 @@ export function SearchForm({ initial }: { initial: SearchFields }) {
           </Select>
         </div>
         <div className={FIELD}>
+          <Label htmlFor="people">People</Label>
+          <Input id="people" name="people" type="number" inputMode="numeric" min={1} step={1} placeholder="Any" defaultValue={initial.people} className="h-11 sm:h-9" />
+        </div>
+        <div className={FIELD}>
           <Label htmlFor="price">Price up to</Label>
           <Input id="price" name="price" type="number" inputMode="decimal" min={0} step="any" placeholder="Any" defaultValue={initial.price} className="h-11 sm:h-9" />
         </div>

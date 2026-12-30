@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WeekHours } from "@open-deltat/examples/builder/schedule";
-import { dayFromToday, dayView, offsetFromToday } from "./day-view";
+import { dayFromToday, dayView, offsetFromToday, timesOnDay } from "./day-view";
 
 // The owner's day timeline placed everything by the numbers on the clock. On the night the clocks go
 // back that hid a booking from the first 02:00 to the second, and stretched or shrank the others.
@@ -79,6 +79,23 @@ test("a booking past midnight is on both days, and a closed day has no opening",
   expect(on("2027-06-10").bookings).toEqual([late]);
   // Nothing to fit the axis to: 8:00 to 20:00.
   expect(on("2027-06-11")).toMatchObject({ bookings: [], open: [], axisStart: at("2027-06-11T06:00Z"), axisEnd: at("2027-06-11T18:00Z") });
+});
+
+describe("the times a place offers on one day", () => {
+  const MIN = 60_000;
+  const starts = (day: string, week: WeekHours, slot: number, gap: number, zone = "Europe/Berlin") =>
+    timesOnDay(day, zone, week, slot * MIN, gap * MIN).map((t) => new Date(t.start).toISOString().slice(0, 16));
+
+  test("one seating after the other, with the turnover in between", () => {
+    expect(starts("2027-06-09", daily("17:00", "22:00"), 90, 15)).toEqual(["2027-06-09T15:00", "2027-06-09T16:45", "2027-06-09T18:30"]);
+  });
+
+  test("an evening that goes on past midnight is counted from when it began, and the late one is on the next day", () => {
+    const week: WeekHours = { ...daily("20:00", "24:00"), 4: [{ start: "00:00", end: "02:00" }, { start: "20:00", end: "24:00" }] };
+    // Wednesday 9 June opens at 20:00 and closes on Thursday at 2:00.
+    expect(starts("2027-06-09", week, 90, 0)).toEqual(["2027-06-09T18:00", "2027-06-09T19:30", "2027-06-09T21:00"]);
+    expect(starts("2027-06-10", week, 90, 0)[0]).toBe("2027-06-09T22:30");
+  });
 });
 
 describe("walking from day to day", () => {

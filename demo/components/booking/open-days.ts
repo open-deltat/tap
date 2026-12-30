@@ -14,9 +14,9 @@ export function dayKeyIn(ms: number, timeZone: string): DayKey {
  * has a slot here: the slot list and the month's open days come from this one read, never from the
  * rules, so they cannot disagree and a held or booked time never shows as free.
  */
-export function slotsByDay(spans: readonly Slot[], slotMs: number, now: number, timeZone: string): ReadonlyMap<DayKey, Slot[]> {
+export function slotsByDay(spans: readonly Slot[], slotMs: number, now: number, timeZone: string, gapMs = 0): ReadonlyMap<DayKey, Slot[]> {
   // Each slot's day is worked out once: a round-the-clock calendar has thousands of slots in one read.
-  const keyed = sliceIntoSlots([...spans], slotMs, now).map((slot) => ({ slot, key: dayKeyIn(slot.start, timeZone) }));
+  const keyed = sliceIntoSlots(spans, slotMs, now, gapMs).map((slot) => ({ slot, key: dayKeyIn(slot.start, timeZone) }));
   const keys = [...new Set(keyed.map(({ key }) => key))].sort();
   return new Map(keys.map((day) => [day, keyed.filter(({ key }) => key === day).map(({ slot }) => slot)]));
 }

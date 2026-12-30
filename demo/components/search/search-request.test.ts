@@ -11,11 +11,11 @@ describe("the search in the page's address", () => {
   });
 
   test("a full address becomes a question the search accepts", () => {
-    const ask = askFrom(from("/search?near=k%C3%B6ln&km=25&kind=sport&when=day&day=2027-01-04&time=evening&price=12.50"));
+    const ask = askFrom(from("/search?near=k%C3%B6ln&km=25&kind=sport&when=day&day=2027-01-04&time=evening&price=12.50&people=4"));
     expect(ask).toEqual({
       state: "asked",
       near: "Cologne",
-      query: { lat: 50.94, lon: 6.96, km: 25, kind: "sport", maxPriceCents: 1_250, day: "2027-01-04", days: 1, from: "18:00", to: "24:00" },
+      query: { lat: 50.94, lon: 6.96, km: 25, kind: "sport", maxPriceCents: 1_250, people: 4, day: "2027-01-04", days: 1, from: "18:00", to: "24:00" },
     });
     if (ask.state === "asked") expect(SearchInput.safeParse(ask.query).success).toBe(true);
   });
@@ -33,13 +33,13 @@ describe("the search in the page's address", () => {
   test("a made-up address falls back or says what is unclear, and never throws", () => {
     expect(from("/search?near=Cologne&km=9999&kind=constructor&when=toString&time=__proto__")).toMatchObject({ km: 10, kind: null, when: "week", time: "any" });
     expect(readForm({ near: ["a", "b"] }).near).toBe("");
-    for (const address of ["/search?near=Atlantis", "/search?near=Cologne&price=cheap", "/search?near=Cologne&when=day"]) {
+    for (const address of ["/search?near=Atlantis", "/search?near=Cologne&price=cheap", "/search?near=Cologne&people=0", "/search?near=Cologne&people=2.5", "/search?near=Cologne&when=day"]) {
       expect(askFrom(from(address)).state).toBe("unclear");
     }
   });
 
   test("a search survives the trip through its own link", () => {
-    const form = from("/search?near=50.94,+6.96&km=5&kind=sport/tennis-court&when=day&day=2027-01-04&time=morning&price=20");
+    const form = from("/search?near=50.94,+6.96&km=5&kind=sport/tennis-court&when=day&day=2027-01-04&time=morning&price=20&people=6");
     expect(from(searchHref(form))).toEqual(form);
   });
 });

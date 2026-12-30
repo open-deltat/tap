@@ -29,6 +29,8 @@ export interface SearchForm {
   readonly time: Time;
   /** As typed. Empty is any price. */
   readonly price: string;
+  /** As typed. Empty is any number. */
+  readonly people: string;
 }
 
 export type SearchAsk =
@@ -55,6 +57,7 @@ export function readForm(params: AddressParams): SearchForm {
     day: text("day"),
     time: isTime(time) ? time : "any",
     price: text("price"),
+    people: text("people"),
   };
 }
 
@@ -65,6 +68,8 @@ export function askFrom(form: SearchForm): SearchAsk {
   if (form.when === "day" && form.day === "") return { state: "unclear", error: "Pick a day, or search the next 7 days." };
   const price = form.price === "" ? null : Number(form.price);
   if (price !== null && !Number.isFinite(price)) return { state: "unclear", error: "A price is a number, for example 25." };
+  const people = form.people === "" ? null : Number(form.people);
+  if (people !== null && !(Number.isInteger(people) && people > 0)) return { state: "unclear", error: "The people are a whole number, for example 2." };
   return {
     state: "asked",
     near: place.label,
@@ -74,6 +79,7 @@ export function askFrom(form: SearchForm): SearchAsk {
       km: form.km,
       kind: form.kind,
       maxPriceCents: price === null ? null : Math.round(price * 100),
+      people,
       day: form.when === "day" ? form.day : null,
       days: form.when === "week" ? 7 : 1,
       from: TIMES[form.time].from,
@@ -87,6 +93,7 @@ export function searchHref(form: SearchForm): string {
   if (form.kind) params.set("kind", form.kind);
   if (form.when === "day") params.set("day", form.day);
   if (form.price !== "") params.set("price", form.price);
+  if (form.people !== "") params.set("people", form.people);
   return `/search?${params}`;
 }
 
@@ -98,6 +105,7 @@ export function widerSearches(form: SearchForm): { label: string; href: string }
     form.when !== "week" && { label: "Next 7 days", change: { when: "week" as const } },
     form.time !== "any" && { label: "Any time of day", change: { time: "any" as const } },
     form.price !== "" && { label: "Any price", change: { price: "" } },
+    form.people !== "" && { label: "Any number of people", change: { people: "" } },
     form.kind !== null && { label: "Any kind", change: { kind: null } },
   ].flatMap((option) => (option ? [{ label: option.label, href: searchHref({ ...form, ...option.change }) }] : []));
 }

@@ -195,7 +195,11 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
     return new Map(
       records
         .filter(isStoredRecord)
-        .map((r) => ({ ...r, floor: readFloorPlan(r.floor) ?? undefined }))
+        .map((r) => {
+          const floor = readFloorPlan(r.floor) ?? undefined;
+          if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
+          return { ...r, floor };
+        })
         .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
     );
   } catch {

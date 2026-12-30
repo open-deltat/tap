@@ -5,6 +5,7 @@ import { searchAs } from "@open-deltat/examples/lib/calendar-search-live";
 import { callerIp } from "@open-deltat/examples/lib/caller";
 import { kindLabel } from "@open-deltat/examples/lib/listings";
 import { Button } from "@open-deltat/examples/components/ui/button";
+import { bookingHref } from "@/components/booking/booker-refusal";
 import { dayKeyIn } from "@/components/booking/open-days";
 import { formatPrice } from "@/components/booking/price";
 import { widerSearches, type SearchForm } from "@/components/search/search-request";
@@ -34,7 +35,7 @@ export async function SearchResults({ form, near, query }: { form: SearchForm; n
       <ul className={CARD_LIST}>
         {hits.map((hit, i) => (
           <li key={hit.id} className={i > 0 ? "border-t border-dt-line" : undefined}>
-            <HitCard hit={hit} />
+            <HitCard hit={hit} people={query.people} />
           </li>
         ))}
       </ul>
@@ -47,14 +48,21 @@ export async function SearchResults({ form, near, query }: { form: SearchForm; n
   );
 }
 
-function HitCard({ hit }: { hit: SearchHit }) {
+function HitCard({ hit, people }: { hit: SearchHit; people: number | null }) {
   const clock = new Intl.DateTimeFormat("en-GB", { timeZone: hit.timezone, hour: "2-digit", minute: "2-digit" });
   const date = new Intl.DateTimeFormat("en-GB", { timeZone: hit.timezone, weekday: "short", day: "numeric", month: "short" });
   const days = [...Map.groupBy(hit.slots, (slot) => dayKeyIn(slot.start, hit.timezone))];
   const [firstDay] = days[0] ?? [];
+  const [first] = hit.slots;
+  // A place opens on the first time that fits, for as many people as were asked for.
+  const href = first?.spots
+    ? `${bookingHref(hit.id, { at: first.start })}${people ? `&people=${people}` : ""}`
+    : firstDay
+      ? bookingHref(hit.id, { day: firstDay })
+      : `/b/${hit.id}`;
   return (
     <Link
-      href={firstDay ? `/b/${hit.id}?day=${firstDay}` : `/b/${hit.id}`}
+      href={href}
       className="flex flex-col gap-3 px-5 py-4 outline-none transition-colors hover:bg-dt-sunken focus-visible:bg-dt-sunken sm:px-6"
     >
       <div className="flex items-start justify-between gap-4">
@@ -66,7 +74,10 @@ function HitCard({ hit }: { hit: SearchHit }) {
           </p>
         </div>
         <div className="shrink-0 text-right">
-          <p className="text-[15px] font-medium tabular-nums text-dt-ink">{formatPrice(hit.priceCents, hit.currency)}</p>
+          <p className="text-[15px] font-medium tabular-nums text-dt-ink">
+            {hit.pricesDiffer ? "from " : null}
+            {formatPrice(hit.priceCents, hit.currency)}
+          </p>
           <p className="text-[13px] text-dt-ink-3">{hit.slotMinutes} min</p>
         </div>
       </div>
@@ -74,7 +85,7 @@ function HitCard({ hit }: { hit: SearchHit }) {
         {days.map(([key, slots]) => (
           <div key={key} className="flex gap-3">
             <dt className="w-20 shrink-0 text-dt-ink-3">{date.format(slots[0]?.start)}</dt>
-            <dd className="text-dt-ink-2">{slots.map((slot) => clock.format(slot.start)).join(", ")}</dd>
+            <dd className="text-dt-ink-2">{slots.map((slot) => `${clock.format(slot.start)}${slot.spots ? ` (${slot.spots.free} free)` : ""}`).join(", ")}</dd>
           </div>
         ))}
       </dl>

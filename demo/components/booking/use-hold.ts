@@ -1,0 +1,239 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
+import { startPayment } from "@open-deltat/examples/actions/payments";
+import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
+import type { Slot } from "./slots";
+import type { Prefill } from "./prefill";
+import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
+
+// One visitor's hold, from picking a time to booked, paid or given back. Shared by the pages that
+// book a calendar and the ones that book a table or seat on a plan.
+
+export interface Wanted extends Slot {
+  /** What is held: the calendar, or the table or seat on its plan. */
+  readonly id: string;
+}
+export interface Held extends Wanted {
+  readonly holdId: string;
+  readonly expiresAt: number;
+}
+
+export type Hold = ReturnType<typeof useHold>;
+
+export function useHold({
+  pageId,
+  prefill,
+  signedIn,
+  reload,
+  onBooked,
+}: {
+  /** The calendar the page shows. A hold is noted under it, and giving one back works with any of the page's ids. */
+  pageId: string;
+  prefill: Prefill;
+  signedIn: boolean;
+  /** Read what is free again. */
+  reload: () => Promise<void>;
+  onBooked?: (held: Held) => void;
+}) {
+  const router = useRouter();
+  const [held, setHeld] = useState<Held | null>(null);
+  /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
+  const [signInFor, setSignInFor] = useState<Wanted | null>(null);
+  /** Seconds left on the current hold, so the visitor can see their time running out. */
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [name, setName] = useState(prefill.name);
+  /** Optional. Kept app-side for the owner (booking-details), never in deltat, never shown publicly. */
+  const [email, setEmail] = useState(prefill.email);
+  const resetForm = useCallback(() => {
+    setName(prefill.name);
+    setEmail(prefill.email);
+  }, [prefill.name, prefill.email]);
+  const [pending, start] = useTransition();
+
+  // The hold that still owes a release, in a ref rather than state so the teardown listener and the
+  // unmount cleanup read the current value instead of the one captured when they were registered.
+  const outstanding = useRef<string | null>(null);
+  /** The held time now belongs to a payment, and this page is on its way to Stripe. */
+  const paying = useRef(false);
+
+  const refresh = useCallback(async () => {
+    // The address already is the payment's page, and an action sent from there finds no booker.
+    if (!paying.current) await reload();
+  }, [reload]);
+
+  /** Stop tracking a hold without touching it. For an id that is already spent or already gone. */
+  const dropHold = useCallback(() => {
+    outstanding.current = null;
+    forgetHold(pageId);
+  }, [pageId]);
+
+  /** Hand the slot back now rather than at the TTL. Safe to call with nothing outstanding. */
+  const releaseOutstanding = useCallback(() => {
+    const holdId = outstanding.current;
+    dropHold();
+    if (holdId) void releasePublicHold(pageId, holdId);
+  }, [dropHold, pageId]);
+
+  // The in-app path: React really does unmount on a client-side navigation, so the action has a live
+  // document to run in and the slot comes back in milliseconds.
+  useEffect(() => releaseOutstanding, [releaseOutstanding]);
+
+  // Tick the hold down. Without this the visitor types their name against a silent deadline and
+  // discovers it passed only when confirming fails. On expiry the server has already dropped the
+  // hold, so this only catches the UI up: forget the id (releasing it would be a wasted call) and
+  // reload so the slot reappears for whoever wants it next.
+  useEffect(() => {
+    if (!held) {
+      setSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((held.expiresAt - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining === 0) {
+        dropHold();
+        setHeld(null);
+        resetForm();
+        toast.info("That hold expired. Pick a time again.");
+        void refresh();
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [held, dropHold, refresh, resetForm]);
+
+  // A hold this tab placed before a reload or a crash. The teardown beacon below usually got there
+  // first and release is idempotent, so this costs a round trip in the common case and is the only
+  // thing that works at all when the tab was killed without running any handler. Releasing then
+  // reloading, so the visitor sees the slot they just gave back rather than their own ghost.
+  //
+  // Guarded to one sweep per page: `refresh` is in the deps so the reload is never stale, but that
+  // makes the effect re-run whenever it changes, and a sweep at that point could take the note for a
+  // hold placed seconds ago rather than one left by a dead document.
+  const swept = useRef<string | null>(null);
+  useEffect(() => {
+    if (swept.current === pageId) return;
+    swept.current = pageId;
+    const abandoned = takeAbandonedHold(pageId);
+    if (!abandoned) return;
+    void releasePublicHold(pageId, abandoned).then(refresh);
+  }, [pageId, refresh]);
+
+  useEffect(() => {
+    // `pagehide` is the last event a document gets before a reload, a close, or a navigation away.
+    // `visibilitychange` would also fire on a plain tab switch, which must NOT release: a hold is
+    // sized to survive someone leaving to check with a colleague.
+    const onPageHide = () => {
+      const holdId = outstanding.current;
+      // The note in sessionStorage deliberately stays put. sendBeacon reports that the browser
+      // accepted the beacon, never that it arrived, so the next mount's sweep is still the backstop.
+      if (holdId) beaconReleaseHold(pageId, holdId);
+    };
+    // Coming back through bfcache restores the live page with its hold state intact, but the hold
+    // itself went out with the beacon. Drop it so the UI stops claiming a slot we no longer have.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      // Back from Stripe. The address is the payment's page by now, which knows how it stands.
+      if (paying.current) {
+        window.location.reload();
+        return;
+      }
+      dropHold();
+      setHeld(null);
+      void refresh();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, [pageId, dropHold, refresh]);
+
+  /** Hold this. Whatever the visitor held before is given back once the new hold stands. */
+  const pick = (wanted: Wanted) => {
+    start(async () => {
+      const result = await holdPublicSlot(wanted.id, wanted.start, wanted.end);
+      if (!result.ok) {
+        const refused = refusalOf(result.error);
+        // Signing in is a way forward, so it is shown in place of the form, not flashed as a toast.
+        if (refused.kind === "sign-in") {
+          setSignInFor(wanted);
+          return;
+        }
+        toast.error(refused.text);
+        void refresh();
+        return;
+      }
+      const { holdId, expiresAt } = result.value;
+      releaseOutstanding();
+      // Recorded before the render, so a teardown one tick later already finds it.
+      outstanding.current = holdId;
+      rememberHold(pageId, { holdId, expiresAt });
+      setSignInFor(null);
+      setHeld({ ...wanted, holdId, expiresAt });
+    });
+  };
+
+  const confirm = () => {
+    if (!held) return;
+    start(async () => {
+      const result = await commitPublicHold(held.id, held.holdId, name.trim(), email.trim() || null);
+      if (!result.ok) {
+        const refused = refusalOf(result.error);
+        toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        return;
+      }
+      // Drop, never release: committing spends the hold id, so anything that swept it later would
+      // be a round trip that can only fail.
+      dropHold();
+      setHeld(null);
+      resetForm();
+      if (onBooked) onBooked(held);
+      else {
+        // Only an account's booking is on that page; a visitor's belongs to nobody.
+        toast.success(
+          "Booked! You're confirmed.",
+          signedIn ? { action: { label: "Your bookings", onClick: () => router.push("/dashboard/bookings") } } : undefined
+        );
+      }
+      void refresh();
+    });
+  };
+
+  /** Pay for the held time. `agreed` is the price a saved card may be charged, or null to pay on Stripe's page. */
+  const pay = (agreed: { amountCents: number; currency: string } | null) => {
+    if (!held) return;
+    start(async () => {
+      const result = await startPayment(held.id, held.holdId, name.trim(), email.trim() || null, agreed).catch(
+        () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
+      );
+      if (!result.ok) {
+        const refused = refusalOf(result.error);
+        toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        return;
+      }
+      // Leaving this page gives a held time back, and this one has to outlive it.
+      dropHold();
+      paying.current = true;
+      // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
+      window.history.replaceState(null, "", `/b/${held.id}/payment/${held.holdId}`);
+      window.location.assign(result.value.url);
+    });
+  };
+
+  /** Give back what is held and start over. */
+  const letGo = () => {
+    releaseOutstanding();
+    setHeld(null);
+    setSignInFor(null);
+    resetForm();
+  };
+
+  return { held, signInFor, secondsLeft, pending, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
+}

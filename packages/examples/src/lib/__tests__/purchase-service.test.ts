@@ -1,13 +1,13 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { PAID_HOLD_TTL_MS, holdSlot } from "../bookable-service";
+import { holdSlot } from "../bookable-service";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../owned-calendar-service";
 import type { PurchaseDeps } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
-import { PRICE, SELLER, killer, setupPurchases } from "./purchase-fixtures";
+import { PAST_THE_HOLD_MS, PRICE, SELLER, killer, setupPurchases } from "./purchase-fixtures";
 
 // Nobody is charged without a booking, nobody books a paid time without paying, and a cancelled
 // booking always gives the money back, whoever attacks and wherever the server dies.
@@ -66,7 +66,7 @@ describe("paying for a held time", () => {
     const { payments } = f.server();
     const holdId = await f.hold(payments);
     const started = await f.start(payments, holdId);
-    f.clock.now += PAID_HOLD_TTL_MS + 1;
+    f.clock.now += PAST_THE_HOLD_MS;
     await payments.settleAll();
     expect(started.ok && f.cards.pay(started.value.url)).toBe(false);
     expect(await payments.status(ANNA, holdId)).toEqual({ ok: true, value: { kind: "not_charged", why: "unpaid" } });
@@ -370,7 +370,7 @@ describe("the server dies", () => {
         await run(f, kill).catch(() => undefined);
         const { payments, purchases } = f.server();
         await payments.settleAll();
-        f.clock.now += PAID_HOLD_TTL_MS + 1;
+        f.clock.now += PAST_THE_HOLD_MS;
         await payments.settleAll();
         expect(purchases.unfinished()).toEqual([]);
         ends.push({ at, when, books: await f.books() });
