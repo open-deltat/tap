@@ -118,7 +118,8 @@ function TimeSelect({
       onChange={(e) => onChange(e.target.value)}
       className="h-10 rounded-xl border border-dt-line-strong bg-dt-surface px-2.5 text-base tabular-nums text-dt-ink outline-none transition-colors focus-visible:border-dt-ink sm:h-8 sm:text-[12.5px] disabled:opacity-40"
     >
-      {TIME_OPTIONS.map((t) => (
+      {/* Hours set through the MCP can be any minute. A select without its value shows its first option. */}
+      {[...new Set([...TIME_OPTIONS, value])].sort().map((t) => (
         <option key={t} value={t} className="bg-dt-surface text-dt-ink">
           {t}
         </option>

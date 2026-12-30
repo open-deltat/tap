@@ -70,6 +70,8 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
   const outstanding = useRef<string | null>(null);
 
   const tz = record.timezone;
+  /** The calendar's, which can still be the last day of the visitor's previous month. */
+  const [today] = useState<Date>(() => pickerDateOf(dayKeyIn(Date.now(), tz)));
   const time = useCallback(
     (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
     [tz]
@@ -278,7 +280,8 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
             }}
             month={month}
             onMonthChange={setMonth}
-            startMonth={new Date()}
+            today={today}
+            startMonth={today}
             endMonth={open ? pickerDateOf(dayKeyIn(Date.now() + open.horizonDays * 86_400_000, tz)) : undefined}
             // A day is bookable only when the read has a slot on it. Before the first read, none is.
             disabled={(d) => !open?.byDay.has(keyOfPickerDate(d))}

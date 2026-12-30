@@ -11,6 +11,7 @@
     "./airline": "./src/examples/airline/index.tsx",
     "./availability": "./src/examples/availability/index.tsx",
     "./builder": "./src/examples/builder/index.tsx",
+    "./builder/schedule": "./src/examples/builder/schedule.ts",
     "./cinema": "./src/examples/cinema/index.tsx",
     "./gym": "./src/examples/gym/index.tsx",
     "./hotel": "./src/examples/hotel/index.tsx",

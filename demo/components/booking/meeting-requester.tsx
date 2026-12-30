@@ -7,7 +7,7 @@ import { Calendar } from "@open-deltat/examples/components/ui/calendar";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
-import { getPublicSlots } from "@open-deltat/examples/actions/public-booking";
+import { getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
 import {
   myMeetingRequests,
   requestMeeting,
@@ -18,14 +18,13 @@ import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables"
 import type { RequestContact } from "@open-deltat/examples/lib/meeting-requests";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { sliceIntoSlots, type Slot } from "./slots";
+import type { Slot } from "./slots";
+import { dayKeyIn, keyOfPickerDate, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
 import { RequestStatus, spanLabel } from "./request-status";
 
 // The public page of a calendar whose owner approves each meeting. Same shape as the instant booker
 // (a month, the day's free times), but picking a time asks rather than holds: nothing is reserved,
 // the owner answers later, and the visitor's requests and their answers are listed underneath.
-
-const DAY_MS = 86_400_000;
 
 export function MeetingRequester({
   record,
@@ -41,13 +40,11 @@ export function MeetingRequester({
 }) {
   const tz = record.timezone;
   const slotMs = record.slotMinutes * 60_000;
-  const [date, setDate] = useState<Date>(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  });
-  const [month, setMonth] = useState<Date>(date);
-  const [slots, setSlots] = useState<Slot[]>([]);
+  // The calendar's day, never the visitor's: at one moment the two can be different dates.
+  const [today] = useState<Date>(() => pickerDateOf(dayKeyIn(Date.now(), tz)));
+  const [day, setDay] = useState<DayKey>(() => keyOfPickerDate(today));
+  const [month, setMonth] = useState<Date>(today);
+  const [byDay, setByDay] = useState<ReadonlyMap<DayKey, Slot[]>>(new Map());
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [picked, setPicked] = useState<Slot | null>(null);
@@ -64,16 +61,15 @@ export function MeetingRequester({
   const load = useCallback(async () => {
     setLoading(true);
     setLoadFailed(false);
-    const dayStart = date.getTime();
     try {
-      setSlots(sliceIntoSlots(await getPublicSlots(record.id, dayStart, dayStart + DAY_MS), slotMs, Date.now()));
+      const { spans } = await getPublicOpenTime(record.id);
+      setByDay(slotsByDay(spans, slotMs, Date.now(), tz));
     } catch {
       setLoadFailed(true);
-      setSlots([]);
     } finally {
       setLoading(false);
     }
-  }, [date, record.id, slotMs]);
+  }, [record.id, slotMs, tz]);
 
   useEffect(() => {
     void load();
@@ -104,7 +100,9 @@ export function MeetingRequester({
     });
   };
 
-  const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", timeZone: tz }).format(date);
+  const slots = byDay.get(day) ?? [];
+  // A calendar day is a date, not an instant: format its parts as they are, in no zone.
+  const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day));
   const viewerTz = typeof Intl === "undefined" ? tz : Intl.DateTimeFormat().resolvedOptions().timeZone;
   const tzNote = viewerTz === tz ? null : `Times shown in ${tz.replace(/_/g, " ")}`;
 
@@ -116,18 +114,19 @@ export function MeetingRequester({
             <Calendar
               mode="single"
               required
-              selected={date}
+              selected={pickerDateOf(day)}
               onSelect={(d) => {
                 if (!d) return;
-                const next = new Date(d);
-                next.setHours(0, 0, 0, 0);
-                setDate(next);
+                setDay(keyOfPickerDate(d));
                 setPicked(null);
+                // Refresh so the day's times are current, not as old as the page.
+                void load();
               }}
               month={month}
               onMonthChange={setMonth}
-              startMonth={new Date()}
-              disabled={{ before: new Date(new Date().setHours(0, 0, 0, 0)) }}
+              today={today}
+              startMonth={today}
+              disabled={{ before: today }}
               className="bg-transparent p-0"
             />
           </div>
