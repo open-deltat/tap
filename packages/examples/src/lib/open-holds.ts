@@ -42,12 +42,13 @@ export interface OpenHolds {
   /**
    * Record a hold about to be placed. Counting and recording are one step, so any number of requests
    * at once still end at the limit. A group is one hold, and `place` bounds how much of one place an
-   * account has in all its holds. `freeAt` is when the account's earliest hold runs out.
+   * account has in all its holds. `mine` is all the account holds now, this one included, and `freeAt`
+   * when its earliest hold runs out.
    */
   open(
     hold: OpenHold,
     place?: { readonly ids: readonly string[]; readonly most: number }
-  ): { readonly ok: true } | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number };
+  ): { readonly ok: true; readonly mine: readonly OpenHold[] } | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number };
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
   close(holdId: string): void;
@@ -92,7 +93,7 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
       if (place && there && there.length > place.most) return { ok: false, why: "place", freeAt };
       rows.set(hold.holdId, hold);
       flush();
-      return { ok: true };
+      return { ok: true, mine: [hold, ...mine] };
     },
     get(holdId) {
       const hold = rows.get(holdId);

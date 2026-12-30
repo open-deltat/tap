@@ -207,8 +207,8 @@ export function fakeDeltaT() {
         state.cancelled.push(id);
         if (state.cancelFails === "reply_lost") throw connectionReset();
       },
-      getMany: async (resourceIds: string[]) =>
-        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.bookings.get(id)] as const))),
+      getMany: async (resourceIds: string[], filter?: { start?: number; end?: number }) =>
+        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.bookings.get(id, filter)] as const))),
       get: async (resourceId: string, filter?: { start?: number; end?: number }): Promise<Booking[]> => {
         readOrFail();
         const fromHolds = [...committed].flatMap(([holdId, bookingId]) => {

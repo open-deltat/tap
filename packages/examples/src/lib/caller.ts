@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { addressBlock } from "./address-block";
 
 /**
  * A best-effort identity for rate limiting, and nothing else.
@@ -11,5 +12,5 @@ import { headers } from "next/headers";
  */
 export async function callerIp(): Promise<string> {
   const forwarded = (await headers()).get("x-forwarded-for");
-  return forwarded?.split(",")[0]?.trim() || "local";
+  return addressBlock(forwarded?.split(",")[0]?.trim() || "local");
 }

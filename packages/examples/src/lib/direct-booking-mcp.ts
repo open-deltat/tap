@@ -60,7 +60,7 @@ export function registerDirectBookingTools(
     "hold_time",
     {
       title: "Hold a time for the person",
-      description: `Use this once the person has chosen a time, to reserve it for a few minutes while they confirm. For several tables or seats name them all in one call: all are held or none, so nobody ends up with half a group. It answers with a hold_id for book_held_time, what it costs and until when it is held. Nothing is booked yet. A person can have ${MAX_OPEN_HOLDS} holds open at a time, and holds at most a quarter of a place; give back what they do not want with release_held_time. If you found the place in another site's search, that copy can be old or wrong: pass what it said as expected_price_cents, and the hold is refused if it costs more now.`,
+      description: `Use this once the person has chosen a time, to reserve it for a few minutes while they confirm. For several tables or seats name them all in one call: all are held or none, so nobody ends up with half a group. It answers with a hold_id for book_held_time, what it costs and until when it is held. Nothing is booked yet. A person can have ${MAX_OPEN_HOLDS} holds open at a time, and at most a quarter of a place for the same time, held or booked; give back what they do not want with release_held_time. If you found the place in another site's search, that copy can be old or wrong: pass what it said as expected_price_cents, and the hold is refused if it costs more now.`,
       inputSchema: {
         calendar_id: z.string().max(64),
         start: z.string().max(40).describe("A start from find_free_times: RFC 3339 with an offset"),

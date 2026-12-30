@@ -154,7 +154,7 @@ describe("attacks", () => {
   test("ten hours cannot be bought at the price of one slot, not even if the slot got shorter meanwhile", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, payments };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments };
     expect((await holdSlot(deps, "court", T, T + 600 * MIN, ANNA)).ok).toBe(false);
     expect((await holdSlot(deps, "court", T, T + 30 * MIN, ANNA)).ok).toBe(false);
     const holdId = await f.hold(payments);

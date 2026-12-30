@@ -70,7 +70,9 @@ export async function holdPublicSlot(
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
   if (ids.some((id) => service.holdNeedsSignIn(publicRegistry.get(id), person !== null))) return service.SIGN_IN_REQUIRED;
-  const verdict = holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() }, ids.length);
+  const verdict = service.ownsAll(publicRegistry, ids, person?.principalId ?? null)
+    ? "allowed"
+    : holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() }, ids.length);
   // Where sign-in is not set up, asking for it would lead nowhere.
   if (verdict === "sign-in" && authEnabled()) return service.SIGN_IN_REQUIRED;
   if (verdict !== "allowed") {

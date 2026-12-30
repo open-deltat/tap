@@ -42,6 +42,36 @@ describe("holding several at once", () => {
     expect([1, 4, 11, 12, 20, 40, 300].map(mostHeldAt)).toEqual([2, 2, 2, 3, 5, 10, 10]);
   });
 
+  test("nor has more than a quarter of it at one time once they are booked, and another time is another evening", async () => {
+    const f = free();
+    await f.book(["seat1", "seat2"]);
+    expect(await f.hold(["seat3", "seat4"])).toMatchObject({ ok: false, error: expect.stringContaining("have 3 here at the same time") });
+    // A refused one does not count as open.
+    expect((await f.book(["seat3"])).ok).toBe(true);
+    expect((await f.hold(["seat4"])).ok).toBe(false);
+    expect((await f.hold(["seat4", "seat5", "seat6"], BEN)).ok).toBe(true);
+    expect((await f.hold(["seat4", "seat5", "seat6"], ANNA, T + 60 * MIN)).ok).toBe(true);
+  });
+
+  test("many at once end at that quarter too", async () => {
+    const f = free();
+    f.state.latencyMs = 1;
+    await Promise.all(
+      Array.from({ length: 30 }, async (_, i) => {
+        await Bun.sleep(i % 7);
+        return f.book([`seat${(i % 12) + 1}`]);
+      })
+    );
+    const all = await Promise.all(Array.from({ length: 12 }, (_, i) => f.dt.bookings.get(`seat${i + 1}`)));
+    expect(all.flat().length).toBeGreaterThan(0);
+    expect(all.flat().length).toBeLessThanOrEqual(3);
+  });
+
+  test("the owner fills their own place for the guests who phone", async () => {
+    const f = free();
+    for (const ids of [["seat1", "seat2", "seat3", "seat4", "seat5"], ["seat6", "seat7"]]) expect((await f.book(ids, BEN)).ok).toBe(true);
+  });
+
   test("a refused group leaves nothing held and counts for nothing", async () => {
     const f = free();
     f.state.holdFails = true;

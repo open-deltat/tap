@@ -86,13 +86,15 @@ export interface Timetable {
 export const covered = (spans: readonly Slot[] | undefined, { start, end }: Slot): boolean =>
   (spans ?? []).some((s) => s.start <= start && s.end >= end);
 
+/** Calendars from before the weekly hours were kept have only what deltat has open. */
+export const keepsHours = ({ week }: Pick<Timetable, "week">): boolean => weekToRanges(week).length > 0;
+
 /**
  * The times that begin from `from` until before `to` and lie in free time (free-time.ts), read from
  * slotReadStart on.
  */
 export function timesIn(free: readonly Slot[], timetable: Timetable, turnoverMinutes: number, { start: from, end: to }: Slot): Slot[] {
-  // Calendars from before the weekly hours were kept have only what deltat has open.
-  if (weekToRanges(timetable.week).length === 0) {
+  if (!keepsHours(timetable)) {
     return sliceIntoSlots(free, timetable.slotMinutes * 60_000, from, turnoverMinutes * 60_000).filter((t) => t.start < to);
   }
   const dayOf = (at: number) => dateRangeInZone(at, timetable.timezone, 0).fromDate;

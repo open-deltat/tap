@@ -17,8 +17,8 @@ export const MAX_FLOOR_ITEMS = 300;
 /** As many tables or seats as anybody books in one go, however large the place. */
 export const MAX_TOGETHER = 10;
 /**
- * How many tables or seats of a plan one account may hold at once, over all its holds: a quarter, so
- * that nobody takes a place off sale for free, but always two.
+ * How many tables or seats of a plan one account may hold at once, over all its holds, and have for the
+ * same time, held or booked: a quarter, so that nobody takes a place off sale for free, but always two.
  */
 export const mostHeldAt = (itemsOnPlan: number): number => Math.min(MAX_TOGETHER, Math.max(2, Math.floor(itemsOnPlan / 4)));
 export const MAX_FLOOR_MARKS = 60;

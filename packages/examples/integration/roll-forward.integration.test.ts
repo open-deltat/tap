@@ -17,6 +17,8 @@ import { DeltaT } from "@open-deltat/client";
 import { openBookableRegistry } from "../src/lib/public-bookables";
 import { createOwnedCalendar, rollOpenHours, saveAvailability } from "../src/lib/owned-calendar-service";
 import { holdSlot, openTime } from "../src/lib/bookable-service";
+import { openBookingDetailsStore } from "../src/lib/booking-details";
+import { timesIn } from "../src/lib/offered-times";
 import { openOpenHolds } from "../src/lib/open-holds";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -61,12 +63,12 @@ describe("the open-hours roll-forward against a live deltat", () => {
     const report = await rollOpenHours({ dt, registry, now: Date.now });
     expect(report).toEqual({ rolled: [id], failed: [] });
 
-    const slots = (await openTime({ dt, registry }, id, from, to)).spans;
-    expect(slots.length).toBeGreaterThan(0);
-    const first = slots[0];
+    const { spans } = await openTime({ dt, registry }, id, from, to);
+    const [first] = timesIn(spans, { week, timezone: "UTC", slotMinutes: 30 }, 0, { start: from, end: to });
     if (!first) throw new Error("no slot after the roll");
     const openHolds = openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
-    const held = await holdSlot({ dt, registry, openHolds, payments: { takesPayment: () => false } }, id, first.start, first.start + 30 * 60_000, OWNER);
+    const details = openBookingDetailsStore(join(scratchDir, `details-${randomUUID()}.json`));
+    const held = await holdSlot({ dt, registry, openHolds, details, payments: { takesPayment: () => false } }, id, first.start, first.start + 30 * 60_000, OWNER);
     expect(held.ok).toBe(true);
   });
 });

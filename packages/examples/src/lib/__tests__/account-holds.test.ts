@@ -16,6 +16,7 @@ function setup() {
   deps.registry.updateOwned("paid", OWNER, { requireLoginToBook: false, priceCents: 4000 });
   deps.registry.register({ id: "open", name: "Desk", slotMinutes: 30, timezone: "UTC", owner: OWNER });
   deps.registry.updateOwned("open", OWNER, { requireLoginToBook: false });
+  for (const id of ["paid", "open"]) deps.state.resources.set(id, { id, parentId: null, name: null, capacity: 1, bufferAfter: null });
   const hold = (calendar: string, i: number, account: string | null) => holdSlot(deps, calendar, at(i), at(i + 1), account);
   const held = async (calendar: string, i: number, account: string | null) => {
     const result = await hold(calendar, i, account);
@@ -163,7 +164,7 @@ describe("the record of open holds", () => {
     holds.open(hold({ holdId: "h2", expiresAt: 2_000 }));
     clock.now = 1_000;
     expect(holds.get("h1")).toBeUndefined();
-    expect(holds.open(hold({ holdId: "h3", expiresAt: 3_000 }))).toEqual({ ok: true });
+    expect(holds.open(hold({ holdId: "h3", expiresAt: 3_000 }))).toMatchObject({ ok: true, mine: [{ holdId: "h3" }, { holdId: "h2" }] });
     expect(holds.open(hold({ holdId: "h4", expiresAt: 3_000 }))).toEqual({ ok: false, why: "holds", freeAt: 2_000 });
   });
 

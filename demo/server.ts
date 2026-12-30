@@ -14,7 +14,9 @@ import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
 import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
+import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
+import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
@@ -122,8 +124,9 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
         throw new Error("Sign in to book this time.");
       }
+      if (holdBudget({ address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         msg.resourceId,
         msg.start,
         msg.end,
@@ -236,7 +239,7 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
   if (pathname !== "/ws") return;
-  const ip = clientIp(req);
+  const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {
     socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
     socket.destroy();

@@ -250,7 +250,7 @@ export function setupPurchases() {
   };
 
   const hold = async (payments: Pick<Purchases, "takesPayment">, account = ANNA, start = T) => {
-    const held = await holdSlot({ dt, registry, openHolds, payments }, "court", start, start + 60 * MIN, account);
+    const held = await holdSlot({ dt, registry, openHolds, details, payments }, "court", start, start + 60 * MIN, account);
     if (!held.ok) throw new Error(held.error);
     return held.value.holdId;
   };
@@ -288,7 +288,7 @@ export function setupPurchases() {
 
   /** Seats of the cinema, held together. */
   const holdSeats = (payments: Pick<Purchases, "takesPayment">, ids: readonly string[], account: string | null = ANNA, at = T) =>
-    holdTogether({ dt, registry, openHolds, payments }, ids, at, at + 60 * MIN, account);
+    holdTogether({ dt, registry, openHolds, details, payments }, ids, at, at + 60 * MIN, account);
   /** Paid for in one go, all the way through. */
   const paidSeats = async (payments: ReturnType<typeof server>["payments"], ids: readonly string[], account = ANNA) => {
     const held = await holdSeats(payments, ids, account);

@@ -561,7 +561,7 @@ describe.skipIf(!enabled)("one after the other, at every step", () => {
     const ends = await Promise.all(plays);
     expect(ends.flatMap((e) => e.wrong)).toEqual([]);
     // A call nobody was stopped before would be a moment this test does not know.
-    expect(sides.map(({ ownerIsStopped }) => Math.max(...ends.filter((e) => e.ownerIsStopped === ownerIsStopped).map((e) => e.calls)))).toEqual([OWNER_ACTS[ownerAct].calls, OWNER_ACTS[ownerAct].before ? 3 : 2]);
+    expect(sides.map(({ ownerIsStopped }) => Math.max(...ends.filter((e) => e.ownerIsStopped === ownerIsStopped).map((e) => e.calls)))).toEqual([OWNER_ACTS[ownerAct].calls, 3]);
   }, 60_000);
 
   const SAVES = { "removes A": tables("B", "C"), "replaces A": tables("B", "New"), "removes the plan": null } as const;
@@ -867,7 +867,8 @@ describe.skipIf(!enabled)("closed for once", () => {
     const time = await s.firstTime(id);
     must(await s.book(table("A"), time));
     const held = must(await s.hold(table("B"), time, ANNA));
-    expect((await shut(s, id, null)).stillBooked).toBe(1);
+    // The one who is just booking gets their table as well, so the owner has to know.
+    expect((await shut(s, id, null)).stillBooked).toBe(2);
     must(await commitHold(s.booking, table("B"), held.holdId, "Anna", null, ANNA));
     expect(must(await getOwnedCalendar(s.booking, { id, owner: OWNER })).bookings).toHaveLength(2);
   });
@@ -910,9 +911,8 @@ describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
     const s = site();
     const { id } = await s.create({ week: everyDay(["08:00", "20:00"]), slotMinutes: 30, bufferMinutes: 20, capacity });
     const busy = [["10:10", "10:40"], ["11:30", "12:00"], ["14:05", "14:35"], ["18:00", "19:00"]] as const;
-    for (const [from, to] of busy) {
-      for (let i = 0; i < capacity; i += 1) must(await s.book(id, { start: at(SOON, from, BERLIN), end: at(SOON, to, BERLIN) }));
-    }
+    // Straight into deltat: nobody can book a time that is not on offer.
+    await s.dt.bookings.create(busy.flatMap(([from, to]) => Array.from({ length: capacity }, () => ({ resourceId: id, start: at(SOON, from, BERLIN), end: at(SOON, to, BERLIN) }))));
     must(await s.book(id, { start: at(SOON, "08:00", BERLIN), end: at(SOON, "08:30", BERLIN) }));
     must(await saveAvailability(s.places, { id, owner: OWNER, week: everyDay(["08:00", "14:00"], ["16:00", "17:50"]), slotMinutes: 30, priceCents: null }));
     const record = the(s.registry.get(id), "a calendar");
@@ -940,6 +940,19 @@ describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
     });
   }
 
+  test("nothing beside the offered times is held: shifted, longer, closed or over already", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["00:00", "24:00"]), slotMinutes: 60 });
+    const { start, end } = { start: at(SOON, "17:00", BERLIN), end: at(SOON, "18:00", BERLIN) };
+    const hour = end - start;
+    const over = Math.floor(Date.now() / hour) * hour - 3 * hour;
+    await s.dt.rules.create([{ resourceId: id, start: end, end: end + hour, blocking: true }]);
+    const odd = [[start + 7 * 60_000, end + 7 * 60_000], [start, end + 10 * hour], [start, start + hour / 2], [end, end + hour], [over, over + hour]] as const;
+    for (const [from, to] of odd) expect(refusal(await s.hold(id, { start: from, end: to }))).not.toBeNull();
+    expect(await s.dt.holds.get(id)).toEqual([]);
+    must(await s.hold(id, { start, end }));
+  });
+
   test("every time of the day can be booked, whatever the order", async () => {
     const s = site();
     const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
@@ -955,7 +968,7 @@ describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
   test("an assistant with a pass, or one that asks for a meeting, is offered the same room", async () => {
     const s = site();
     const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
-    must(await s.book(id, { start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) }));
+    await s.dt.bookings.create([{ resourceId: id, start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) }]);
     const window = { from: at(SOON, "09:00", BERLIN), to: at(SOON, "17:00", BERLIN) };
     const { token } = must(s.passes.create({ owner: OWNER, calendarId: id, ...window, lengthsMinutes: [60], maxBookings: 1 }));
     const { free } = must(await s.passes.findTimes({ token, caller: ANNA }));

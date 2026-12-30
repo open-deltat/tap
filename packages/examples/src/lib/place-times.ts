@@ -1,9 +1,9 @@
 import type { DeltaT } from "@open-deltat/client";
 import type { FloorPlan } from "./floor-plan";
-import { freeTime, type Shape } from "./free-time";
-import { covered, offeredTimes, timesIn } from "./offered-times";
+import { freeTime, freeTimeOf, type Shape } from "./free-time";
+import { covered, keepsHours, offeredTimes, timesIn } from "./offered-times";
 import type { BookableRecord } from "./public-bookables";
-import type { Slot } from "./slots";
+import { slotReadStart, type Slot } from "./slots";
 
 // Which tables of a place are free when. Every table has the same times (offered-times.ts), so two
 // bookings at one table never lie across each other, and a drawing can be coloured for one time.
@@ -33,10 +33,15 @@ export function timesOf(record: BookableRecord, shapes: readonly Shape[], free: 
   return timesIn(free[record.id] ?? [], record, turnoverMinutes, span);
 }
 
-/** Whether the place offers exactly this time, and deltat has it open. Says nothing about any one table. */
-export async function offersTime(dt: DeltaT, place: Place, time: Slot): Promise<boolean> {
-  const open = await dt.availability.get({ resourceId: place.id, start: time.start, end: time.end });
-  return timesIn(open, place, place.floor.turnoverMinutes, { start: time.start, end: time.start + 1 }).some((t) => t.end === time.end);
+/** Whether the calendar offers exactly this time. Whether it, or a table, is taken then, deltat says when it is held. */
+export async function offersTime(dt: DeltaT, record: BookableRecord, time: Slot, now: number): Promise<boolean> {
+  const among = (open: readonly Slot[], turnoverMinutes: number) =>
+    timesIn(open, record, turnoverMinutes, { start: time.start, end: time.start + 1 }).some((t) => t.end === time.end);
+  if (isPlace(record)) return among(await dt.availability.get({ resourceId: record.id, start: time.start, end: time.end }), record.floor.turnoverMinutes);
+  if (keepsHours(record)) return among([time], ((await dt.resources.find(record.id))?.bufferAfter ?? 0) / 60_000);
+  // Its times are counted from its free time, so it has to be read from where the booking page reads it.
+  const { spans, turnoverMinutes } = await freeTimeOf(dt, record.id, { start: slotReadStart(now), end: time.end }, now);
+  return among(spans, turnoverMinutes);
 }
 
 export interface PlaceTime extends Slot {

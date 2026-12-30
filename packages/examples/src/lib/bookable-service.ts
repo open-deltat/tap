@@ -165,6 +165,7 @@ export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as cons
 
 export interface HoldDeps extends BookableDeps {
   openHolds: OpenHolds;
+  details: BookingDetailsStore;
 }
 
 /** Whether a calendar's times are paid by card here (purchase-service.ts). */
@@ -191,6 +192,18 @@ export const holdSlot = (
 ) => holdTogether(deps, [id], start, end, account);
 
 const GONE = { ok: false, error: "That bookable no longer exists." } as const;
+const NOT_CHECKED = { ok: false, error: "That time could not be checked just now. Try again." } as const;
+
+/** Whether all of these are this account's own calendars, tables or seats. */
+export const ownsAll = (registry: Pick<BookableRegistry, "ownerOf">, ids: readonly string[], account: string | null): boolean =>
+  account !== null && ids.every((id) => registry.ownerOf(id) === account);
+
+/** How many of these tables or seats the account has booked in that time. */
+async function countBooked(deps: HoldDeps, account: string, ids: readonly string[], span: Slot): Promise<number> {
+  const theirs = new Set((await deps.details.forAccount(account)).filter((d) => ids.includes(d.calendarId)).map((d) => d.bookingId));
+  if (theirs.size === 0) return 0;
+  return Object.values(await deps.dt.bookings.getMany([...ids], span)).flat().filter((b) => theirs.has(b.id)).length;
+}
 
 /**
  * Hold one time on every one of `ids`, or on none: a calendar, or several tables or seats of one plan.
@@ -216,17 +229,15 @@ export async function holdTogether(
     return { ok: false, error: "That is not a valid span of time." };
   }
   const paid = ids.some((one) => deps.payments.takesPayment(one));
-  if (paid && !isOneSlot(record, start, end)) return { ok: false, error: NOT_ONE_SLOT };
   const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
   // Asked here and nowhere later: what is stored about a group does not say that it is one place.
   if (records.length > 1 && (!isPlace(place) || records.some((r) => r.partOf !== place.id))) {
     return { ok: false, error: "Only tables or seats on the same plan can be booked together." };
   }
-  if (isPlace(place)) {
-    const offered = start >= Date.now() && (await offersTime(deps.dt, place, { start, end }).catch(() => null));
-    if (offered === null) return { ok: false, error: "That time could not be checked just now. Try again." };
-    if (!offered) return { ok: false, error: NOT_ONE_SLOT };
-  }
+  const now = Date.now();
+  const offered = start >= now && (await offersTime(deps.dt, isPlace(place) ? place : record, { start, end }, now).catch(() => null));
+  if (offered === null) return NOT_CHECKED;
+  if (!offered) return { ok: false, error: NOT_ONE_SLOT };
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
   const expiresAt = Date.now() + (paid ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
@@ -239,16 +250,33 @@ export async function holdTogether(
     account,
     more: records.slice(1).map((r) => ({ calendarId: r.id, holdId: ulid(), bookingId: ulid() })),
   };
-  const onPlan = isPlace(place) ? place.floor.items.map((i) => i.id) : null;
-  const opened = deps.openHolds.open(hold, onPlan ? { ids: onPlan, most: mostHeldAt(onPlan.length) } : undefined);
+  // An owner fills the tables of their own place for the guests who phone.
+  const onPlan = isPlace(place) && !ownsAll(deps.registry, ids, account) ? place.floor.items.map((i) => i.id) : null;
+  const most = mostHeldAt(onPlan?.length ?? 0);
+  const opened = deps.openHolds.open(hold, onPlan ? { ids: onPlan, most } : undefined);
   if (!opened.ok) {
     const minutes = Math.max(1, Math.ceil((opened.freeAt - Date.now()) / 60_000));
     const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
     const error =
       opened.why === "holds"
         ? `You are already holding ${MAX_OPEN_HOLDS} times. Book one or go back from it, or try again in ${wait}.`
-        : `One person can hold ${mostHeldAt(onPlan?.length ?? 0)} here at a time, counting what you already hold. Pick fewer, or ask the owner.`;
+        : `One person can hold ${most} here at a time, counting what you already hold. Pick fewer, or ask the owner.`;
     return { ok: false, error };
+  }
+  if (onPlan && account !== null) {
+    // Read once the hold is written down: of several holds at once, each then counts the others, held or booked.
+    const booked = await countBooked(deps, account, onPlan, { start, end }).catch(() => null);
+    const heldThen = opened.mine.filter((h) => h.start < end && h.end > start).flatMap((h) => [h, ...h.more]);
+    const refused =
+      booked === null
+        ? NOT_CHECKED
+        : booked + heldThen.filter((h) => onPlan.includes(h.calendarId)).length > most
+          ? ({ ok: false, error: `One person can have ${most} here at the same time, counting what you have booked. Pick fewer, or ask the owner.` } as const)
+          : null;
+    if (refused) {
+      deps.openHolds.close(hold.holdId);
+      return refused;
+    }
   }
 
   try {
@@ -365,7 +393,7 @@ export interface Booked {
  * them and to the owner are written down before it (guest-mail.ts); `mailed` says whether they get one.
  */
 export async function commitHold(
-  deps: HoldDeps & { details: BookingDetailsStore; payments: PaidCalendars; mail: GuestNotes },
+  deps: HoldDeps & { payments: PaidCalendars; mail: GuestNotes },
   id: string,
   holdId: string,
   bookedBy: string,

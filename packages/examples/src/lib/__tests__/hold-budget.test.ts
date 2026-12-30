@@ -23,6 +23,13 @@ test("during a flood a new visitor is asked to sign in, and the next hour is ope
   expect(check({ address: "192.0.2.7" })).toBe("allowed");
 });
 
+test("a group costs as many as are in it, for an account and for a visitor", () => {
+  for (const caller of [{ principalId: "issuer#mallory" }, { address: "192.0.2.1" }]) {
+    const check = createHoldBudget(() => 0);
+    expect([check(caller, 10), check(caller, 6), check(caller, 5), check(caller, 4), check(caller)]).toEqual(["allowed", "allowed", "wait", "allowed", "wait"]);
+  }
+});
+
 test("one account and one address each stop at their own budget, without touching anyone else's", () => {
   const check = createHoldBudget(() => 0);
   const ask = (caller: Parameters<typeof check>[0]) => Array.from({ length: 700 }, () => check(caller)).filter((v) => v === "allowed").length;
