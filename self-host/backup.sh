@@ -26,11 +26,9 @@ wait_until_healthy() {
 # Paused, so that the calendars and the accounts are from the same moment.
 trap 'docker compose unpause >/dev/null 2>&1 || true; rm -f "$file.part"' EXIT
 trap 'exit 1' INT TERM HUP
-running=yes
-docker compose pause >/dev/null 2>&1 || {
-  running=''
-  echo "The site is not running. Copying its files as they are." >&2
-}
+running=$(docker compose ps site --status running --quiet)
+[ -n "$running" ] || echo "The site is not running. Copying its files as they are." >&2
+docker compose pause >/dev/null 2>&1 || true
 docker compose run --rm -T files tar -C /all -czf - .env data >"$file.part" </dev/null
 # Read back before it counts as a backup: a full disk leaves half a file.
 tar -tzf "$file.part" >/dev/null
