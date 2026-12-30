@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { createAccountNames } from "./account-names";
 import { authConfig, canonicalPrincipalId } from "./auth-config";
 import { bookingDetails } from "./booking-details-live";
@@ -12,7 +11,7 @@ import { meetings } from "./meetings";
 import { nameAddress } from "./name-address";
 import { createNameHub, type NameHub } from "./name-hub";
 import { startNameLink, type NameLink } from "./name-link";
-import { NOTHING_OFFLINE, openNameRegistry, readOffline, type Offline } from "./name-registry";
+import { openNameRegistry, watchOffline } from "./name-registry";
 import { givesNames, namesAt, namesPath, offlinePath, wantedName } from "./name-settings";
 import { openHolds } from "./open-holds-live";
 import { ownSite } from "./own-site";
@@ -29,29 +28,11 @@ import { signingKey } from "./signing-key-live";
 
 const shared = globalThis as typeof globalThis & { __deltatNameHub?: NameHub; __deltatFarBookings?: FarBookings; __deltatNameLink?: NameLink };
 
-/** scripts/names.ts writes this file while the site runs, so it is read again whenever it has changed. */
-function offlineNames(path: string): () => Offline {
-  const last: { stamp: string; offline: Offline } = { stamp: "", offline: NOTHING_OFFLINE };
-  return () => {
-    const file = statSync(path, { throwIfNoEntry: false });
-    const stamp = file ? `${file.ino} ${file.mtimeMs} ${file.size}` : "none";
-    if (stamp === last.stamp) return last.offline;
-    try {
-      Object.assign(last, { stamp, offline: readOffline(path) });
-    } catch (err) {
-      // What was offline stays offline.
-      last.stamp = stamp;
-      console.error("the names taken offline could not be read:", err instanceof Error ? err.message : "unknown error");
-    }
-    return last.offline;
-  };
-}
-
 /** Null where names are not given out: not turned on, on a site somebody runs themselves, and without an address or a sign-in. */
 export function nameHub(): NameHub | null {
   if (!givesNames() || ownSite() || !publicBaseUrl || !authConfig()) return null;
   return (shared.__deltatNameHub ??= createNameHub({
-    names: openNameRegistry({ path: namesPath(), offline: offlineNames(offlinePath()), canonicalAccount: canonicalPrincipalId }),
+    names: openNameRegistry({ path: namesPath(), offline: watchOffline(offlinePath()), canonicalAccount: canonicalPrincipalId }),
     at: publicBaseUrl,
     addressOf: nameAddress,
   }));
@@ -63,7 +44,7 @@ export const farBookings: FarBookings = (shared.__deltatFarBookings ??= createFa
   reads: createRateLimiter({ limit: 300, windowMs: 60_000 }),
 }));
 
-export const accountNames = createAccountNames({ given: nameHub, registry: publicRegistry });
+export const accountNames = createAccountNames({ given: nameHub, hasName: () => ownSite() !== null && wantedName() !== undefined, registry: publicRegistry });
 
 /** Called once by server.ts. Without DELTAT_NAME this site has no name and calls nobody. */
 export async function startName(): Promise<void> {

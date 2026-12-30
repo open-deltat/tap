@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { statSync } from "node:fs";
 import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "./json-file";
 import { nameProblem } from "./name-rules";
@@ -47,6 +48,30 @@ const Offline = z.object({
 export type Offline = Readonly<z.infer<typeof Offline>>;
 export const NOTHING_OFFLINE: Offline = { names: [], holders: [] };
 export const readOffline = (path: string): Offline => readJsonFile(path, Offline, NOTHING_OFFLINE);
+
+/**
+ * The list as the running site reads it: again whenever scripts/names.ts has changed the file. Throws at
+ * the start when it cannot be read, because going on without it would open every blocked name again.
+ */
+export function watchOffline(path: string): () => Offline {
+  const stampNow = () => {
+    const file = statSync(path, { throwIfNoEntry: false });
+    return file ? `${file.ino} ${file.mtimeMs} ${file.size}` : "none";
+  };
+  const last = { stamp: stampNow(), offline: readOffline(path) };
+  return () => {
+    const stamp = stampNow();
+    if (stamp === last.stamp) return last.offline;
+    last.stamp = stamp;
+    try {
+      last.offline = readOffline(path);
+    } catch (err) {
+      // What was offline stays offline.
+      console.error("the names taken offline could not be read:", err instanceof Error ? err.message : "unknown error");
+    }
+    return last.offline;
+  };
+}
 
 /** The list with this name on it, and its owner too if they may not have another. A sentence says why not. */
 export function takenOffline(asked: {
@@ -103,8 +128,8 @@ export interface NameRegistry {
    * when they get the new one. `mayBeNew` is asked last, and only for a name they did not have before.
    */
   claim(holder: Holder, wanted: string, mayBeNew: () => boolean): Claimed;
-  /** This holder is here now. */
-  seen(holder: Holder): void;
+  /** These holders are here now. All in one call, because each call can write the whole file. */
+  seen(holders: readonly Holder[]): void;
 }
 
 export function openNameRegistry(opts: {
@@ -118,31 +143,39 @@ export function openNameRegistry(opts: {
   const stored = readJsonFile(path, NamesFile, { version: 1, guestSecret: randomBytes(32).toString("base64url"), names: [] });
   const { guestSecret } = stored;
   const canonical = (holder: Holder): Holder => (holder.kind === "account" ? { ...holder, account: canonicalAccount(holder.account) } : holder);
-  const rows = new Map(stored.names.map((r) => [r.name, { ...r, holder: canonical(r.holder) }]));
+  /** Looked up for every server on the line every second, so never by going through all names. */
+  const indexed = (all: readonly NameRow[]) => ({ rows: new Map(all.map((r) => [r.name, r])), byHolder: Map.groupBy(all, (r) => holderId(r.holder)) });
+  const at = indexed(stored.names.map((r) => ({ ...r, holder: canonical(r.holder) })));
 
   // The file first: a name that is not on disk must not look like somebody's.
   const save = (changed: readonly NameRow[], gone: readonly string[] = []): void => {
-    const next = new Map(rows);
+    const next = new Map(at.rows);
     gone.forEach((name) => next.delete(name));
     changed.forEach((row) => next.set(row.name, row));
     writeJsonFile(path, { version: 1, guestSecret, names: [...next.values()] });
-    rows.clear();
-    next.forEach((row, name) => rows.set(name, row));
+    Object.assign(at, indexed([...next.values()]));
   };
   const isHeld = (row: NameRow) => row.givenUpAt === null;
   /** Nobody's any more: given up long ago, or its server has left. An account does not have to come by to keep its name. */
   const isFree = (row: NameRow) => (row.givenUpAt === null ? row.holder.kind === "server" && row.seenAt + UNHEARD_MS <= now() : row.givenUpAt + GIVEN_UP_CLOSED_MS <= now());
-  const by = (holder: Holder) => [...rows.values()].filter((r) => holderId(r.holder) === holderId(holder));
+  const by = (holder: Holder) => at.byHolder.get(holderId(holder)) ?? [];
   const current = (holder: Holder) => by(holder).find(isHeld);
-  const isOffline = (name: string) => offline().names.some((o) => o.name === name);
-  const isBlocked = (holder: Holder) => offline().holders.some((o) => holderId(canonical(o.holder)) === holderId(holder));
+  const listed = (list: Offline) => ({ list, names: new Set(list.names.map((o) => o.name)), holders: new Set(list.holders.map((o) => holderId(canonical(o.holder)))) });
+  const known = { offline: listed(offline()) };
+  const offlineNow = () => {
+    const list = offline();
+    if (list !== known.offline.list) known.offline = listed(list);
+    return known.offline;
+  };
+  const isOffline = (name: string) => offlineNow().names.has(name);
+  const isBlocked = (holder: Holder) => offlineNow().holders.has(holderId(holder));
 
   if (stored.names.length === 0) save([]);
 
   return {
     guestSecret,
     holderOf(name) {
-      const row = rows.get(name);
+      const row = at.rows.get(name);
       return row && isHeld(row) && !isOffline(name) && !isBlocked(row.holder) ? row.holder : undefined;
     },
     nameOf: (holder) => current(holder)?.name,
@@ -156,21 +189,21 @@ export function openNameRegistry(opts: {
       const had = current(holder);
       if (had?.name === wanted) return isOffline(wanted) ? no("offline") : { ok: true, name: wanted };
       if (nameProblem(wanted) !== null) return no("bad");
-      const row = rows.get(wanted);
+      const row = at.rows.get(wanted);
       const theirs = row !== undefined && holderId(row.holder) === holderId(holder);
       if (isOffline(wanted) || (row && !theirs && !isFree(row))) return no("taken");
       const closed = by(holder).filter((r) => !isHeld(r) && !isFree(r) && r.name !== wanted);
       if (had && closed.length >= MAX_GIVEN_UP) return no("changed_often");
-      const free = [...rows.values()].filter(isFree).map((r) => r.name);
-      if (!theirs && rows.size - free.length >= MAX_NAMES) return no("full");
+      const free = [...at.rows.values()].filter(isFree).map((r) => r.name);
+      if (!theirs && at.rows.size - free.length >= MAX_NAMES) return no("full");
       if (!theirs && !mayBeNew()) return no("too_many");
-      const at = now();
-      save([...(had ? [{ ...had, givenUpAt: at }] : []), { name: wanted, holder, since: at, seenAt: at, givenUpAt: null }], free);
+      const since = now();
+      save([...(had ? [{ ...had, givenUpAt: since }] : []), { name: wanted, holder, since, seenAt: since, givenUpAt: null }], free);
       return { ok: true, name: wanted };
     },
-    seen(holder) {
-      const row = current(holder);
-      if (row && row.seenAt + DAY_MS <= now()) save([{ ...row, seenAt: now() }]);
+    seen(holders) {
+      const here = holders.flatMap((h) => current(h) ?? []).filter((r) => r.seenAt + DAY_MS <= now());
+      if (here.length > 0) save(here.map((r) => ({ ...r, seenAt: now() })));
     },
   };
 }

@@ -21,9 +21,11 @@ export interface MyName {
 const NO_NAMES: Outcome<never> = { ok: false, error: "This site does not give out names." };
 const NO_CALENDAR: Outcome<never> = { ok: false, error: "Make a calendar first. The name is for your calendars." };
 
-export function createAccountNames({ given, registry }: {
+export function createAccountNames({ given, hasName = () => false, registry }: {
   /** Null where names are not given out. */
   readonly given: () => Pick<NameHub, "names" | "addressOf"> | null;
+  /** Whether this is a site somebody runs themselves with a name at delt.at, whose page its owner fills. */
+  readonly hasName?: () => boolean;
   readonly registry: Pick<BookableRegistry, "get" | "listOwned" | "ownerOf" | "updateOwned">;
 }) {
   const holder = (account: string): Holder => ({ kind: "account", account });
@@ -52,8 +54,12 @@ export function createAccountNames({ given, registry }: {
     },
 
     /** Put a calendar on the page of the owner's name, or take it off again. One in search is there anyway. */
-    show(owner: string, calendarId: string, shown: boolean): Outcome<BookableRecord> {
-      const updated = registry.updateOwned(calendarId, owner, { underName: shown });
+    show(owner: string, calendarId: string, shown: unknown): Outcome<BookableRecord> {
+      if (given() === null && !hasName()) return NO_NAMES;
+      // A server action takes whatever is posted to it, and this is kept.
+      if (typeof shown !== "boolean") return { ok: false, error: "Say yes or no: is it shown?" };
+      const own = registry.listOwned(owner).find((record) => record.id === calendarId);
+      const updated = own?.underName === shown ? own : registry.updateOwned(calendarId, owner, { underName: shown });
       return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
     },
 

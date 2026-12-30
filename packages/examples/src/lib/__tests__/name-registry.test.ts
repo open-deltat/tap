@@ -1,8 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GIVEN_UP_CLOSED_MS, MAX_GIVEN_UP, NOTHING_OFFLINE, UNHEARD_MS, openNameRegistry, takenOffline, takenOnline, type Holder, type Offline } from "../name-registry";
+import { GIVEN_UP_CLOSED_MS, MAX_GIVEN_UP, MAX_NAMES, NOTHING_OFFLINE, UNHEARD_MS, openNameRegistry, takenOffline, takenOnline, watchOffline, type Holder, type Offline } from "../name-registry";
 
 const dir = mkdtempSync(join(tmpdir(), "names-"));
 afterAll(() => rmSync(dir, { recursive: true }));
@@ -128,7 +128,7 @@ describe("a name nobody uses any more", () => {
     names.claim(ANNA, "club", yes);
     world.now += UNHEARD_MS - 1;
     expect(names.claim(BEN, "club", yes).ok).toBe(false);
-    names.seen(ANNA);
+    names.seen([ANNA]);
     world.now += UNHEARD_MS - 1;
     expect(names.claim(BEN, "club", yes).ok).toBe(false);
     world.now += 1;
@@ -141,7 +141,7 @@ describe("a name nobody uses any more", () => {
     names.claim(ANNA, "club", yes);
     world.now += 2 * UNHEARD_MS;
     expect(names.holderOf("club")).toEqual(ANNA);
-    names.seen(ANNA);
+    names.seen([ANNA]);
     expect(names.claim(BEN, "club", yes).ok).toBe(false);
   });
 
@@ -208,6 +208,63 @@ test("the file says nothing that is not needed", () => {
   open().claim(ANNA, "club", yes);
   const [row] = JSON.parse(readFileSync(join(dir, `${world.file}.json`), "utf-8")).names;
   expect(Object.keys(row).sort()).toEqual(["givenUpAt", "holder", "name", "seenAt", "since"]);
+});
+
+describe("with every name given out", () => {
+  const HOLDERS = 2_000;
+  const full = () => {
+    const names = Array.from({ length: MAX_NAMES }, (_, i) => ({ name: `name-${i}`, holder: server(`key-${i}`), since: world.now, seenAt: world.now, givenUpAt: null }));
+    writeFileSync(join(dir, `${world.file}.json`), JSON.stringify({ version: 1, guestSecret: "s", names }));
+    world.offline = {
+      names: Array.from({ length: 500 }, (_, i) => ({ name: `bad-${i}`, at: 1, note: "" })),
+      holders: Array.from({ length: 500 }, (_, i) => ({ holder: server(`bad-${i}`), name: `bad-${i}`, at: 1, note: "" })),
+    };
+    return open();
+  };
+  const took = (work: () => void) => {
+    const from = performance.now();
+    work();
+    return performance.now() - from;
+  };
+
+  test("asking for each server on the line whether it is offline does not hold up the site", () => {
+    const names = full();
+    expect(took(() => Array.from({ length: HOLDERS }, (_, i) => expect(names.offlineFor(server(`key-${i}`))).toBeNull()))).toBeLessThan(200);
+  });
+
+  test("a day later all of them are noted as seen in one go", () => {
+    const names = full();
+    world.now += DAY;
+    expect(took(() => names.seen(Array.from({ length: HOLDERS }, (_, i) => server(`key-${i}`))))).toBeLessThan(500);
+    const seen = JSON.parse(readFileSync(join(dir, `${world.file}.json`), "utf-8")).names.filter((r: { seenAt: number }) => r.seenAt === world.now);
+    expect(seen).toHaveLength(HOLDERS);
+  });
+});
+
+describe("the list of what is offline, as the running site reads it", () => {
+  const path = join(dir, "offline.json");
+  const whole = { names: [{ name: "club", at: 1, note: "" }], holders: [] };
+  const write = (what: unknown) => writeFileSync(path, JSON.stringify(what));
+
+  test("one with an entry that lacks something stops the start: going on would open the blocked names again", () => {
+    write({ names: [{ name: "club", at: 1 }], holders: [] });
+    expect(() => watchOffline(path)).toThrow("cannot be read");
+  });
+
+  test("no list is an empty one, and a change counts at once", () => {
+    rmSync(path, { force: true });
+    const read = watchOffline(path);
+    expect(read()).toEqual(NOTHING_OFFLINE);
+    write(whole);
+    expect(read()).toEqual(whole);
+  });
+
+  test("when it breaks while the site runs, what was offline stays offline", () => {
+    write(whole);
+    const read = watchOffline(path);
+    write({ names: "nonsense" });
+    expect(read()).toEqual(whole);
+  });
 });
 
 describe("what the operator writes", () => {

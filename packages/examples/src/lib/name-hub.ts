@@ -203,7 +203,6 @@ export function createNameHub(deps: {
     if (!claimed.ok) return claimed.why;
     const here: Serving = { line, holder, open: new Map(), late: new Map(), asked: 0 };
     serving.set(holderId(holder), here);
-    names.seen(holder);
     say(line, { v: VERSION, type: "open", name: claimed.name, address: addressOf(claimed.name) });
     return here;
   }
@@ -220,8 +219,8 @@ export function createNameHub(deps: {
   }
 
   const heartbeat = setInterval(() => {
+    names.seen([...serving.values()].map((s) => s.holder));
     for (const s of serving.values()) {
-      names.seen(s.holder);
       void put(s, { kind: "alive" }, Math.min(limits.answerMs.alive, limits.aliveEveryMs)).then((answer) => {
         if (answer === undefined && serving.get(holderId(s.holder)) === s) cut(s);
       });

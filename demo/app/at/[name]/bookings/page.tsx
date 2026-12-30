@@ -1,5 +1,5 @@
 import { notFound, redirect } from "next/navigation";
-import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
+import { getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { accountNames, farBookings } from "@open-deltat/examples/lib/names-live";
 import { nameProblem } from "@open-deltat/examples/lib/name-rules";
 import { AmbientBackground } from "@/components/ambient-background";
@@ -10,7 +10,7 @@ import { SessionEnded } from "@/components/dashboard/session-ended";
 /** What the signed-in person booked with whoever has this name, and cancelling one. */
 export default async function NameBookingsPage({ params }: { params: Promise<{ name: string }> }) {
   const { name } = await params;
-  if (nameProblem(name) !== null || !authEnabled()) notFound();
+  if (!accountNames.on() || nameProblem(name) !== null) notFound();
   if (accountNames.accountOf(name)) redirect("/dashboard/bookings");
   const here = `/at/${name}/bookings`;
   const person = await getSessionPrincipal();

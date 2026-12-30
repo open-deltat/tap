@@ -129,6 +129,25 @@ describe("the calendars under the name", () => {
     expect(accounts.calendar(ANN, "table-1")?.id).toBe("table-1");
   });
 
+  test("nothing but yes or no is kept, and what is so already is not written again", () => {
+    const { accounts, registry } = setup();
+    for (const shown of ["x".repeat(900_000), 1, null, { yes: true }]) expect(accounts.show(ANN, "ann-private", shown).ok).toBe(false);
+    expect(registry.get("ann-private")?.underName).toBe(false);
+    const written: string[] = [];
+    const counted = createAccountNames({ given: () => null, hasName: () => true, registry: { ...registry, updateOwned: (id, ...more) => (written.push(id), registry.updateOwned(id, ...more)) } });
+    for (const shown of [false, true, true]) expect(counted.show(ANN, "ann-private", shown).ok).toBe(true);
+    expect(written).toEqual(["ann-private"]);
+    expect(counted.show(BEN, "ann-private", true).ok).toBe(false);
+    expect(counted.show(ANN, "no-such", true).ok).toBe(false);
+  });
+
+  test("cannot be chosen where there are no names, but on a site that has one itself", () => {
+    const { registry } = setup();
+    expect(createAccountNames({ given: () => null, registry }).show(ANN, "ann-private", true).ok).toBe(false);
+    expect(registry.get("ann-private")?.underName).toBe(false);
+    expect(createAccountNames({ given: () => null, hasName: () => true, registry }).show(ANN, "ann-private", true).ok).toBe(true);
+  });
+
   test("a calendar from before there were names is not under one", () => {
     const { registry } = setup();
     expect(registry.get("ann-private")?.underName).toBe(false);

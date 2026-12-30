@@ -1,4 +1,5 @@
 import { nameOfHost, nameProblem } from "./name-rules";
+import { givesNames } from "./name-settings";
 import { publicBaseUrlFrom } from "./public-base-url";
 
 // Where the page of a name is: https://delt.at/at/club, or https://club.delt.at once NAME_SUBDOMAINS=1
@@ -16,8 +17,8 @@ const base = (): URL | null => {
   return url === null ? null : new URL(url);
 };
 
-/** The host names are put in front of, or null while they are not. */
-export const namesHost = (): string | null => (process.env.NAME_SUBDOMAINS?.trim() === "1" ? (base()?.hostname ?? null) : null);
+/** The host names are put in front of, or null while they are not, or while there are no names at all. */
+export const namesHost = (): string | null => (givesNames() && process.env.NAME_SUBDOMAINS?.trim() === "1" ? (base()?.hostname ?? null) : null);
 
 export function nameAddress(name: string): string {
   const url = base();

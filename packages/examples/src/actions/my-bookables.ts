@@ -132,6 +132,7 @@ export async function removeCalendarFromSearch(id: string): Promise<Outcome<Book
 export async function showUnderName(id: string, shown: boolean): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
   return accountNames.show(o, id, shown);
 }
 

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { nameAddress, routeName } from "../name-address";
+import { nameAddress, namesHost, routeName } from "../name-address";
 
 const before = { ...process.env };
-const set = (base: string, on: boolean) => Object.assign(process.env, { PUBLIC_BASE_URL: base, NAME_SUBDOMAINS: on ? "1" : "" });
+const set = (base: string, on: boolean, gives = true) => Object.assign(process.env, { PUBLIC_BASE_URL: base, NAME_SUBDOMAINS: on ? "1" : "", GIVE_NAMES: gives ? "1" : "" });
 beforeEach(() => set("https://delt.at", true));
-afterEach(() => Object.assign(process.env, { PUBLIC_BASE_URL: before.PUBLIC_BASE_URL ?? "", NAME_SUBDOMAINS: before.NAME_SUBDOMAINS ?? "" }));
+afterEach(() => Object.assign(process.env, { PUBLIC_BASE_URL: before.PUBLIC_BASE_URL ?? "", NAME_SUBDOMAINS: before.NAME_SUBDOMAINS ?? "", GIVE_NAMES: before.GIVE_NAMES ?? "" }));
 
 const ID = "01KDQ0000000000000000000AB";
 
@@ -45,6 +45,14 @@ describe("a request to club.delt.at", () => {
   test("a path that looks like another host stays a path of ours", () => {
     expect(at("//evil.example/x")).toEqual({ kind: "go", to: "https://delt.at//evil.example/x" });
   });
+});
+
+test("while names are not given out, the setting for subdomains does nothing, the sign-in cookies included", () => {
+  set("https://delt.at", true, false);
+  expect(namesHost()).toBeNull();
+  expect(nameAddress("club")).toBe("https://delt.at/at/club");
+  expect(routeName("club.delt.at", "/")).toEqual({ kind: "pass" });
+  expect(routeName("delt.at", "/at/club")).toEqual({ kind: "pass" });
 });
 
 describe("a request to delt.at", () => {
