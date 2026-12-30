@@ -34,7 +34,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "postgres": "^3.4.8",
+    "postgres": "^4.4.0",
     "ulid": "^3.0.2"
   },
   "devDependencies": {
