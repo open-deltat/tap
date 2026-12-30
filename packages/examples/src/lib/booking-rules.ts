@@ -5,6 +5,7 @@ import { checkAnswers, fieldErrors, Questions, QuestionsInput, withIds, type Ans
 import { dayAndTime, describeInstant } from "./describe-time";
 import { collapseDisplayText } from "./display-text";
 import { keepsHours, offeredTimes, type Timetable } from "./offered-times";
+import { perZone } from "./per-zone";
 import type { Slot } from "./slots";
 
 // The rules an owner sets for booking on one calendar: how many, how far ahead, until when it can be
@@ -251,9 +252,11 @@ export function needsAccount(calendar: { readonly requireLoginToBook: boolean; r
 
 export const plusDays = (day: string, days: number): string => new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 
-/** The date (YYYY-MM-DD) of an instant by the clock in `timeZone`. Made once for many instants. */
+const dateFormat = perZone("en-US", { year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** The date (YYYY-MM-DD) of an instant by the clock in `timeZone`. */
 export function dayIn(timeZone: string): (ms: number) => string {
-  const format = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+  const format = dateFormat(timeZone);
   return (ms) => {
     const parts = format.formatToParts(ms);
     const part = (type: "year" | "month" | "day") => parts.find((p) => p.type === type)?.value ?? "";

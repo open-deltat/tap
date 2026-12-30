@@ -197,8 +197,13 @@ function spotsFor(place: Place, people: number, free: readonly Spot[]): FreeSpot
 }
 
 function freeSlots({ record, spots, windows, opening }: Asked, people: number, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  const [first, last] = [windows.at(0), windows.at(-1)];
+  if (!first || !last) return [];
   const isOpen = isOpenAt(opening, record.timezone);
-  const times = windows.flatMap((w) => timesOf(record, shapes, free, { start: Math.max(now, w.start), end: w.end })).filter((t) => isOpen(t.start));
+  // Once for all the days, because each day alone also works out the one before it and the one after.
+  const times = timesOf(record, shapes, free, { start: Math.max(now, first.start), end: last.end }).filter(
+    (t) => windows.some((w) => t.start >= w.start && t.end <= w.end) && isOpen(t.start)
+  );
   if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null, needsApproval: needsApproval(record, t.start, now) }));
   const byId = new Map(spots.map((s) => [s.id, s]));
   return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) => {
@@ -222,10 +227,8 @@ async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: Se
   const first = near.every(({ record }) => keepsHours(record)) ? Math.max(now, Math.min(...spans.map((w) => w.start))) : now;
   const free = await freeTime(deps.dt, shapes, { start: slotReadStart(first), end: Math.max(now, ...spans.map((w) => w.end)) }, now);
   return asked.flatMap((one) => {
-    const { record, listing, km, windows, spots } = one;
-    const slots = freeSlots(one, query.people ?? 1, shapes, free, now)
-      .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
-      .sort((a, b) => a.start - b.start);
+    const { record, listing, km, spots } = one;
+    const slots = freeSlots(one, query.people ?? 1, shapes, free, now).sort((a, b) => a.start - b.start);
     if (slots.length === 0) return [];
     // Of the tables these people would sit at: the ones that are large enough, or all where none is.
     const large = spots?.filter((s) => s.people >= (query.people ?? 1)) ?? [];

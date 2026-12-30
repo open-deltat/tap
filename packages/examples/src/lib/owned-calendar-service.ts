@@ -265,8 +265,9 @@ export interface RollReport {
  * The stored pattern is the only input, so the result is what a save of the same pattern would
  * write today: running it twice, or a hundred times, changes nothing more. It never adds hours the
  * pattern does not have. replaceOpenHours writes the new rules before deleting the old, so a crash
- * mid-roll leaves the old rules, or old and new together (the same pattern twice, which merge),
- * never fewer hours than the pattern gives a day already covered. A calendar with no hours in its
+ * mid-roll leaves the old rules, or old and new together, never fewer hours than the pattern gives a
+ * day already covered. It writes only the days that changed, so a start on the same day reads each
+ * calendar once and writes nothing. A calendar with no hours in its
  * pattern is skipped: there is nothing to roll, and clearing rules it may have from elsewhere would
  * be a guess. One calendar failing does not stop the rest.
  */
