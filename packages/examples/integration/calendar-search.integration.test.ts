@@ -98,7 +98,9 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const { booking, calendars, create, search } = site();
     const court = await create("Court");
     must(await calendars.setListing(OWNER, court, COURT));
-    const next = async () => (await search()).hits[0]?.slots[0];
+    // Two days on, which starts at 00:00 whatever the hour is now. The last slot of today has none right after it.
+    const day = new Date(Date.now() + 2 * DAY).toISOString().slice(0, 10);
+    const next = async () => (await search({ day })).hits[0]?.slots[0];
 
     const slot = await next();
     if (!slot) throw new Error("expected a free time");
