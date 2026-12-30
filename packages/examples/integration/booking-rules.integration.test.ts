@@ -74,9 +74,9 @@ function site(registryFile = join(scratchDir, `registry-${randomUUID()}.json`)) 
   const openHolds = openOpenHolds(file("holds"));
   const cancelling = openCancelling(file("cancelling"), { dt });
   const notify = async () => {};
-  const base = { dt, registry, details, openHolds, payments: noPayments, cancelling, notify, mail: noGuestMail, now };
-  const passes = createBookingPassService({ ...base, store: openBookingPassStore(file("passes")), lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }) });
   const requests = openMeetingRequestStore(file("requests"));
+  const base = { dt, registry, details, openHolds, requests, payments: noPayments, cancelling, notify, mail: noGuestMail, now };
+  const passes = createBookingPassService({ ...base, store: openBookingPassStore(file("passes")), lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }) });
   const meetings = createMeetingService({ ...base, store: requests });
   const calendars = createMyCalendars({ ...base, meetings, bookingBase: null, revokePasses: passes.revokeAllOn });
   const deps = { ...base, meetings };
@@ -98,7 +98,7 @@ function site(registryFile = join(scratchDir, `registry-${randomUUID()}.json`)) 
     return booked;
   };
   const starts = async (id: string) => (await dt.bookings.get(id)).map((b) => b.start).sort();
-  return { ...deps, passes, requests, calendars, direct, setRules, create, hold, book, starts };
+  return { ...deps, passes, calendars, direct, setRules, create, hold, book, starts };
 }
 
 afterEach(async () => {
@@ -169,6 +169,48 @@ describe.skipIf(!enabled)("fifty at once", () => {
     expect(s.requests.listForCalendar(id)).toHaveLength(1);
   });
 
+  test("asking for tomorrow and booking a later time at once, both at the same moment", async () => {
+    const s = site();
+    const contact = { name: "Anna", email: "anna@example.org", emailVerified: true };
+    for (const day of [3, 10, 17]) {
+      const id = await s.create({ bookingsPerPerson: 1, askWithinHours: 48 });
+      must(await s.setRules(id, {}, "soon"));
+      const soon = Math.ceil(Date.now() / HOUR) * HOUR + 2 * HOUR;
+      const [asked, booked] = await Promise.all([
+        fifty((i) => s.meetings.request({ calendarId: id, requester: ANNA, contact, start: soon + (i % 20) * HOUR, end: soon + (i % 20 + 1) * HOUR })),
+        fifty((i) => s.book(id, at(day, i % 24), ANNA)),
+      ]);
+      expect(s.requests.listForCalendar(id).length + (await s.starts(id)).length).toBe(1);
+      expect(Math.min(oks(asked), 1) + oks(booked)).toBe(1);
+    }
+  });
+
+  test("approving goes past the owner's limits and says so, whatever else is booked then", async () => {
+    const s = site();
+    const id = await s.create({ bookingsPerPerson: 1 });
+    must(await s.setRules(id, {}, "request"));
+    const contact = { name: "Anna", email: "anna@example.org", emailVerified: true };
+    const { id: requestId } = must(await s.meetings.request({ calendarId: id, requester: ANNA, contact, start: at(3, 9), end: at(3, 10) }));
+    const { token } = must(s.passes.create({ owner: OWNER, calendarId: id, from: at(4, 0), to: at(5, 0) }));
+    const { holdId } = must(await s.passes.hold({ token, caller: ANNA, start: at(4, 9) }));
+    must(await s.passes.book({ token, caller: ANNA, holdId, bookedBy: "Anna" }));
+    expect(must(await s.meetings.approve({ requestId, owner: OWNER })).overLimits).toEqual(["Anna now has 2 bookings ahead here. Your limit for one person is 1."]);
+    expect(await s.starts(id)).toHaveLength(2);
+  });
+
+  test("a visitor without an account cannot close a week by holding it, and it still takes no more than it takes", async () => {
+    const s = site();
+    const id = await s.create({ bookingsPerWeek: 5 });
+    s.registry.updateOwned(id, OWNER, { requireLoginToBook: false });
+    const held = await Promise.all(Array.from({ length: 5 }, (_, i) => s.hold(id, at(MONDAY, i), null)));
+    expect(oks(held)).toBe(5);
+    must(await s.book(id, at(MONDAY, 10)));
+    const booked = await Promise.all(held.map((h) => (h.ok ? commitHold(s, id, h.value.holdId, "Anna", null, null) : h)));
+    expect(oks(booked)).toBe(4);
+    expect(await s.starts(id)).toHaveLength(5);
+    expect(await s.dt.holds.get(id)).toEqual([]);
+  });
+
   test("two calendars with different rules do not count each other's bookings", async () => {
     const s = site();
     const [two, five] = await Promise.all([s.create({ bookingsPerDay: 2 }), s.create({ bookingsPerDay: 5 })]);
@@ -182,7 +224,7 @@ describe.skipIf(!enabled)("rules that change meanwhile", () => {
     const s = site();
     const id = await s.create();
     const held = must(await s.hold(id, at(30, 9), ANNA));
-    must(await s.setRules(id, { ahead: { kind: "days", days: 7 }, noticeMinutes: 90 * 1_440, bookingsPerDay: 1, cancel: { kind: "never" }, questions: [{ kind: "short_text", label: "Club", required: true }] }));
+    must(await s.setRules(id, { ahead: { kind: "days", days: 7 }, noticeMinutes: 7 * 1_440, bookingsPerDay: 1, cancel: { kind: "never" }, questions: [{ kind: "short_text", label: "Club", required: true }] }));
     const [question] = s.registry.get(id)?.rules.questions ?? [];
     const without = await commitHold(s, id, held.holdId, "Anna", null, ANNA);
     expect(without).toMatchObject({ ok: false, fields: { [question?.id ?? ""]: expect.any(String) }, asked: { questions: [{ label: "Club" }] } });

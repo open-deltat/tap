@@ -28,11 +28,10 @@ const DAY = 24 * HOUR;
 const BERLIN = "Europe/Berlin";
 /** Saturday, 9:00 in Berlin. */
 const NOW = Date.UTC(2036, 0, 5, 8);
-const calendar = (change: BookingRulesInput = {}) => {
-  const changed = changeRules(DEFAULT_RULES, change);
-  if (!changed.ok) throw new Error(changed.error);
-  return { rules: changed.value, timezone: BERLIN };
-};
+/** A calendar that has these rules already. */
+const calendar = (rules: Partial<BookingRules> = {}) => ({ rules: BookingRules.parse({ ...DEFAULT_RULES, ...rules }), timezone: BERLIN });
+/** What becomes of the rules when the owner changes them so. */
+const changed = (change: unknown, rules = DEFAULT_RULES) => changeRules({ rules, timezone: BERLIN }, change, NOW);
 
 describe("rules in a stored record", () => {
   test("a record without any has the defaults", () => {
@@ -67,41 +66,44 @@ describe("what an owner can set", () => {
   ] as const;
 
   test.each(numbers)("%s: %p to %p, and one more is said to be above the site's limit", (name, least, most) => {
-    expect(changeRules(DEFAULT_RULES, { [name]: least }).ok).toBe(true);
-    expect(changeRules(DEFAULT_RULES, { [name]: most }).ok).toBe(true);
-    expect(changeRules(DEFAULT_RULES, { [name]: least - 1 }).ok).toBe(false);
-    expect(changeRules(DEFAULT_RULES, { [name]: least + 0.5 }).ok).toBe(false);
-    const above = changeRules(DEFAULT_RULES, { [name]: most + 1 });
+    expect(changed({ [name]: least }).ok).toBe(true);
+    // Far enough ahead that somebody can still book with the longest notice.
+    expect(changed({ ahead: { kind: "days", days: CEILINGS.daysAhead }, [name]: most }).ok).toBe(true);
+    expect(changed({ [name]: least - 1 }).ok).toBe(false);
+    expect(changed({ [name]: least + 0.5 }).ok).toBe(false);
+    const above = changed({ [name]: most + 1 });
     expect(above).toMatchObject({ ok: false, fields: { [name]: expect.stringMatching(/^At most \d+( days)?\. That is the limit of this site\.$/) } });
   });
 
   test("a change leaves the other rules alone", () => {
-    const first = changeRules(DEFAULT_RULES, { bookingsPerDay: 8 });
-    const second = first.ok ? changeRules(first.value, { email: "none" }) : first;
+    const first = changed({ bookingsPerDay: 8 });
+    const second = first.ok ? changed({ email: "none", cancel: undefined }, first.value) : first;
     expect(second).toEqual({ ok: true, value: { ...DEFAULT_RULES, bookingsPerDay: 8, email: "none" } });
   });
 
   test("a misspelled rule is refused, not ignored", () => {
-    expect(changeRules(DEFAULT_RULES, { bookingsPerDya: 8 }).ok).toBe(false);
+    expect(changed({ bookingsPerDya: 8 }).ok).toBe(false);
   });
 
   test("dates the wrong way round, a day that does not exist and too far ahead", () => {
-    expect(changeRules(DEFAULT_RULES, { ahead: { kind: "dates", from: "2036-08-31", to: "2036-06-01" } })).toMatchObject({ ok: false, fields: { "ahead.to": "The last day is before the first." } });
-    expect(changeRules(DEFAULT_RULES, { ahead: { kind: "dates", from: "2036-02-30", to: "2036-06-01" } }).ok).toBe(false);
-    expect(changeRules(DEFAULT_RULES, { ahead: { kind: "days", days: CEILINGS.daysAhead + 1 } })).toMatchObject({ ok: false, fields: { "ahead.days": expect.stringContaining("limit of this site") } });
+    expect(changed({ ahead: { kind: "dates", from: "2036-08-31", to: "2036-06-01" } })).toMatchObject({ ok: false, fields: { "ahead.to": "The last day is before the first." } });
+    expect(changed({ ahead: { kind: "dates", from: "2036-02-30", to: "2036-06-01" } }).ok).toBe(false);
+    expect(changed({ ahead: { kind: "days", days: CEILINGS.daysAhead + 1 } })).toMatchObject({ ok: false, fields: { "ahead.days": expect.stringContaining("limit of this site") } });
   });
 
   test("a question gets an id once, and keeps it", () => {
-    const made = calendar({ questions: [{ kind: "short_text", label: "  Your\u202e club ", required: true }] }).rules;
+    const first = changed({ questions: [{ kind: "short_text", label: "  Your\u202e club ", required: true }] });
+    if (!first.ok) throw new Error(first.error);
+    const made = first.value;
     const [question] = made.questions;
     expect(question?.id).toStartWith("q_");
     expect(question?.label).toBe("Your club");
-    const again = changeRules(made, { questions: made.questions });
+    const again = changed({ questions: made.questions }, made);
     expect(again.ok && again.value.questions).toEqual(made.questions);
   });
 
   test("questions that cannot be asked are refused at their field", () => {
-    const ask = (question: unknown) => changeRules(DEFAULT_RULES, { questions: [question] });
+    const ask = (question: unknown) => changed({ questions: [question] });
     expect(ask({ kind: "short_text", label: "\u200b\u200b", required: true })).toMatchObject({ fields: { "questions.0.label": "Write the question." } });
     expect(ask({ kind: "choice", label: "Which", required: true, options: ["One"] })).toMatchObject({ fields: { "questions.0.options": "Give at least two choices." } });
     expect(ask({ kind: "choice", label: "Which", required: true, options: ["One", " One"] })).toMatchObject({ fields: { "questions.0.options": "The same choice is there twice." } });
@@ -110,8 +112,8 @@ describe("what an owner can set", () => {
     expect(ask({ kind: "short_text", label: "Code", required: true, pattern: "(a+)+$" }).ok).toBe(false);
     expect(ask({ kind: "short_text", label: "x", required: true, id: "__proto__" }).ok).toBe(false);
     const many = Array.from({ length: MAX_QUESTIONS + 1 }, (_, i) => ({ kind: "yes_no", label: `Question ${i}`, required: false }));
-    expect(changeRules(DEFAULT_RULES, { questions: many }).ok).toBe(false);
-    expect(changeRules(DEFAULT_RULES, { questions: many.slice(1) }).ok).toBe(true);
+    expect(changed({ questions: many }).ok).toBe(false);
+    expect(changed({ questions: many.slice(1) }).ok).toBe(true);
   });
 
   test("an assistant's tool can describe them", () => {

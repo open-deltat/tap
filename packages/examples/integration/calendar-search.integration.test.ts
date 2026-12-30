@@ -20,6 +20,7 @@ import { kmBetween } from "../src/lib/geo-grid";
 import { noGuestNotes } from "../src/lib/guest-mail";
 import { KIND_NAMES, kindMatches } from "../src/lib/listings";
 import { createMyCalendars } from "../src/lib/my-calendars";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { openBookableRegistry, type BookableRegistry } from "../src/lib/public-bookables";
 import { sliceIntoSlots, slotReadStart } from "../src/lib/slots";
@@ -58,7 +59,7 @@ function site() {
   const dt = connect();
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), requests: openMeetingRequestStore(file("requests")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
   const calendars = createMyCalendars({ ...booking,bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const create = async (name: string) =>

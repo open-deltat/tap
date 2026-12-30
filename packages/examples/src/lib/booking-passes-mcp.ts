@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseInstant } from "@open-deltat/client";
 import type { AvailabilitySlot } from "@open-deltat/client";
-import { AnswersInput, askedView, cancelView, refusalView } from "./asking-mcp";
+import { AnswersInput, YourEmail, askedView, cancelView, emailOf, refusalView } from "./asking-mcp";
 import { HOLD_TTL_MS, type Outcome } from "./bookable-service";
 import { describeInstant, describeSpan } from "./describe-time";
 import {
@@ -264,14 +264,15 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
         name: z.string().max(60).optional().describe("Pass `name` as your human gave it, at most 60 characters; otherwise your sign-in name is used. Shown to the owner"),
         note: z.string().max(500).optional().describe("What the meeting is about, for the owner; at most 500 characters"),
         answers: AnswersInput.optional(),
+        your_email: YourEmail,
       },
     },
-    async ({ pass, hold_id, name, note, answers }) => {
+    async ({ pass, hold_id, name, note, answers, your_email }) => {
       const typed = name?.trim();
       const contact = await caller.contact();
       const bookedBy = typed || contact?.name;
       if (!bookedBy) return refused("Your sign-in shared no name. Ask the person for their name and pass it as name.");
-      const booked = await passes.book({ token: pass, caller: caller.principalId, holdId: hold_id, bookedBy, email: contact?.email ?? null, answers, note: note ?? null });
+      const booked = await passes.book({ token: pass, caller: caller.principalId, holdId: hold_id, bookedBy, email: emailOf(contact, your_email), answers, note: note ?? null });
       if (!booked.ok) return refusalView(booked);
       const { scope, bookingId, start, end, usesLeft } = booked.value;
       return ok({

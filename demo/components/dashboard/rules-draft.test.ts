@@ -10,7 +10,9 @@ const record = (rules: Partial<BookingRules> = {}, bookingMode: "instant" | "req
   requireLoginToBook: false,
   rules: { ...DEFAULT_RULES, ...rules },
 });
-const saved = (from: ReturnType<typeof record>, edit: Partial<RulesDraft> = {}, hasPlan = false) => changeRules(from.rules, changeOf({ ...draftOf(from), ...edit }, hasPlan));
+const NOW = Date.UTC(2036, 0, 5, 8);
+const saved = (from: ReturnType<typeof record>, edit: Partial<RulesDraft> = {}, hasPlan = false) =>
+  changeRules({ rules: from.rules, timezone: "Europe/Berlin" }, changeOf({ ...draftOf(from), ...edit }, hasPlan), NOW);
 
 const EVERYTHING: Partial<BookingRules> = {
   ahead: { kind: "dates", from: "2036-06-01", to: "2036-08-31" },
@@ -67,6 +69,18 @@ describe("what is typed", () => {
       ["holdsPerPerson", "3"],
     ] as const) expect(saved(record(), { [field]: typed }, true)).toMatchObject({ ok: false, fields: { [field]: expect.any(String) } });
     expect(saved(record(), { aheadDays: "366" })).toMatchObject({ ok: false, fields: { "ahead.days": expect.stringContaining("limit of this site") } });
+  });
+
+  test("a decimal comma", () => {
+    expect(saved(record(), { notice: "2,5", noticeUnit: "hours" })).toMatchObject({ ok: true, value: { noticeMinutes: 150 } });
+    expect(saved(record(), { notice: "1.000", noticeUnit: "minutes" })).toMatchObject({ ok: false, fields: { noticeMinutes: expect.any(String) } });
+    expect(saved(record(), { bookingsPerDay: "2,5" })).toMatchObject({ ok: false, fields: { bookingsPerDay: "Enter a whole number." } });
+    expect(saved(record(), { questions: [{ ...newQuestion(), kind: "number", label: "Metres", min: "0,5", max: "2,5" }] })).toMatchObject({ ok: true, value: { questions: [{ min: 0.5, max: 2.5 }] } });
+  });
+
+  test("rules nobody can book under are refused at their field", () => {
+    expect(saved(record(), { aheadDays: "7", notice: "14", noticeUnit: "days" })).toMatchObject({ ok: false, fields: { noticeMinutes: expect.stringContaining("Nobody could book") } });
+    expect(saved(record(), { aheadKind: "dates", aheadFrom: "0027-01-05", aheadTo: "2036-02-05" })).toMatchObject({ ok: false, fields: { "ahead.from": "Check the year." } });
   });
 
   test("a rule that is not on the screen cannot be in the way", () => {

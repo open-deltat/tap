@@ -33,10 +33,11 @@ import {
   openTime,
   releaseHold,
   renameBookable,
-  type HoldDeps,
+  type LimitedHoldDeps,
 } from "../src/lib/bookable-service";
 import { timesIn } from "../src/lib/offered-times";
 import { slotReadStart } from "../src/lib/slots";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
@@ -58,7 +59,7 @@ const DAY_MS = 86_400_000;
 const scratchDir = enabled ? mkdtempSync(join(tmpdir(), "tap-public-it-")) : "";
 const newOpenHolds = () => openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
 
-type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
+type Deps = LimitedHoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
 
 const deps: Deps | null = enabled
   ? {
@@ -66,6 +67,7 @@ const deps: Deps | null = enabled
       payments: noPayments,
       details: openBookingDetailsStore(join(scratchDir, "details.json")),
       openHolds: newOpenHolds(),
+      requests: openMeetingRequestStore(join(scratchDir, "requests.json")),
       dt: new DeltaT({
         host: process.env.DELTAT_INTEGRATION_HOST ?? "127.0.0.1",
         port: Number(PORT_ENV),

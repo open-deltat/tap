@@ -86,7 +86,7 @@ describe("each rule at its limit, one below and one above", () => {
 
   test("the last place on a day that somebody only holds is refused as being booked, and comes back", async () => {
     const { hold, ...f } = setup({ a: { bookingsPerDay: 1 } });
-    const held = await hold("a", MON, null);
+    const held = await hold("a", MON, ANNA);
     expect(await hold("a", MON + HOUR, person(1))).toMatchObject({ ok: false, error: expect.stringContaining("right now") });
     if (held.ok) await releaseHold(f, "a", held.value.holdId);
     expect((await hold("a", MON + HOUR, person(1))).ok).toBe(true);

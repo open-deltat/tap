@@ -60,6 +60,15 @@ export interface MeetingRequest {
   readonly decision: RequestDecision;
 }
 
+/** The stored decision, except that a request still pending when its time has come is expired. */
+export function effectiveStatus(request: MeetingRequest, now: number): RequestStatus | "expired" {
+  return request.decision.status === "pending" && request.start <= now ? "expired" : request.decision.status;
+}
+
+/** What this person asked for and has no answer to yet, on any calendar. */
+export const waitingRequests = (store: Pick<MeetingRequestStore, "listForRequester">, requester: string, now: number): MeetingRequest[] =>
+  store.listForRequester(requester).filter((r) => effectiveStatus(r, now) === "pending");
+
 export interface NewMeetingRequest {
   calendarId: string;
   requester: string;
@@ -78,6 +87,8 @@ export interface MeetingRequestStore {
   listForCalendar(calendarId: string): MeetingRequest[];
   /** Every request a principal made, newest first. */
   listForRequester(requester: string): MeetingRequest[];
+  /** What the person tells the owner now, for a request that is still pending: it replaces all they told before. */
+  retell(id: string, told: Pick<MeetingRequest, "contact" | "note" | "answers" | "cancel">): MeetingRequest | undefined;
   /**
    * Record a decision on a request that is still pending. Returns the updated request, or undefined
    * when there is no such request or it was already decided: a decision is made once.
@@ -207,6 +218,15 @@ export function openMeetingRequestStore(
 
     listForRequester(requester) {
       return [...requests.values()].filter((r) => r.requester === requester).sort(newestFirst);
+    },
+
+    retell(id, told) {
+      const request = requests.get(id);
+      if (!request || request.decision.status !== "pending") return undefined;
+      const retold: MeetingRequest = { ...request, ...told };
+      requests.set(id, retold);
+      flush();
+      return retold;
     },
 
     decide(id, decision) {

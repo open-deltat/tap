@@ -122,7 +122,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
     const cancelling = openCancelling(cancelFile, { dt });
-    const booking = { dt, registry, openHolds, details, payments: noPayments, cancelling, mail: noGuestMail, now };
+    const booking = { dt, registry, openHolds, requests, details, payments: noPayments, cancelling, mail: noGuestMail, now };
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
     const meetings = createMeetingService({ dt, registry, store: requests, details, openHolds, notify, mail: noGuestMail, now });

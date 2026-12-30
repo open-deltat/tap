@@ -117,6 +117,8 @@ test("a calendar with nothing free says so once, and until when", () => {
   expect(says({ ahead: { kind: "days", days: 7 } })).toBe("No free times until January 12, 2036.");
   expect(says({ ahead: { kind: "days", days: 7 } }, ["2036-01-07", "2036-01-08"], spans)).toBe("Everything is full until January 12, 2036.");
   expect(says({ ahead: { kind: "dates", from: "2035-01-01", to: "2035-02-01" } })).toBe("Nothing can be booked here at the moment.");
+  // 14 days' notice for the next 7 days: no time ever follows.
+  expect(says({ ahead: { kind: "days", days: 7 }, noticeMinutes: 14 * 1_440 })).toBe("Nothing can be booked here at the moment.");
 });
 
 test("a calendar day and the date picker's local date map onto each other", () => {

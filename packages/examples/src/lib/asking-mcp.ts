@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Answer, Question } from "./booking-questions";
 import { cancelInWords, rulesInWords, type Asked, type BookingRules, type Refusal } from "./booking-rules";
+import type { RequestContact } from "./meeting-requests";
 
 // How an assistant learns what a calendar asks for, hands over the answers, and hears what is missing.
 // A question is its owner's words and an answer the guest's, so both are always under a key that says
@@ -11,6 +12,15 @@ export const AnswersInput = z
   .describe(
     "What the person answered to the calendar's own questions, by question id: text for short_text, long_text and phone, a number for number, one of the choices word for word for choice, true or false for yes_no. Ask the person. Never answer for them or make one up"
   );
+
+export const YourEmail = z
+  .string()
+  .max(400)
+  .optional()
+  .describe("The person's email address, only when their sign-in shares none and the calendar asks for one. Ask the person. The address of their sign-in always comes first");
+
+/** The address to book with. A typed one never replaces the one the sign-in vouches for. */
+export const emailOf = (contact: RequestContact | null, typed: string | undefined): string | null => contact?.email ?? (typed?.trim() || null);
 
 const questionView = (q: Question) => ({
   id: q.id,
@@ -50,7 +60,7 @@ export function refusalView({ error, fields, asked }: Refusal) {
         text: JSON.stringify({
           error: "REFUSED",
           message: error,
-          ...(missing.length > 0 && { missing, next: "Ask the person for these, then try again." }),
+          ...(missing.length > 0 && { missing, next: "Ask the person for these, then try again. Pass an email address as your_email, the rest as answers." }),
         }),
       },
     ],

@@ -13,7 +13,7 @@ const THREE = ["seat1", "seat2", "seat3"];
 /** The cinema of the fixtures, with nobody taking cards. */
 function free() {
   const f = setupPurchases();
-  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, now: f.now };
+  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, now: f.now };
   const mine = { ...deps, meetings: f.service, notify: async (n: (typeof f.notices)[number]) => void f.notices.push(n) };
   const hold = (ids: readonly string[], account: string | null = ANNA, at = T) => f.holdSeats(f.payments, ids, account, at);
   const book = async (ids: readonly string[], account = ANNA) => {
@@ -214,7 +214,7 @@ describe("paid together", () => {
     const { payments } = f.server();
     const held = await f.holdSeats(payments, ["seat11", "seat1"]);
     if (!held.ok) throw new Error(held.error);
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments, mail: f.mail, now: f.now };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments, mail: f.mail, now: f.now };
     expect(await commitHold(deps, "seat11", held.value.holdId, "Anna", null, ANNA)).toMatchObject({ ok: false, error: expect.stringContaining("paid by card") });
   });
 

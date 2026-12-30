@@ -4,6 +4,7 @@ import { Armchair, ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { neverBookable } from "@open-deltat/examples/lib/booking-rules";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
@@ -132,7 +133,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
         <TabsContent value="settings" forceMount className="flex flex-col gap-6 pt-2 data-[state=inactive]:hidden">
           <div className="flex flex-col gap-5">
             <h2 className="text-lg font-semibold tracking-tight">Booking rules</h2>
-            <BookingRulesForm record={record} />
+            <BookingRulesForm record={record} nobodyCanBook={neverBookable(record, Date.now())?.why ?? null} />
           </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Search</h3>

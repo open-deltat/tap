@@ -333,9 +333,9 @@ export async function setOwnedBookingRules(
     if (record.floor && mode !== "instant") {
       return { ok: false, error: "People book tables and seats directly. A calendar with a plan cannot take meeting requests." };
     }
-    const changed = changeRules(record.rules, input.change ?? {});
-    if (!changed.ok) return changed;
     const now = (deps.now ?? Date.now)();
+    const changed = changeRules(record, input.change ?? {}, now);
+    if (!changed.ok) return changed;
     const next = { ...record, rules: changed.value };
     if (daysToOpen(next, now) !== daysToOpen(record, now)) {
       // Before the record, as a save does it: if this fails, people keep booking by the old rules.

@@ -3,7 +3,7 @@ import { counterOffer, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
-import { inTurn, limitRefusal, openingNow } from "./booking-limits";
+import { inTurn, limitRefusal, openingNow, type CountDeps } from "./booking-limits";
 import {
   CEILINGS,
   askedOf,
@@ -196,6 +196,11 @@ export interface PaidCalendars {
   takesPayment(calendarId: string): boolean;
 }
 
+/** What holding a time and booking it free of charge ask besides: is it paid by card, and what else the person waits for. */
+export interface LimitedHoldDeps extends HoldDeps, Pick<CountDeps, "requests"> {
+  payments: PaidCalendars;
+}
+
 /** The price is for one slot, so a paid time is exactly one: never ten hours at the price of one. */
 export function isOneSlot(record: Pick<BookableRecord, "slotMinutes">, start: number, end: number): boolean {
   return end - start === record.slotMinutes * 60_000;
@@ -207,7 +212,7 @@ export const PICK_FROM_PLAN = "Pick a table or a seat on the plan.";
 export const CHANGED_BY_OWNER = "The owner is changing this right now, so nothing was held. Look again in a moment.";
 
 export const holdSlot = (
-  deps: HoldDeps & { payments: PaidCalendars },
+  deps: LimitedHoldDeps,
   id: string,
   start: number,
   end: number,
@@ -240,7 +245,7 @@ function holdLimitRefusal(calendar: BookableRecord, { why, freeAt }: Extract<Ret
  * and by the rules as they are when that comes. The owner fills their own calendar for the guests who
  * phone, so only what one account can hold on the site stops them.
  */
-const openWithinLimits = (deps: HoldDeps, calendarId: string, hold: OpenHold, isOwner: boolean): Promise<{ ok: true } | Refusal> =>
+const openWithinLimits = (deps: LimitedHoldDeps, calendarId: string, hold: OpenHold, isOwner: boolean): Promise<{ ok: true } | Refusal> =>
   inTurn(calendarId, async () => {
     const calendar = deps.registry.get(calendarId);
     if (!calendar) return GONE;
@@ -259,7 +264,7 @@ const openWithinLimits = (deps: HoldDeps, calendarId: string, hold: OpenHold, is
  * comes back stands for all of them.
  */
 export async function holdTogether(
-  deps: HoldDeps & { payments: PaidCalendars },
+  deps: LimitedHoldDeps,
   ids: readonly string[],
   start: number,
   end: number,
@@ -354,7 +359,8 @@ const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the 
  * Everything that must be true before a hold may become a booking, for free or paid: the calendar
  * books directly, the hold is open and this caller's, and all it asks for is there. What it asks for is
  * what it asks now. When and how many was settled when the time was held, and is not asked again: a
- * limit that got tighter since then takes nothing away from who holds it.
+ * limit that got tighter since then takes nothing away from the account that holds it. How many a day
+ * and a week, a visitor without an account is asked when they book (checkAndCommit).
  *
  * A hold placed by an account is booked by that account only. A visitor's hold has no account: its
  * id, 80 random bits handed only to the browser that placed it, is all there is to check.
@@ -409,10 +415,10 @@ export interface Booked {
  * One at a time for each hold: of two confirms at once, the refused one would otherwise close the hold
  * before the other has written down whose booking it is.
  */
-export const commitHold = (...asked: Parameters<typeof commitNow>): ReturnType<typeof commitNow> => inTurn(asked[2], () => commitNow(...asked));
+export const commitHold = (...asked: Parameters<typeof checkAndCommit>): ReturnType<typeof checkAndCommit> => inTurn(asked[2], () => checkAndCommit(...asked));
 
-async function commitNow(
-  deps: HoldDeps & { payments: PaidCalendars; mail: GuestNotes },
+async function checkAndCommit(
+  deps: LimitedHoldDeps & { mail: GuestNotes },
   id: string,
   holdId: string,
   bookedBy: string,
@@ -422,12 +428,33 @@ async function commitNow(
 ): Promise<Outcome<Booked>> {
   const checked = bookableHold(deps, id, holdId, bookedBy, email, account, answers);
   if (!checked.ok) return checked;
-  const { hold, told, records } = checked.value;
-  const { name, email: mail } = told;
+  const { hold, records } = checked.value;
   // Here, where every free booking passes, so no caller can leave the payment out.
   if (records.some((r) => deps.payments.takesPayment(r.id))) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
+  const commit = () => deps.openHolds.whileBooking(holdId, () => commitNow(deps, checked.value));
+  if (hold.account !== null) return commit();
 
-  const { start, end, more, label, cancel } = hold;
+  // A visitor's hold did not count when it was placed (booking-limits.ts), so it is counted now, in the
+  // calendar's turn until it is booked. Whoever books first has the place.
+  const calendarId = deps.registry.get(id)?.partOf ?? id;
+  return inTurn(calendarId, async () => {
+    const calendar = deps.registry.get(calendarId);
+    if (!calendar) return GONE;
+    const refused = await limitRefusal(deps, calendar, hold, nowOf(deps)).catch(() => NOT_CHECKED);
+    if (!refused) return commit();
+    // Not when it only could not be checked: then the same hold can be confirmed again.
+    if (refused !== NOT_CHECKED) await giveBack(deps, hold);
+    return refused;
+  });
+}
+
+/** Book a hold that may be booked. */
+async function commitNow(
+  deps: LimitedHoldDeps & { mail: GuestNotes },
+  { hold, told, records }: Extract<ReturnType<typeof bookableHold>, { ok: true }>["value"]
+): Promise<Outcome<Booked>> {
+  const { holdId, calendarId: id, start, end, more, label, cancel } = hold;
+  const { name, email: mail } = told;
   const calendarIds = records.map((r) => r.id);
   const about = aboutCalendars(deps.registry, calendarIds);
   const message = deps.mail.begin({

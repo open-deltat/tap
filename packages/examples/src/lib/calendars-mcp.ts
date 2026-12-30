@@ -64,6 +64,7 @@ const describeCalendar = (c: MyCalendar) => ({
   slot_minutes: c.slotMinutes,
   takes_meeting_requests: c.takesMeetingRequests,
   booking_rules: c.rules,
+  ...(c.nobodyCanBook !== null && { nobody_can_book: c.nobodyCanBook }),
   capacity: c.capacity,
   buffer_minutes: c.bufferMinutes,
   price: c.price && { amount: c.price.cents / 100, currency: c.price.currency },
@@ -119,7 +120,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "My calendars",
       description:
-        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its booking_rules (how many, how far ahead, until when people can cancel, what they are asked), its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
+        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its booking_rules (how many, how far ahead, until when people can cancel, what they are asked), nobody_can_book when those rules leave no time to book (tell the owner), its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {},
     },

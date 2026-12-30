@@ -403,7 +403,7 @@ describe("from booking to message", () => {
   const instant = () => {
     const f = setupMeetings({ mode: "instant" });
     f.registry.updateOwned("cal1", OWNER, { requireLoginToBook: false });
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, meetings: f.service, now: f.now };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, meetings: f.service, now: f.now };
     const book = async (email: string | null) => {
       const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, null);
       if (!held.ok) throw new Error(held.error);

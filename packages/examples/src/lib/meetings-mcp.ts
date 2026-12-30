@@ -4,10 +4,11 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { $ZodObject } from "zod/v4/core";
 import { parseInstant } from "@open-deltat/client";
-import { AnswersInput, answersView, askedView, cancelView, refusalView, rulesView } from "./asking-mcp";
+import { AnswersInput, YourEmail, answersView, askedView, cancelView, emailOf, refusalView, rulesView } from "./asking-mcp";
 import { booksAtOnceFrom } from "./booking-rules";
 import type { MeetingService } from "./meeting-request-service";
-import { describeInstant, describeSpan, effectiveStatus } from "./meeting-request-service";import type { MeetingRequest, RequestContact } from "./meeting-requests";
+import { describeInstant, describeSpan } from "./meeting-request-service";
+import { effectiveStatus, type MeetingRequest, type RequestContact } from "./meeting-requests";
 import type { Outcome } from "./bookable-service";
 import type { BookingPassService } from "./booking-pass-service";
 import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-passes-mcp";
@@ -180,7 +181,7 @@ export function createMeetingsMcpServer(
     {
       title: "Ask for a meeting",
       description:
-        "Use this to ask the calendar's owner for a meeting at a specific time. It sends a request, it does not book: the owner approves or declines it later, and until then the time is not reserved for you. Tell the person exactly that. Your name and email come from your sign-in; pass your_name only if asked to. If the calendar has questions of its own, ask the person and pass their answers; a refusal names each one that is missing. Asking again for the same time returns the same request.",
+        "Use this to ask the calendar's owner for a meeting at a specific time. It sends a request, it does not book: the owner approves or declines it later, and until then the time is not reserved for you. Tell the person exactly that. Your name and email come from your sign-in; pass your_name only if asked to. If the calendar has questions of its own, ask the person and pass their answers; a refusal names each one that is missing. Asking again for the same time keeps the one request and replaces its note and answers, so pass all of them again.",
       inputSchema: {
         calendar_id: z.string().max(64),
         start: Instant,
@@ -188,9 +189,10 @@ export function createMeetingsMcpServer(
         note: z.string().max(500).optional().describe("What the meeting is about, for the owner"),
         answers: AnswersInput.optional(),
         your_name: z.string().max(60).optional().describe("Only when the tool says your sign-in shared no name"),
+        your_email: YourEmail,
       },
     },
-    async ({ calendar_id, start, end, note, answers, your_name }) => {
+    async ({ calendar_id, start, end, note, answers, your_name, your_email }) => {
       const from = instant(start);
       if (!from.ok) return refused(from.error);
       const calendar = calendarOf(calendar_id);
@@ -199,9 +201,9 @@ export function createMeetingsMcpServer(
       if (!slotEnd.ok) return refused(slotEnd.error);
 
       const verified = await contactOnce();
-      const typed = your_name?.trim();
-      const contact = verified ?? (typed ? { name: typed, email: null, emailVerified: false } : null);
-      if (!contact) return refused("Your sign-in shared no name. Ask the person for their name and pass it as your_name.");
+      const name = verified?.name ?? your_name?.trim();
+      if (!name) return refused("Your sign-in shared no name. Ask the person for their name and pass it as your_name.");
+      const contact = { name, email: emailOf(verified, your_email), emailVerified: verified?.emailVerified ?? false };
 
       const asked = await service.request({
         calendarId: calendar_id,
@@ -275,12 +277,14 @@ export function createMeetingsMcpServer(
     {
       title: "Approve a meeting request",
       description:
-        "Use this when you are the calendar's owner and have decided to meet: it books the requested time under the requester's name. If someone else took that time since the request came in, nothing is booked and the request is marked unavailable; say so rather than offering another time on the owner's behalf. If the booking cannot be confirmed (a lost connection), the request is marked unconfirmed and cannot be approved again: tell the owner to check their calendar.",
+        "Use this when you are the calendar's owner and have decided to meet: it books the requested time under the requester's name. Your own limits do not stop you: over_your_limits says which ones it goes past, so tell the owner. Nothing is charged for it, also where the calendar has a price. If someone else took that time since the request came in, nothing is booked and the request is marked unavailable; say so rather than offering another time on the owner's behalf. If the booking cannot be confirmed (a lost connection), the request is marked unconfirmed and cannot be approved again: tell the owner to check their calendar.",
       inputSchema: { request_id: z.string().max(64) },
     },
     async ({ request_id }) => {
       const approved = await service.approve({ requestId: request_id, owner: caller.principalId });
-      return approved.ok ? ok({ ...describeRequest(approved.value, zoneOf(approved.value.calendarId), true), booked: true }) : refused(approved.error);
+      if (!approved.ok) return refused(approved.error);
+      const { overLimits } = approved.value;
+      return ok({ ...describeRequest(approved.value, zoneOf(approved.value.calendarId), true), booked: true, ...(overLimits.length > 0 && { over_your_limits: overLimits }) });
     }
   );
 

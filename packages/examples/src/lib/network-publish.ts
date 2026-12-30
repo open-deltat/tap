@@ -2,8 +2,8 @@ import { createHmac } from "node:crypto";
 import { exportJWK, generateKeyPair, importJWK } from "jose";
 import type { DeltaT } from "@open-deltat/client";
 import { z } from "zod";
-import { openingNow } from "./booking-limits";
-import { booksAtOnceFrom, isOpenAt, openingOf, type Opening } from "./booking-rules";
+import { withFullDays, withOpenings } from "./booking-limits";
+import { booksAtOnceFrom, isOpenAt, type Opening } from "./booking-rules";
 import { readJsonFile, writeJsonFile } from "./json-file";
 import { largestParty, mostTogetherAt } from "./floor-plan";
 import type { Listing } from "./listings";
@@ -88,16 +88,19 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
   const { address, key, registry } = deps;
   const now = deps.now();
   const until = now + FREE_DAYS * DAY_MS;
-  const records = registry.list().filter(isPublished).slice(0, MAX_LISTINGS);
+  const readable = withOpenings(registry.list().filter(isPublished).slice(0, MAX_LISTINGS), (record) => record, now);
+  const records = readable.map(({ one }) => one);
   const shapes = (await inParts(records, (part) => Promise.all(part.map((r) => shapesOf(deps.dt, r, tablesOf(r)))))).flat(2);
   const free: Record<string, Slot[]> = Object.assign({},...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
-  const openings = (await inParts(records, (part) => Promise.all(part.map((r) => openingNow(deps.dt, r, false, now, { start: now, end: until }))))).flat();
+  const open = (
+    await inParts(readable, (part) => Promise.all(part.map(async ({ one, opening }) => ({ record: one, bookable: await withFullDays(deps.dt, one, opening, { start: now, end: until }) }))))
+  ).flat();
   const signer = await importJWK(key, "EdDSA");
   if (!(signer instanceof CryptoKey)) throw new Error("The key for listings is not a key pair.");
-  const listings = records.map((record, i): NetworkListing => {
+  const listings = open.map(({ record, bookable }): NetworkListing => {
     const { listing } = record;
     const asksForAll = booksAtOnceFrom(record, now) >= until;
-    const opening = published(record, openings[i] ?? openingOf(record, false, now), asksForAll, now);
+    const opening = published(record, bookable, asksForAll, now);
     const prices = record.floor ? record.floor.items.map((i) => i.priceCents ?? record.priceCents ?? 0) : [record.priceCents ?? 0];
     const lowest = Math.min(...prices);
     return {

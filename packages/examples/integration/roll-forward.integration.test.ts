@@ -19,6 +19,7 @@ import { createOwnedCalendar, rollOpenHours, saveAvailability } from "../src/lib
 import { holdSlot, openTime } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { timesIn } from "../src/lib/offered-times";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -68,7 +69,8 @@ describe("the open-hours roll-forward against a live deltat", () => {
     if (!first) throw new Error("no slot after the roll");
     const openHolds = openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
     const details = openBookingDetailsStore(join(scratchDir, `details-${randomUUID()}.json`));
-    const held = await holdSlot({ dt, registry, openHolds, details, payments: { takesPayment: () => false } }, id, first.start, first.start + 30 * 60_000, OWNER);
+    const requests = openMeetingRequestStore(join(scratchDir, `requests-${randomUUID()}.json`));
+    const held = await holdSlot({ dt, registry, openHolds, requests, details, payments: { takesPayment: () => false } }, id, first.start, first.start + 30 * 60_000, OWNER);
     expect(held.ok).toBe(true);
   });
 });

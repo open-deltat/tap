@@ -7,6 +7,7 @@ import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
 import { aboutCalendars, type MailReach } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
+import { meetingRequests } from "../lib/meeting-requests-live";
 import { openHolds } from "../lib/open-holds-live";
 import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
@@ -25,7 +26,7 @@ import { slotReadStart } from "../lib/slots";
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments, mail: guestMail };
 
 const HOUR_MS = 3_600_000;
 

@@ -30,9 +30,9 @@ const iso = (ms: number) => new Date(ms).toISOString();
 async function setup(rules: Partial<BookingRules> = {}, bookingMode: "instant" | "request" | "soon" = "instant") {
   const contactFor = async () => ({ name: "Somebody", email: "somebody@example.com", emailVerified: true });
   const { deps, meetings } = endpoint({ contactFor });
-  const { registry, dt, details, openHolds, cancelling, payments, mail, now, service, notices } = meetings;
+  const { registry, dt, details, openHolds, requests, cancelling, payments, mail, now, service, notices } = meetings;
   registry.updateOwned("cal1", OWNER, { requireLoginToBook: false, bookingMode: "instant", rules: { ...RULES, ...rules } });
-  const site = { dt, registry, details, openHolds, cancelling, payments, mail, now, meetings: service, notify: async (n: (typeof notices)[number]) => void notices.push(n) };
+  const site = { dt, registry, details, openHolds, requests, cancelling, payments, mail, now, meetings: service, notify: async (n: (typeof notices)[number]) => void notices.push(n) };
   const hold = async (account: string | null, start: number) => {
     const held = await holdSlot(site, "cal1", start, start + 30 * MIN, account);
     return held.ok ? held.value.holdId : null;
@@ -239,7 +239,7 @@ describe("who holds a pass", () => {
   /** A calendar as strict as it gets, and a pass for it. */
   const strict = async () => {
     const world = await setup({}, "request");
-    const strictest = { noticeMinutes: 90 * 1_440, bookingsPerPerson: 1, bookingsPerDay: 1, bookingsPerWeek: 1, cancel: { kind: "never" } } as const;
+    const strictest = { ahead: { kind: "days", days: 90 }, noticeMinutes: 90 * 1_440, bookingsPerPerson: 1, bookingsPerDay: 1, bookingsPerWeek: 1, cancel: { kind: "never" } } as const;
     if (!(await setOwnedBookingRules(world.site, { id: "cal1", owner: OWNER, change: strictest })).ok) throw new Error("the rules were refused");
     const made = world.meetings.passes.create({ owner: OWNER, calendarId: "cal1", from: T, to: T + 8 * HOUR });
     if (!made.ok) throw new Error(made.error);

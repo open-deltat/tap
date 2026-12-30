@@ -39,6 +39,9 @@ const whole = (min: number, max: number, unit: string) =>
     .min(min, `At least ${min}.`)
     .max(max, `At most ${max}. That is the limit of this site.`);
 
+/** Outside these years days cannot be worked out (daysBetween), and nobody means one. */
+const Day = z.iso.date("Pick a day.").refine((day) => day >= "2000-01-01" && day <= "2999-12-31", "Check the year.");
+
 const RULES = {
   mostTogether: whole(1, CEILINGS.together, "")
     .nullable()
@@ -49,7 +52,7 @@ const RULES = {
   ahead: z
     .discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("days"), days: whole(0, CEILINGS.daysAhead, "days").describe("0 is today only") }),
-      z.strictObject({ kind: z.literal("dates"), from: z.iso.date("Pick a day."), to: z.iso.date("Pick a day.") }),
+      z.strictObject({ kind: z.literal("dates"), from: Day, to: Day }),
     ])
     .refine((a) => a.kind === "days" || a.from <= a.to, { path: ["to"], error: "The last day is before the first." })
     .describe(`How far ahead people see and book: {kind: "days", days} from today on, or {kind: "dates", from, to} for the days between two dates (YYYY-MM-DD, both included), never more than ${CEILINGS.daysAhead} days ahead`),
@@ -113,16 +116,60 @@ export function readRules(stored: unknown): { rules: BookingRules; unreadable: s
   return { rules: BookingRules.parse({ ...DEFAULT_RULES, ...good }), unreadable: given.size === 0 ? ["all of them"] : bad };
 }
 
-/** The rules after an owner's change, or what is wrong with it, by field ("ahead.days", "questions.0.label"). */
-export function changeRules(rules: BookingRules, change: unknown): { ok: true; value: BookingRules } | { ok: false; error: string; fields: FieldErrors } {
-  const read = BookingRulesInput.safeParse(change);
-  if (!read.success) {
-    const fields = fieldErrors(read.error);
+/**
+ * The rules of `calendar` after an owner's change, or what is wrong with it, by field ("ahead.days",
+ * "questions.0.label"). Days and notice are looked at only when they change: dates that have run out
+ * since must not stand in the way of another rule.
+ */
+export function changeRules(calendar: Ruled, change: unknown, now: number): { ok: true; value: BookingRules } | { ok: false; error: string; fields: FieldErrors } {
+  const { rules, timezone } = calendar;
+  const refused = (fields: FieldErrors) => {
     const [first] = Object.entries(fields);
-    return { ok: false, error: first ? `${first[0]}: ${first[1]}` : "These rules cannot be read.", fields };
+    return { ok: false, error: first ? `${first[0]}: ${first[1]}` : "These rules cannot be read.", fields } as const;
+  };
+  const read = BookingRulesInput.safeParse(change);
+  if (!read.success) return refused(fieldErrors(read.error));
+  const { questions } = read.data;
+  // A server action can carry a rule whose value is undefined. That is a rule left out, not one taken away.
+  const given = Object.fromEntries(Object.entries(read.data).filter(([, rule]) => rule !== undefined));
+  const value = BookingRules.parse({ ...rules, ...given, ...(questions && { questions: withIds(questions, rules.questions) }) });
+  const when = (r: BookingRules) => JSON.stringify([r.ahead, r.noticeMinutes]);
+  const wrong = when(value) === when(rules) ? {} : wrongDays({ rules: value, timezone }, now);
+  return Object.keys(wrong).length > 0 ? refused(wrong) : { ok: true, value };
+}
+
+/** Days that can be read and still make no sense: a year nobody meant, or nothing left to book. */
+function wrongDays(calendar: Ruled, now: number): FieldErrors {
+  const { rules, timezone } = calendar;
+  const { ahead } = rules;
+  if (ahead.kind === "dates") {
+    const today = dateRangeInZone(now, timezone, 0).fromDate;
+    const last = plusDays(today, CEILINGS.daysAhead);
+    const tooFar = `This is more than ${CEILINGS.daysAhead} days ahead, the most on this site. Check the year.`;
+    const wrong = {
+      ...(ahead.from < plusDays(today, -365) && { "ahead.from": "This is more than a year ago. Check the year." }),
+      ...(ahead.from > last && { "ahead.from": tooFar }),
+      ...(ahead.to > last && { "ahead.to": tooFar }),
+    };
+    if (Object.keys(wrong).length > 0) return wrong;
   }
-  const { questions, ...others } = read.data;
-  return { ok: true, value: { ...rules, ...others, ...(questions && { questions: withIds(questions) }) } };
+  const never = neverBookable(calendar, now);
+  return never ? { [never.field]: never.why } : {};
+}
+
+/**
+ * Why nobody can book under these rules, now or later, and the rule to change. Null as long as there
+ * is a moment at which somebody can, even if it is only midnight.
+ */
+export function neverBookable({ rules: { ahead, noticeMinutes }, timezone }: Ruled, now: number): { readonly field: "ahead.to" | "noticeMinutes"; readonly why: string } | null {
+  if (ahead.kind === "days") {
+    if (noticeMinutes < (ahead.days + 1) * 1_440) return null;
+    return { field: "noticeMinutes", why: `Nobody could book: people see ${plural(ahead.days, "day")} ahead, and this asks for ${inDaysAndHours(noticeMinutes)}. Enter less, or let them book further ahead.` };
+  }
+  const { end } = daysBetween(ahead.from, ahead.to, timezone);
+  if (end <= now) return { field: "ahead.to", why: "These days are over, so nobody can book. Pick a later last day." };
+  if (now + noticeMinutes * 60_000 < end) return null;
+  return { field: "noticeMinutes", why: `Nobody could book: with ${inDaysAndHours(noticeMinutes)} of notice, ${dateInWords(ahead.to)} is too soon already. Enter less, or pick a later last day.` };
 }
 
 /** Why somebody may not do this, and what would work. */

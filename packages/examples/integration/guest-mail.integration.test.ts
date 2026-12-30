@@ -16,6 +16,7 @@ import { openGuestMail } from "../src/lib/guest-mail";
 import type { Mail } from "../src/lib/mail-server";
 import { cancelMyBooking } from "../src/lib/my-bookings";
 import { createMyCalendars } from "../src/lib/my-calendars";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
 import { openBookableRegistry } from "../src/lib/public-bookables";
@@ -47,7 +48,7 @@ async function restaurant() {
   const sent: Mail[] = [];
   /** Over the file on the disk, so a second one is the site after a restart. */
   const outbox = (now = Date.now) => openGuestMail(mailFile, { dt, site: "https://tap.test", now, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
-  const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, cancelling: openCancelling(file("cancelling"), { dt }), mail: outbox(), meetings: { bookingCancelled: () => {} } };
+  const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), requests: openMeetingRequestStore(file("requests")), details: openBookingDetailsStore(file("details")), payments: noPayments, cancelling: openCancelling(file("cancelling"), { dt }), mail: outbox(), meetings: { bookingCancelled: () => {} } };
   const calendars = createMyCalendars({ ...deps, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const { id } = must(

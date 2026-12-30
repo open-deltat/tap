@@ -1,10 +1,10 @@
 import type { DeltaT } from "@open-deltat/client";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
-import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
+import { effectiveStatus, waitingRequests, type MeetingRequest, type MeetingRequestStore, type RequestContact } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
 import { ownsAll, type Outcome } from "./bookable-service";
-import { inTurn, limitRefusal, openingNow } from "./booking-limits";
+import { inTurn, limitRefusal, limitsPassed, openingNow } from "./booking-limits";
 import { MAX_NAME_LENGTH, askedOf, booksAtOnceFrom, checkFilled, daysBetween, needsApproval, openingOf, timeRefusal, type Opening } from "./booking-rules";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
@@ -57,11 +57,6 @@ const APPROVAL_HOLD_MS = 60_000;
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
 
-/** The stored decision, except that a request still pending when its time has come is expired. */
-export function effectiveStatus(request: MeetingRequest, now: number): RequestStatus | "expired" {
-  return request.decision.status === "pending" && request.start <= now ? "expired" : request.decision.status;
-}
-
 function text(raw: string, field: string, maxLength: number): Outcome<string> {
   try {
     return ok(requireDisplayText(raw, { field, maxLength }));
@@ -96,9 +91,13 @@ function toAskFor(spans: readonly Slot[], { from, until, full }: Opening, { rule
     .filter(({ start, end }) => end > start);
 }
 
+/** A request the owner just approved, with where that goes past their own limits. Empty when it does not. */
+export type Approved = MeetingRequest & { readonly overLimits: readonly string[] };
+
 export interface MeetingService {
   /** Free windows that `account` can ask for on a calendar that takes requests, as far as its rules go. */
   freeTimes(input: { calendarId: string; start: number; end: number; account: string }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
+  /** Asked for a time that is already asked for, it is the same request with what the person tells now. */
   request(input: {
     calendarId: string;
     requester: string;
@@ -114,7 +113,8 @@ export interface MeetingService {
   withdraw(input: { requestId: string; requester: string }): Outcome<MeetingRequest>;
   /** The owner's inbox for one calendar, newest first. */
   forOwner(input: { calendarId: string; owner: string }): Outcome<MeetingRequest[]>;
-  approve(input: { requestId: string; owner: string }): Promise<Outcome<MeetingRequest>>;
+  /** Books it, also past the owner's own limits: it is their calendar. */
+  approve(input: { requestId: string; owner: string }): Promise<Outcome<Approved>>;
   decline(input: { requestId: string; owner: string; reason?: string | null }): Outcome<MeetingRequest>;
   /** The booking an approval made was cancelled, so the request no longer reads as booked. */
   bookingCancelled(bookingId: string): void;
@@ -132,6 +132,8 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     const record = request && deps.registry.authorizeOwner(request.calendarId, owner);
     return request && record ? { request, record } : null;
   };
+
+  const counting = { dt: deps.dt, details: deps.details, openHolds: deps.openHolds, requests: deps.store };
 
   return {
     async freeTimes({ calendarId, start, end, account }) {
@@ -168,12 +170,22 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       const note = optionalText(input.note, "note", MAX_NOTE_LENGTH);
       if (!note.ok) return note;
 
-      const waiting = () => deps.store.listForRequester(input.requester).filter((r) => effectiveStatus(r, at) === "pending");
+      const contact = { name, email, emailVerified: email !== null && input.contact.emailVerified };
+      const said = { contact, note: note.value, answers, cancel: record.rules.cancel };
+
+      const waiting = () => waitingRequests(deps.store, input.requester, at);
       const here = () => waiting().filter((r) => r.calendarId === input.calendarId);
-      // Agents retry. Asking again for the same time returns the request already waiting.
-      const same = () => here().find((r) => r.start === input.start && r.end === input.end);
-      const before = same();
-      if (before) return ok(before);
+      // Agents retry, and people correct themselves. Asking again for the same time stays one request, and
+      // the owner reads what was said last. Not while they approve it: they book what they have read.
+      const again = (): Outcome<MeetingRequest> | null => {
+        const before = here().find((r) => r.start === input.start && r.end === input.end);
+        if (!before) return null;
+        if (approving.has(before.id)) return fail("The owner is approving your request for this time right now, so it stays as it is.");
+        const retold = deps.store.retell(before.id, said);
+        return retold ? ok(retold) : null;
+      };
+      const before = again();
+      if (before) return before;
 
       // Free now. Nothing is held, so approval checks again and is the real guard.
       const free = await freeTimeOf(deps.dt, input.calendarId, { start: input.start, end: input.end }, at);
@@ -181,10 +193,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
 
       const created = await inTurn(record.id, async (): Promise<Outcome<{ request: MeetingRequest; isNew: boolean }>> => {
         const wanted = { account: input.requester, start: input.start, end: input.end, more: [] };
-        const refused = isOwner ? null : await limitRefusal(deps, record, wanted, at, here().length).catch(() => ({ ok: false, error: "That could not be checked just now. Try again." }) as const);
+        const refused = isOwner ? null : await limitRefusal(counting, record, wanted, at).catch(() => ({ ok: false, error: "That could not be checked just now. Try again." }) as const);
         // Asked twice at once: the second is the first, and is not refused because of it.
-        const already = same();
-        if (already) return ok({ request: already, isNew: false });
+        const already = again();
+        if (already) return already.ok ? ok({ request: already.value, isNew: false }) : already;
         if (refused) return refused;
         // No waiting from here to the store, because the second limit counts over all calendars.
         if (here().length >= MAX_PENDING_PER_CALENDAR) {
@@ -197,12 +209,9 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           const request = deps.store.create({
             calendarId: input.calendarId,
             requester: input.requester,
-            contact: { name, email, emailVerified: email !== null && input.contact.emailVerified },
             start: input.start,
             end: input.end,
-            note: note.value,
-            answers,
-            cancel: record.rules.cancel,
+            ...said,
           });
           return ok({ request, isNew: true });
         } catch (err) {
@@ -268,7 +277,11 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         guest: email === null ? null : { email, account: request.requester, refunded: false },
         owner: null,
       });
-      try {
+      const book = async (): Promise<Outcome<Approved>> => {
+        const wanted = { account: request.requester, start, end, more: [] };
+        const overLimits = ownsAll(deps.registry, [calendarId], request.requester)
+          ? []
+          : await limitsPassed(counting, record, wanted, request.contact.name, now()).catch(() => []);
         const hold = await deps.dt.holds
           .place({ resourceId: request.calendarId, start: request.start, end: request.end, expiresAt: now() + APPROVAL_HOLD_MS })
           .catch(() => null);
@@ -318,7 +331,12 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
             createdAt: now(),
           })
           .catch(() => {});
-        return ok(approved);
+        return ok({ ...approved, overLimits });
+      };
+      try {
+        // In the calendar's turn, because between "approved" and the row that says whose booking it is,
+        // the person would have neither a waiting request nor a booking.
+        return await inTurn(calendarId, book);
       } finally {
         approving.delete(requestId);
         message.done();

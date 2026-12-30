@@ -12,7 +12,7 @@ import {
   setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
-import { DEFAULT_RULES, changeRules, type BookingMode, type BookingRules } from "./booking-rules";
+import { DEFAULT_RULES, changeRules, neverBookable, type BookingMode, type BookingRules } from "./booking-rules";
 import { closeForOnce, closedTimes, openAgain, type ClosedTime, type CloseInput } from "./closed-times";
 import { readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
@@ -82,6 +82,8 @@ export interface MyCalendar {
   readonly slotMinutes: number;
   readonly takesMeetingRequests: TakesRequests;
   readonly rules: BookingRules;
+  /** Why nobody can book under these rules any more, or null. Dates run out by themselves. */
+  readonly nobodyCanBook: string | null;
   /** How many bookings may overlap: 1 for a person or a room, 12 for a class of twelve. */
   readonly capacity: number;
   /** Turnover kept free after each booking. */
@@ -262,6 +264,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     slotMinutes: record.slotMinutes,
     takesMeetingRequests: takesRequestsIn(record.bookingMode),
     rules: record.rules,
+    nobodyCanBook: neverBookable(record, now())?.why ?? null,
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
     price: record.priceCents === null ? null : { cents: record.priceCents, currency: record.currency },
@@ -312,7 +315,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     const bookingMode = modeFor(input.takesMeetingRequests ?? false);
     const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: bookingMode !== "instant" });
     if (!display.ok) return display;
-    const rules = changeRules(DEFAULT_RULES, input.rules ?? {});
+    const rules = changeRules({ rules: DEFAULT_RULES, timezone: timezone.value }, input.rules ?? {}, now());
     if (!rules.ok) return rules;
     return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value, bookingMode, rules: rules.value });
   };
@@ -401,7 +404,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const mode = input.takesMeetingRequests === undefined ? record.bookingMode : modeFor(input.takesMeetingRequests);
       const fits = checkDisplay(record.display, { capacity, bufferMinutes, takesMeetingRequests: mode !== "instant" });
       if (!fits.ok) return fits;
-      const rules = changeRules(record.rules, input.rules ?? {});
+      const rules = changeRules(record, input.rules ?? {}, now());
       if (!rules.ok) return rules;
 
       // INV-01's direction: fewer places or longer turnover could leave booked times overlapping

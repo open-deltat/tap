@@ -242,17 +242,19 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
     }
   }
 
-  /** Move a purchase on as far as it goes right now. Throws where the next run has to try again. */
+  /** Move a purchase on as far as it goes right now. Throws where the next run has to try again. Its hold counts until then. */
   const advance = (id: string): Promise<Purchase | undefined> =>
-    inTurn(id, async () => {
-      let current = purchases.get(id);
-      while (current) {
-        const next: Purchase = await step(current);
-        if (next === current) return current;
-        current = next;
-      }
-      return undefined;
-    });
+    inTurn(id, () =>
+      openHolds.whileBooking(id, async () => {
+        let current = purchases.get(id);
+        while (current) {
+          const next: Purchase = await step(current);
+          if (next === current) return current;
+          current = next;
+        }
+        return undefined;
+      })
+    );
 
   /**
    * Only the mark, in turn because a step that is running would save over it. `settleAll` does the

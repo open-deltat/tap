@@ -407,7 +407,7 @@ describe("who hears about what", () => {
     const f = setupMeetings({ mode: "instant" });
     f.registry.updateOwned("cal1", OWNER, { requireLoginToBook: false });
     f.mail.signedIn(OWNER, EMAIL);
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, meetings: f.service, notify: async () => {}, now: () => f.clock.now };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, meetings: f.service, notify: async () => {}, now: () => f.clock.now };
     const book = async (account: string | null) => {
       const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, account);
       if (!held.ok) throw new Error(held.error);

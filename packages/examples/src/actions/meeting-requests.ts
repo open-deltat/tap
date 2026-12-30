@@ -2,8 +2,7 @@
 
 import { z } from "zod";
 import { meetings } from "../lib/meetings";
-import { effectiveStatus } from "../lib/meeting-request-service";
-import type { MeetingRequest, RequestContact, RequestStatus } from "../lib/meeting-requests";
+import { effectiveStatus, type MeetingRequest, type RequestContact, type RequestStatus } from "../lib/meeting-requests";
 import type { Outcome } from "../lib/bookable-service";
 import type { Answer } from "../lib/booking-questions";
 import { authConfig, getSession } from "../lib/auth-session";
@@ -133,13 +132,15 @@ export async function calendarMeetingRequests(calendarId: string): Promise<Outco
   return inbox.ok ? { ok: true, value: inbox.value.map((r) => toView(r, true)) } : inbox;
 }
 
-export async function approveMeetingRequest(requestId: string): Promise<Outcome<RequestView>> {
+/** Books it, and answers with which of the owner's own limits that goes past, in words. */
+export async function approveMeetingRequest(requestId: string): Promise<Outcome<readonly string[]>> {
   if (!Id.safeParse(requestId).success) return { ok: false, error: "No such request on a calendar you own." };
   const session = await getSession();
   if (!session) return { ok: false, error: "Sign in to answer requests." };
   const gate = perPrincipalAnswers.check(session.principal.principalId);
   if (!gate.allowed) return { ok: false, error: slowDown(gate.retryAfterMs) };
-  return viewed(true)(await meetings.approve({ requestId, owner: session.principal.principalId }));
+  const approved = await meetings.approve({ requestId, owner: session.principal.principalId });
+  return approved.ok ? { ok: true, value: approved.value.overLimits } : approved;
 }
 
 export async function declineMeetingRequest(requestId: string, reason?: string | null): Promise<Outcome<RequestView>> {

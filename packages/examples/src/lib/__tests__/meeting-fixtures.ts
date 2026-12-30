@@ -272,7 +272,7 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
   const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, now: () => clock.now });
-  return { registry, store, service, state, notices, mail, mailed, clock, now, dt, ask, details, openHolds, cancelling, payments: noPayments };
+  return { registry, store, requests: store, service, state, notices, mail, mailed, clock, now, dt, ask, details, openHolds, cancelling, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */

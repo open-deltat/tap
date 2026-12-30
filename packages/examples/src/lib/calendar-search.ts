@@ -2,7 +2,7 @@ import { expandRecurrence, type DeltaT } from "@open-deltat/client";
 import { z } from "zod";
 import { dateRangeInZone } from "../examples/builder/schedule";
 import type { Outcome } from "./bookable-service";
-import { openingNow } from "./booking-limits";
+import { withFullDays, withOpenings } from "./booking-limits";
 import { CEILINGS, daysToOpen, isOpenAt, needsApproval, type Opening } from "./booking-rules";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
 import { mostTogetherAt, tablesFor, type FloorItem } from "./floor-plan";
@@ -209,12 +209,13 @@ function freeSlots({ record, spots, windows, opening }: Asked, people: number, s
 
 async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
   const asked = await Promise.all(
-    near.map(async (found): Promise<Asked> => {
+    withOpenings(near, (found) => found.record, now).map(async ({ one: found, opening }): Promise<Asked> => {
       const windows = windowsIn(found.record.timezone, query, now);
       const within = { start: Math.min(...windows.map((w) => w.start)), end: Math.max(...windows.map((w) => w.end)) };
-      return { ...found, windows, opening: await openingNow(deps.dt, found.record, false, now, within) };
+      return { ...found, windows, opening: await withFullDays(deps.dt, found.record, opening, within) };
     })
   );
+  if (asked.length === 0) return [];
   const shapes = (await Promise.all(asked.map(({ record, spots }) => shapesOf(deps.dt, record, (spots ?? []).map((s) => s.id))))).flat();
   const spans = asked.flatMap(({ windows }) => windows);
   // Days that are far ahead are read by themselves. Only a calendar without weekly hours needs all until then.

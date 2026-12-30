@@ -17,6 +17,7 @@ import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
+import { meetingRequests } from "@open-deltat/examples/lib/meeting-requests-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
@@ -126,7 +127,7 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       }
       if (holdBudget.ask({ account: null, address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments },
         msg.resourceId,
         msg.start,
         msg.end,
@@ -161,7 +162,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments, mail: guestMail },
         state.resourceId,
         holdId,
         msg.label ?? "",

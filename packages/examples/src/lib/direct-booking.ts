@@ -7,7 +7,7 @@ import {
   openTime,
   ownsAll,
   releaseHold,
-  type HoldDeps,
+  type LimitedHoldDeps,
   type Outcome,
 } from "./bookable-service";
 import type { GuestNotes } from "./guest-mail";
@@ -25,7 +25,7 @@ import { slotReadStart, type Slot } from "./slots";
 // Booking directly for somebody who is signed in but not on the site: what the booking page does, for
 // their agent. The same holds, limits, prices and payments, and what is booked is in the same list.
 
-export interface DirectBookingDeps extends HoldDeps {
+export interface DirectBookingDeps extends LimitedHoldDeps {
   dt: DeltaT;
   payments: Pick<Purchases, "takesPayment" | "start" | "paidFor" | "refundBooking">;
   meetings: MyBookingsDeps["meetings"];

@@ -61,10 +61,15 @@ export interface OpenHolds {
     hold: OpenHold,
     limits?: HoldLimits
   ): { readonly ok: true } | { readonly ok: false; readonly why: "site" | "calendar" | "together"; readonly freeAt: number };
-  /** Every open hold on any of these. */
+  /** Every hold on any of these that is open or just being booked. */
   on(ids: readonly string[]): OpenHold[];
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
+  /**
+   * Book a hold with `work`, and count it until that is over. deltat can take it in its last moment and
+   * answer after it has run out, and in between it would be neither held nor booked.
+   */
+  whileBooking<T>(holdId: string, work: () => Promise<T>): Promise<T>;
   close(holdId: string): void;
 }
 
@@ -96,10 +101,12 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
     }
   };
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
+  const beingBooked = new Set<string>();
+  const counts = (hold: OpenHold): boolean => live(hold) || beingBooked.has(hold.holdId);
 
   return {
     open(hold, limits) {
-      [...rows.values()].filter((h) => !live(h)).forEach((h) => rows.delete(h.holdId));
+      [...rows.values()].filter((h) => !counts(h)).forEach((h) => rows.delete(h.holdId));
       const mine = hold.account === null ? [] : [...rows.values()].filter((h) => h.account === hold.account);
       const soonest = (of: readonly OpenHold[]) => Math.min(...of.map((h) => h.expiresAt));
       if (mine.length >= CEILINGS.holdsPerAccount) return { ok: false, why: "site", freeAt: soonest(mine) };
@@ -113,10 +120,18 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
       flush();
       return { ok: true };
     },
-    on: (ids) => [...rows.values()].filter((h) => live(h) && ids.includes(h.calendarId)),
+    on: (ids) => [...rows.values()].filter((h) => counts(h) && ids.includes(h.calendarId)),
     get(holdId) {
       const hold = rows.get(holdId);
       return hold && live(hold) ? hold : undefined;
+    },
+    async whileBooking(holdId, work) {
+      beingBooked.add(holdId);
+      try {
+        return await work();
+      } finally {
+        beingBooked.delete(holdId);
+      }
     },
     close(holdId) {
       if (rows.delete(holdId)) flush();

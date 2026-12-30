@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { parseInstant } from "@open-deltat/client";
 import { z } from "zod";
-import { AnswersInput, answersView, askedView, cancelView, refusalView, rulesView } from "./asking-mcp";
+import { AnswersInput, YourEmail, answersView, askedView, cancelView, emailOf, refusalView, rulesView } from "./asking-mcp";
 import { CEILINGS, booksAtOnceFrom } from "./booking-rules";
 import type { DirectBookings } from "./direct-booking";
 import { describeInstant, describeSpan } from "./meeting-request-service";
@@ -117,13 +117,14 @@ export function registerDirectBookingTools(
         expected_price_cents: PriceCents.describe("The price the person agreed to: price_cents from hold_time. If the owner has raised it since, nothing is booked"),
         answers: AnswersInput.optional(),
         your_name: z.string().max(60).optional().describe("Only when the tool says the sign-in shared no name"),
+        your_email: YourEmail,
       },
     },
-    async ({ hold_id, expected_price_cents, answers, your_name }) => {
+    async ({ hold_id, expected_price_cents, answers, your_name, your_email }) => {
       const contact = await caller.contact();
       const name = contact?.name ?? your_name?.trim();
       if (!name) return refused("The sign-in shared no name. Ask the person for their name and pass it as your_name.");
-      const done = await direct.book(caller.principalId, { holdId: hold_id, name, email: contact?.email ?? null, answers, agreedCents: expected_price_cents });
+      const done = await direct.book(caller.principalId, { holdId: hold_id, name, email: emailOf(contact, your_email), answers, agreedCents: expected_price_cents });
       if (!done.ok) return refusalView(done);
       return done.value.kind === "booked"
         ? ok({ booked: true, booking_id: done.value.bookingId, confirmation: done.value.mailed ? "goes to their email" : "none is sent, so tell the person yourself" })

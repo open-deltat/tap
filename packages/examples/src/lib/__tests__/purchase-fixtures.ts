@@ -179,7 +179,7 @@ export async function dieEverywhere(run: (f: ReturnType<typeof setupPurchases>, 
 
 export function setupPurchases() {
   const fixture = setupMeetings({ mode: "instant" });
-  const { registry, clock, now, dt, details, openHolds, mail, state } = fixture;
+  const { registry, clock, now, dt, details, openHolds, requests, mail, state } = fixture;
   registry.register({ id: "court", name: "Court 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
   state.resources.set("court", { id: "court", parentId: null, name: "Court 1", capacity: 1, bufferAfter: null });
   registry.register({ id: "cinema", name: "Screen 1", slotMinutes: 60, timezone: "UTC", owner: BEN, priceCents: PRICE, currency: "EUR" });
@@ -247,7 +247,7 @@ export function setupPurchases() {
   };
 
   const hold = async (payments: Pick<Purchases, "takesPayment">, account = ANNA, start = T) => {
-    const held = await holdSlot({ dt, registry, openHolds, details, payments, now }, "court", start, start + 60 * MIN, account);
+    const held = await holdSlot({ dt, registry, openHolds, requests, details, payments, now }, "court", start, start + 60 * MIN, account);
     if (!held.ok) throw new Error(held.error);
     return held.value.holdId;
   };
@@ -262,7 +262,7 @@ export function setupPurchases() {
       returnUrl: `https://tap.test/b/court/payment/${holdId}`,
     });
   const bookFree = (payments: Purchases, holdId: string, account = ANNA) =>
-    commitHold({ dt, registry, openHolds, details, payments, mail, now }, "court", holdId, "Anna Example", null, account);
+    commitHold({ dt, registry, openHolds, requests, details, payments, mail, now }, "court", holdId, "Anna Example", null, account);
   /** A paid booking, all the way through. */
   const paid = async (payments: ReturnType<typeof server>["payments"], account = ANNA, at = T) => {
     const holdId = await hold(payments, account, at);
@@ -285,7 +285,7 @@ export function setupPurchases() {
 
   /** Seats of the cinema, held together. */
   const holdSeats = (payments: Pick<Purchases, "takesPayment">, ids: readonly string[], account: string | null = ANNA, at = T) =>
-    holdTogether({ dt, registry, openHolds, details, payments, now }, ids, at, at + 60 * MIN, account);
+    holdTogether({ dt, registry, openHolds, requests, details, payments, now }, ids, at, at + 60 * MIN, account);
   /** Paid for in one go, all the way through. */
   const paidSeats = async (payments: ReturnType<typeof server>["payments"], ids: readonly string[], account = ANNA) => {
     const held = await holdSeats(payments, ids, account);

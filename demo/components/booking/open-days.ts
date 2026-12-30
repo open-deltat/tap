@@ -24,6 +24,8 @@ export interface OpenDays {
   readonly byDay: ReadonlyMap<DayKey, readonly Slot[]>;
   /** Days with free time on which the owner takes no more bookings. */
   readonly full: ReadonlySet<DayKey>;
+  /** The first moment that can be booked. Not before `until` where the owner's rules leave no time. */
+  readonly from: number;
   /** From here on nothing can be booked yet. */
   readonly until: number;
 }
@@ -44,6 +46,7 @@ export function openDays(calendar: Timetable, { spans, turnoverMinutes, opening 
   return {
     byDay: new Map([...days].filter(([key]) => !isFull(key))),
     full: new Set([...days.keys()].filter(isFull)),
+    from: opening.from,
     until: opening.until,
   };
 }
@@ -59,8 +62,8 @@ export function openingDay(byDay: OpenDays["byDay"], today: DayKey, requested: s
 }
 
 /** Said once, for a calendar that has nothing on any day. */
-export function noFreeTimesMessage({ full, until }: OpenDays, timeZone: string, locale: string, now: number): string {
-  if (until <= now) return "Nothing can be booked here at the moment.";
+export function noFreeTimesMessage({ full, from, until }: OpenDays, timeZone: string, locale: string, now: number): string {
+  if (until <= Math.max(from, now)) return "Nothing can be booked here at the moment.";
   const last = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", year: "numeric", timeZone }).format(until - 1);
   return `${full.size > 0 ? "Everything is full" : "No free times"} until ${last}.`;
 }

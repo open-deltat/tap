@@ -38,6 +38,7 @@ export function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsU
       dt: meetings.dt,
       registry: meetings.registry,
       openHolds: meetings.openHolds,
+      requests: meetings.requests,
       details: meetings.details,
       payments: { ...meetings.payments, start: async () => ({ ok: false, error: "Nobody takes cards here." }) },
       meetings: meetings.service,

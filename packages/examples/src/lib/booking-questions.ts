@@ -29,7 +29,7 @@ const QuestionId = z.string().startsWith("q_").max(40);
 /** The kinds of question, each with what belongs to it. `Id` says whether it has to have its id yet. */
 const questionWith = <Id extends z.ZodType<string | undefined>>(Id: Id) => {
   const common = {
-    id: Id.describe("Which question this is. Leave it out on a new one, and send it back unchanged with one you keep"),
+    id: Id.describe("Which question this is. Leave it out on a new one, and send it back unchanged with one you keep. A question whose words, kind or choices change gets a new one"),
     label: Words(MAX_QUESTION_LENGTH, "the question").describe("The question as people read it"),
     required: z.boolean().describe("true: nobody can book without answering it"),
   };
@@ -71,9 +71,21 @@ export type Question = Readonly<z.infer<typeof Questions>[number]>;
 export type QuestionInput = Readonly<z.infer<typeof QuestionsInput>[number]>;
 export type QuestionKind = Question["kind"];
 
-/** The questions with an id each. One that has its id keeps it, so a page that is open still fits. */
-export const withIds = (questions: readonly QuestionInput[]): Question[] =>
-  questions.map((q) => ({ ...q, id: q.id ?? `q_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}` }));
+/** What an answer means depends on these. How many will do, and whether it has to be answered, does not change that. */
+const meaningOf = (q: QuestionInput): string => JSON.stringify([q.kind, q.label, q.kind === "choice" ? q.options : null]);
+
+/**
+ * The questions with an id each. One that asks the same as before keeps its id, so a form that is open
+ * still fits. One that asks something else is a new question: an answer given to the old words must
+ * never stand under the new ones.
+ */
+export function withIds(questions: readonly QuestionInput[], before: readonly Question[]): Question[] {
+  const meant = new Map(before.map((q) => [q.id, meaningOf(q)]));
+  return questions.map((q) => {
+    const id = q.id !== undefined && meant.get(q.id) === meaningOf(q) ? q.id : `q_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+    return { ...q, id };
+  });
+}
 
 /** Several lines stay several lines. Everything else that is invisible becomes a space. */
 const collapseLines = (raw: string): string =>
@@ -152,12 +164,18 @@ export const fieldErrors = (error: z.ZodError): FieldErrors =>
   // The first of each field is the one to show.
   Object.fromEntries(error.issues.toReversed().map((issue) => [issue.path.join("."), issue.message]));
 
-/** `raw` is whatever arrived: from a form, an assistant, or somebody trying things. */
+/**
+ * `raw` is whatever arrived: from a form, an assistant, or somebody trying things. An answer to
+ * something that is not asked means that they saw other questions, so the ones they left open are shown
+ * once more, also those that may stay open.
+ */
 export function checkAnswers(questions: readonly Question[], raw: unknown): { ok: true; value: Answer[] } | { ok: false; fields: FieldErrors } {
   const given = typeof raw === "object" && raw !== null ? raw : {};
   const all = Object.fromEntries(questions.map((q) => [q.id, Object.hasOwn(given, q.id) ? Reflect.get(given, q.id) : undefined]));
+  const sawOthers = Object.entries(given).some(([id, value]) => !Object.hasOwn(all, id) && !isBlank(value));
+  const unseen = sawOthers ? questions.filter((q) => isBlank(all[q.id])).map((q) => [q.id, "This question is new or has changed. Answer it, or leave it empty."]) : [];
   const read = answersSchema(questions).safeParse(all);
-  if (!read.success) return { ok: false, fields: fieldErrors(read.error) };
+  if (!read.success || unseen.length > 0) return { ok: false, fields: { ...Object.fromEntries(unseen), ...(!read.success && fieldErrors(read.error)) } };
   return {
     ok: true,
     value: questions.flatMap((q) => {

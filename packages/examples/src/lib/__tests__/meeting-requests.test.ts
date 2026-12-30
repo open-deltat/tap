@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { openBookableRegistry } from "../public-bookables";
-import { openMeetingRequestStore } from "../meeting-requests";
-import { effectiveStatus, MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
+import { effectiveStatus, openMeetingRequestStore } from "../meeting-requests";
+import { MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
 import { commitHold, holdSlot, REQUESTS_ONLY } from "../bookable-service";
 import { ANNA, BEN, MIN, NOW, OWNER, T, annaContact, setupMeetings as setup, tmpPath } from "./meeting-fixtures";
 
