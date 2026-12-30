@@ -49,8 +49,6 @@ const RULES = {
     .nullable()
     .describe(`Most tables or seats one person can have at the same time, so also in one booking, 1 to ${CEILINGS.together}. null: a quarter of the plan, at least 2 and at most ${CEILINGS.together}. Only for a calendar with a floor plan`),
   bookingsPerPerson: whole(1, CEILINGS.count, "bookings").nullable().describe("Most bookings still ahead that one person can have here, or null for no limit. Counted by account, so setting it makes people sign in"),
-  holdsPerPerson: whole(1, CEILINGS.holdsPerAccount, "times")
-    .describe(`Most times one person can keep reserved here while they fill in the form, 1 to ${CEILINGS.holdsPerAccount}. Counted by account, so it does not reach people who book without one`),
   ahead: z
     .discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("days"), days: whole(0, CEILINGS.daysAhead, "days").describe("0 is today only") }),
@@ -94,7 +92,6 @@ export const StoredCancelRule = RULES.cancel;
 export const DEFAULT_RULES: BookingRules = {
   mostTogether: null,
   bookingsPerPerson: null,
-  holdsPerPerson: CEILINGS.holdsPerAccount,
   ahead: { kind: "days", days: 60 },
   noticeMinutes: 0,
   bookingsPerDay: null,

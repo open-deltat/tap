@@ -154,12 +154,12 @@ describe.skipIf(!enabled)("fifty at once", () => {
     expect((await holdTogether(s, tables.slice(0, 3), start + HOUR, start + 2 * HOUR, ANNA)).ok).toBe(true);
   });
 
-  test("one open hold where the owner allows one, and two on the whole site", async () => {
+  test("two open holds on the whole site, asked for on two calendars at once", async () => {
     const s = site();
-    const [one, other] = [await s.create({ holdsPerPerson: 1 }), await s.create()];
+    const [one, other] = [await s.create(), await s.create()];
     const held = await Promise.all([fifty((i) => s.hold(one, at(3, i), ANNA)), fifty((i) => s.hold(other, at(3, i), ANNA))]);
-    expect((await s.dt.holds.get(one)).length).toBeLessThanOrEqual(1);
     expect(oks(held.flat())).toBe(2);
+    expect((await s.dt.holds.get(one)).length + (await s.dt.holds.get(other)).length).toBe(2);
   });
 
   test("requests to an owner, together with what is booked already", async () => {

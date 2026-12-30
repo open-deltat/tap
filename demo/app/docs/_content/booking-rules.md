@@ -4,18 +4,23 @@ Every calendar has its own booking rules: how many, how far ahead, until when, a
 
 | Rule | Without your change | You can set |
 | --- | --- | --- |
-| Who says yes | Everything is booked at once | You approve each booking, or only what starts within some hours |
 | How far ahead | 60 days | 0 to 365 days, or only the days between two dates |
 | How late | Until it starts | Up to 90 days before the start |
+| Guests cancel by themselves | Until it starts | Until some hours before, or never |
 | Email address | People may leave one | Not asked, optional, or required |
 | Your own questions | None | Up to 10 |
+
+These stand behind **More rules**. One that you set is always shown.
+
+| Rule | Without your change | You can set |
+| --- | --- | --- |
+| Who says yes | Everything is booked at once | You approve each booking, or only what starts within some hours |
+| Who can book | People who sign in | Everybody |
 | Bookings one person has ahead | No limit | 1 to 1,000 |
 | Bookings a day, and a week | No limit | 1 to 1,000 |
 | Tables or seats one person has at the same time | A quarter of the plan, 2 to 10 | 1 to 10 |
-| Times one person can reserve while they fill in the form | 2 | 1 or 2 |
-| Guests cancel by themselves | Until it starts | Until some hours before, or never |
 
-The highest numbers protect the site for everybody, so they are the same for every calendar. One of them reaches across calendars: nobody holds more than two times at once on the whole site.
+The highest numbers protect the site for everybody, so they are the same for every calendar. For the same reason one account never holds more than two times at once on the whole site.
 
 You are not bound by your own rules. On your calendar you can book a full day, a time that starts in five minutes, or leave a required question open. Only how far your hours are written ahead counts for you too.
 
@@ -31,7 +36,7 @@ Your own limits do not stop you. If an approval goes past one of them, you are t
 
 ## Limits per person need an account
 
-A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you limit how many bookings one person has ahead, people have to sign in to book, and the dashboard says so. A request that waits for your answer counts like a booking, so nobody gets past the limit by asking first and booking after. The limit on reserved times does not reach people who book without an account.
+A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you limit how many bookings one person has ahead, people have to sign in to book, and the dashboard says so. A request that waits for your answer counts like a booking, so nobody gets past the limit by asking first and booking after.
 
 ## What a required email proves
 

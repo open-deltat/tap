@@ -58,11 +58,12 @@ export async function saveCalendarAvailability(
   return owned.saveAvailability(deps, { id, owner: o, ...input });
 }
 
-const Rules = z.object({ mode: z.enum(BOOKING_MODES), requireLoginToBook: z.boolean(), change: z.unknown() });
+const Rules = z.object({ mode: z.enum(BOOKING_MODES).optional(), requireLoginToBook: z.boolean().optional(), change: z.unknown() });
 
 /**
  * Change how people book: who has to sign in, whether the owner approves it, and the booking rules.
- * `change` is a BookingRulesInput, checked where it is applied. Reading the schedule stays public.
+ * What is left out stays as it is. `change` is a BookingRulesInput, checked where it is applied.
+ * Reading the schedule stays public.
  */
 export async function saveBookingRules(id: string, input: z.input<typeof Rules>): Promise<Outcome<BookableRecord>> {
   const parsed = Rules.safeParse(input);

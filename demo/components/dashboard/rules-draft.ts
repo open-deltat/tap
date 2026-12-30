@@ -1,5 +1,5 @@
 import type { QuestionKind } from "@open-deltat/examples/lib/booking-questions";
-import type { BookingMode, BookingRules } from "@open-deltat/examples/lib/booking-rules";
+import { DEFAULT_RULES, type BookingMode, type BookingRules } from "@open-deltat/examples/lib/booking-rules";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { typedNumber } from "@/lib/typed-number";
 
@@ -39,7 +39,6 @@ export interface RulesDraft {
   readonly bookingsPerDay: string;
   readonly bookingsPerWeek: string;
   readonly mostTogether: string;
-  readonly holdsPerPerson: string;
   readonly cancelKind: BookingRules["cancel"]["kind"];
   readonly cancelHours: string;
 }
@@ -83,7 +82,6 @@ export function draftOf({ bookingMode, requireLoginToBook, rules }: Pick<Bookabl
     bookingsPerDay: textOf(rules.bookingsPerDay),
     bookingsPerWeek: textOf(rules.bookingsPerWeek),
     mostTogether: textOf(rules.mostTogether),
-    holdsPerPerson: String(rules.holdsPerPerson),
     cancelKind: cancel.kind,
     cancelHours: cancel.kind === "until" ? String(cancel.hours) : "24",
   };
@@ -101,20 +99,45 @@ const questionOf = ({ id, kind, label, required, min, max, options }: QuestionDr
   ...(kind === "choice" && { options: options.split("\n").filter((line) => !isEmpty(line)) }),
 });
 
+const LIMITS = ["bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek", "mostTogether"] as const;
+export type Limit = (typeof LIMITS)[number];
+/** What most owners never set, so it stands behind "more". */
+export type MoreRule = "mode" | "requireLoginToBook" | Limit;
+
+/** Those a calendar can have. With a plan people book its tables, and nobody approves that. */
+export const moreRules = (hasPlan: boolean): readonly MoreRule[] =>
+  hasPlan ? ["requireLoginToBook", ...LIMITS] : ["mode", "requireLoginToBook", ...LIMITS.filter((name) => name !== "mostTogether")];
+
+/** Those that are not as on a new calendar. A rule that is set is never hidden, and one that could not be read has to be checked. */
+export function shownFromStart(record: Pick<BookableRecord, "bookingMode" | "requireLoginToBook" | "rules" | "rulesUnread" | "floor">): readonly MoreRule[] {
+  const isSet = (name: MoreRule): boolean => {
+    switch (name) {
+      case "mode":
+        return record.bookingMode !== "instant";
+      case "requireLoginToBook":
+        return !record.requireLoginToBook;
+      default:
+        return record.rules[name] !== DEFAULT_RULES[name];
+    }
+  };
+  return moreRules(record.floor !== null).filter((name) => record.rulesUnread || isSet(name));
+}
+
 /**
- * The change to save. A field that is not shown is left out, so nothing in it can stand in the way. One
- * that needs a number and has none gets NaN, which the schema refuses at the field.
+ * What to save. A field that is not shown is left out: nothing in it can stand in the way, and a rule
+ * set meanwhile, by an assistant, is not taken away unseen. A field that needs a number and has none
+ * gets NaN, which the schema refuses at the field.
  */
-export const changeOf = (draft: RulesDraft, hasPlan: boolean) => ({
-  ...(draft.mode === "soon" && { askWithinHours: typedNumber(draft.askWithinHours) }),
-  ahead: draft.aheadKind === "days" ? { kind: "days", days: typedNumber(draft.aheadDays) } : { kind: "dates", from: draft.aheadFrom, to: draft.aheadTo },
-  noticeMinutes: isEmpty(draft.notice) ? 0 : typedNumber(draft.notice) * NOTICE_UNITS[draft.noticeUnit],
-  email: draft.email,
-  questions: draft.questions.map(questionOf),
-  bookingsPerPerson: limitIn(draft.bookingsPerPerson),
-  bookingsPerDay: limitIn(draft.bookingsPerDay),
-  bookingsPerWeek: limitIn(draft.bookingsPerWeek),
-  ...(hasPlan && { mostTogether: limitIn(draft.mostTogether) }),
-  holdsPerPerson: typedNumber(draft.holdsPerPerson),
-  cancel: draft.cancelKind === "until" ? { kind: "until", hours: typedNumber(draft.cancelHours) } : { kind: draft.cancelKind },
+export const changeOf = (draft: RulesDraft, shown: readonly MoreRule[]) => ({
+  ...(shown.includes("mode") && { mode: draft.mode }),
+  ...(shown.includes("requireLoginToBook") && { requireLoginToBook: draft.requireLoginToBook }),
+  change: {
+    ...(shown.includes("mode") && draft.mode === "soon" && { askWithinHours: typedNumber(draft.askWithinHours) }),
+    ahead: draft.aheadKind === "days" ? { kind: "days", days: typedNumber(draft.aheadDays) } : { kind: "dates", from: draft.aheadFrom, to: draft.aheadTo },
+    noticeMinutes: isEmpty(draft.notice) ? 0 : typedNumber(draft.notice) * NOTICE_UNITS[draft.noticeUnit],
+    cancel: draft.cancelKind === "until" ? { kind: "until", hours: typedNumber(draft.cancelHours) } : { kind: draft.cancelKind },
+    email: draft.email,
+    questions: draft.questions.map(questionOf),
+    ...Object.fromEntries(LIMITS.filter((name) => shown.includes(name)).map((name) => [name, limitIn(draft[name])])),
+  },
 });

@@ -117,12 +117,12 @@ describe("each rule at its limit, one below and one above", () => {
     expect(held.ok && (await commitHold(f, "a", held.value.holdId, "Owner", null, OWNER)).ok).toBe(true);
   });
 
-  test("open holds on one calendar, below the site's own limit", async () => {
-    const { hold } = setup({ one: { holdsPerPerson: 1 }, two: {} });
-    expect((await hold("one", MON, ANNA)).ok).toBe(true);
-    expect(await hold("one", MON + HOUR, ANNA)).toMatchObject({ ok: false, error: expect.stringContaining("holding 1 time here") });
-    expect((await hold("two", MON, ANNA)).ok).toBe(true);
-    expect(await hold("two", MON + HOUR, ANNA)).toMatchObject({ ok: false, error: expect.stringContaining("already holding 2 times") });
+  test("two open holds on the whole site, on one calendar or on two", async () => {
+    const { hold } = setup({ one: {}, two: {} });
+    const [bea, tooMany] = [person(1), { ok: false, error: expect.stringContaining("already holding 2 times") }];
+    expect((await hold("one", MON, ANNA)).ok && (await hold("one", MON + HOUR, ANNA)).ok).toBe(true);
+    expect((await hold("one", MON + 2 * HOUR, bea)).ok && (await hold("two", MON, bea)).ok).toBe(true);
+    for (const who of [ANNA, bea]) for (const id of ["one", "two"]) expect(await hold(id, MON + 5 * HOUR, who)).toMatchObject(tooMany);
   });
 });
 

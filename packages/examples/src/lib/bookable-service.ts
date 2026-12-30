@@ -14,7 +14,6 @@ import {
   needsAccount,
   needsApproval,
   openingOf,
-  plural,
   timeRefusal,
   type CancelRule,
   type Opening,
@@ -26,7 +25,7 @@ import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { describeInstant } from "./describe-time";
 import { mostTogetherAt } from "./floor-plan";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
-import type { HoldLimits, OpenHold, OpenHolds } from "./open-holds";
+import type { OpenHold, OpenHolds } from "./open-holds";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
 import type { Slot } from "./slots";
@@ -235,16 +234,15 @@ export const ownsAll = (registry: Pick<BookableRegistry, "ownerOf">, ids: readon
   account !== null && ids.every((id) => registry.ownerOf(id) === account);
 
 /** What a hold that is one too many is answered with. */
-function holdLimitRefusal(calendar: BookableRecord, { why, freeAt }: Extract<ReturnType<OpenHolds["open"]>, { ok: false }>, now: number): Refusal {
-  const minutes = Math.max(1, Math.ceil((freeAt - now) / 60_000));
-  const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
-  switch (why) {
-    case "site":
+function holdLimitRefusal(refused: Extract<ReturnType<OpenHolds["open"]>, { ok: false }>, now: number): Refusal {
+  switch (refused.why) {
+    case "site": {
+      const minutes = Math.max(1, Math.ceil((refused.freeAt - now) / 60_000));
+      const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
       return { ok: false, error: `You are already holding ${CEILINGS.holdsPerAccount} times. Book one or go back from it, or try again in ${wait}.` };
-    case "calendar":
-      return { ok: false, error: `You are already holding ${plural(calendar.rules.holdsPerPerson, "time")} here, the most one person can. Book it or go back from it, or try again in ${wait}.` };
+    }
     case "together":
-      return { ok: false, error: `One person can hold ${isPlace(calendar) ? mostTogetherAt(calendar) : 1} here at a time, counting what you already hold. Pick fewer, or ask the owner.` };
+      return { ok: false, error: `One person can hold ${refused.most} here at a time, counting what you already hold. Pick fewer, or ask the owner.` };
   }
 }
 
@@ -261,9 +259,9 @@ const openWithinLimits = (deps: LimitedHoldDeps, calendarId: string, hold: OpenH
       const refused = await limitRefusal(deps, calendar, hold, nowOf(deps)).catch(() => NOT_CHECKED);
       if (refused) return refused;
     }
-    const limits: HoldLimits = { ids: resourceIdsOf(calendar), holds: calendar.rules.holdsPerPerson, together: isPlace(calendar) ? mostTogetherAt(calendar) : null };
-    const opened = deps.openHolds.open(hold, isOwner ? undefined : limits);
-    return opened.ok ? opened : holdLimitRefusal(calendar, opened, nowOf(deps));
+    const plan = !isOwner && isPlace(calendar) ? { ids: resourceIdsOf(calendar), together: mostTogetherAt(calendar) } : undefined;
+    const opened = deps.openHolds.open(hold, plan);
+    return opened.ok ? opened : holdLimitRefusal(opened, nowOf(deps));
   });
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_RULES, changeRules, type BookingRules } from "@open-deltat/examples/lib/booking-rules";
-import { changeOf, draftOf, newQuestion, type RulesDraft } from "./rules-draft";
+import { changeOf, draftOf, moreRules, newQuestion, shownFromStart, type RulesDraft } from "./rules-draft";
 
 // What the owner's form shows and what it sends. The form is right when saving it untouched changes
 // nothing, whatever the rules are, and when the schema's refusals land on the fields it has.
@@ -12,7 +12,7 @@ const record = (rules: Partial<BookingRules> = {}, bookingMode: "instant" | "req
 });
 const NOW = Date.UTC(2036, 0, 5, 8);
 const saved = (from: ReturnType<typeof record>, edit: Partial<RulesDraft> = {}, hasPlan = false) =>
-  changeRules({ rules: from.rules, timezone: "Europe/Berlin", week: { 1: [{ start: "09:00", end: "17:00" }] }, slotMinutes: 60, turnoverMinutes: 0 }, changeOf({ ...draftOf(from), ...edit }, hasPlan), NOW);
+  changeRules({ rules: from.rules, timezone: "Europe/Berlin", week: { 1: [{ start: "09:00", end: "17:00" }] }, slotMinutes: 60, turnoverMinutes: 0 }, changeOf({ ...draftOf(from), ...edit }, moreRules(hasPlan)).change, NOW);
 
 const EVERYTHING: Partial<BookingRules> = {
   ahead: { kind: "dates", from: "2036-06-01", to: "2036-08-31" },
@@ -23,7 +23,6 @@ const EVERYTHING: Partial<BookingRules> = {
   bookingsPerDay: 8,
   bookingsPerWeek: 30,
   mostTogether: 6,
-  holdsPerPerson: 1,
   cancel: { kind: "until", hours: 12 },
   questions: [
     { id: "q_1", kind: "short_text", label: "Club", required: true },
@@ -41,6 +40,38 @@ describe("saving without touching anything changes nothing", () => {
   ])("%s", (_, from) => {
     expect(saved(from, {}, true)).toEqual({ ok: true, value: from.rules });
     expect(saved(from, {}, false)).toEqual({ ok: true, value: from.rules });
+  });
+});
+
+describe('what stands behind "more"', () => {
+  const NEW = { bookingMode: "instant", requireLoginToBook: true, rules: DEFAULT_RULES, rulesUnread: false, floor: null } as const;
+  const PLAN = { width: 10, height: 10, items: [], shapes: [], revision: 1 };
+
+  test("all of it on a new calendar, and only what the calendar can have", () => {
+    expect(shownFromStart(NEW)).toEqual([]);
+    expect(shownFromStart({ ...NEW, floor: PLAN })).toEqual([]);
+    expect(moreRules(false)).toEqual(["mode", "requireLoginToBook", "bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek"]);
+    expect(moreRules(true)).toEqual(["requireLoginToBook", "bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek", "mostTogether"]);
+  });
+
+  test("a rule that is set is not behind it", () => {
+    expect(shownFromStart({ ...NEW, bookingMode: "soon" })).toEqual(["mode"]);
+    expect(shownFromStart({ ...NEW, requireLoginToBook: false })).toEqual(["requireLoginToBook"]);
+    for (const name of ["bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek"] as const) {
+      expect(shownFromStart({ ...NEW, rules: { ...DEFAULT_RULES, [name]: 3 } })).toEqual([name]);
+    }
+    expect(shownFromStart({ ...NEW, floor: PLAN, rules: { ...DEFAULT_RULES, mostTogether: 1 } })).toEqual(["mostTogether"]);
+  });
+
+  test("nothing is, once a rule could not be read, because the owner has to check all of them", () => {
+    expect(shownFromStart({ ...NEW, rulesUnread: true })).toEqual(moreRules(false));
+  });
+
+  test("a rule that is not shown is not sent, so saving takes nothing away that was set meanwhile", () => {
+    const sent = changeOf(draftOf(NEW), ["bookingsPerDay"]);
+    expect(sent).toEqual({ change: expect.any(Object) });
+    expect(Object.keys(sent.change).toSorted()).toEqual(["ahead", "bookingsPerDay", "cancel", "email", "noticeMinutes", "questions"]);
+    expect(changeOf(draftOf(NEW), moreRules(false))).toMatchObject({ mode: "instant", requireLoginToBook: true });
   });
 });
 
@@ -66,7 +97,6 @@ describe("what is typed", () => {
       ["bookingsPerDay", "1.5"],
       ["bookingsPerWeek", "0"],
       ["mostTogether", "11"],
-      ["holdsPerPerson", "3"],
     ] as const) expect(saved(record(), { [field]: typed }, true)).toMatchObject({ ok: false, fields: { [field]: expect.any(String) } });
     expect(saved(record(), { aheadDays: "366" })).toMatchObject({ ok: false, fields: { "ahead.days": expect.stringContaining("limit of this site") } });
   });

@@ -62,7 +62,6 @@ describe("what an owner can set", () => {
   const numbers = [
     ["mostTogether", 1, CEILINGS.together],
     ["bookingsPerPerson", 1, CEILINGS.count],
-    ["holdsPerPerson", 1, CEILINGS.holdsPerAccount],
     ["noticeMinutes", 0, CEILINGS.noticeDays * 1_440],
     ["bookingsPerDay", 1, CEILINGS.count],
     ["bookingsPerWeek", 1, CEILINGS.count],
