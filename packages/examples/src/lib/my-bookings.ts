@@ -121,6 +121,9 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   if (refund === "not_paid" && !gone) return failed;
 
   if (details.source === "meeting_request") deps.meetings.bookingCancelled(bookingId);
+  // Another cancel got there first and may not have come to the rows yet. Taking them now would leave
+  // the owner untold: it would find them gone, and this one does not know the time to tell.
+  if (!booking && refund === "not_paid") return { ok: true, value: null };
   // Last, because the rows are what lets the account try again. Whoever removes the row of the lowest
   // id tells the owner, so that two cancels of the same group agree on who it is. A paid one's rows may
   // have gone with the refund already.

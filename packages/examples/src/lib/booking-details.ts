@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { listFile } from "./move-files";
+import { listFile, type StoreFile } from "./move-files";
 import { storedRows } from "./stored-rows";
 
 /**
@@ -227,9 +227,22 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
-export const bookingDetailsFile = listFile("rows", "bookingId", { by: ["calendarId", "account"] });
+const listed = listFile("rows", "bookingId", { by: ["calendarId", "account"] });
+/**
+ * A row this version cannot read was written by a newer one, before a rollback. It is shown to nobody
+ * and stays as it is, because the newer version comes back for it. Where a file has the same booking
+ * twice, the last one counts, and that is the one that can be read.
+ */
+export const bookingDetailsFile: StoreFile = {
+  ...listed,
+  rowsOf(file) {
+    const { read = [], unread = [] } = Object.groupBy(listed.rowsOf(file), ([, row]) => (isDetails(row) ? "read" : "unread"));
+    return [...unread, ...read];
+  },
+};
 
-const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const emailIn = (row: unknown): unknown => (typeof row === "object" && row !== null && "email" in row ? row.email : undefined);
 
 export function openBookingDetailsStore(
   path: string,
@@ -247,7 +260,10 @@ export function openBookingDetailsStore(
     async put(...details) {
       const added = details.filter((d) => !rows.get(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
-      if (added.length > 0 && rows.count() + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      const isFull = (stored: number) => stored + added.length > most;
+      // Those that cannot be read don't count: after a rollback nobody could book otherwise. All rows are
+      // read to know that, so only where it matters.
+      if (added.length > 0 && isFull(rows.count()) && isFull(rows.all().length)) throw new DetailsFull(`no room for ${added.length} more booking details`);
       rows.change(details.map((d) => [d.bookingId, d]));
     },
     async get(bookingId) {
@@ -272,11 +288,14 @@ export function openBookingDetailsStore(
     },
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
-      const theirs = rows.all().filter((d) => sameEmail(d.email, match.email));
-      rows.change(
-        theirs.filter((d) => d.oldEntry).map((d) => [d.bookingId, { ...d, name: "Text deleted", email: null, note: null }]),
-        theirs.filter((d) => !d.oldEntry).map((d) => d.bookingId)
-      );
+      // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
+      const theirs = rows.asWritten().filter(([, row]) => {
+        const email = emailIn(row);
+        return typeof email === "string" && sameEmail(email, match.email);
+      });
+      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...row, account: row.account ?? null, name: "Text deleted", email: null, note: null }] as const] : []));
+      const keptIds = new Set(kept.map(([id]) => id));
+      rows.change(kept, theirs.map(([id]) => id).filter((id) => !keptIds.has(id)));
       return theirs.length;
     },
     async sweep(liveIds) {

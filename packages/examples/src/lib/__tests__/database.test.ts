@@ -48,6 +48,19 @@ test("what was confirmed is there after the process was killed", async () => {
   expect(confirmed.filter((id) => !there.has(id))).toEqual([]);
 }, 30_000);
 
+test("a process that died while it had the database to itself holds nobody up, and what it had not finished is not there", async () => {
+  const path = join(folder(), "details.json");
+  const store = openBookingDetailsStore(path, { now: () => 1 });
+  await store.put(booking("b1"));
+  const holder = other(path, `const { openDatabase } = await import(lib + "/database.ts"); const store = openBookingDetailsStore(path); openDatabase(require("node:path").dirname(path)).inOneGo(() => { require("node:fs").writeSync(1, "has it"); for (;;) Bun.sleepSync(1000); });`);
+  const { value } = await holder.stdout.getReader().read();
+  expect(new TextDecoder().decode(value)).toBe("has it");
+  holder.kill(9);
+  await holder.exited;
+  await store.put(booking("b2"));
+  expect((await openBookingDetailsStore(path, { now: () => 1 }).forCalendar("cal1")).map((d) => d.bookingId)).toEqual(["b1", "b2"]);
+});
+
 test("somebody who was deleted is not on the disk any more once the database was tidied up", async () => {
   const dir = folder();
   const store = openBookingDetailsStore(join(dir, "details.json"), { now: () => 1 });

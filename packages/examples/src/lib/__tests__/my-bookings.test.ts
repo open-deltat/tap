@@ -136,6 +136,21 @@ describe("cancelling a booking", () => {
     expect(notices).toHaveLength(1);
   });
 
+  test("a second cancel that comes when the booking is just gone does not keep the owner from being told", async () => {
+    const { booked, deps, details, notices } = setup();
+    await booked("b", ANNA);
+    const interrupted: MyBookingsDeps["cancelling"] = {
+      cancel: async (bookings) => {
+        const gone = await deps.cancelling.cancel(bookings);
+        expect(await cancelMyBooking(deps, ANNA, "b")).toEqual({ ok: true, value: null });
+        return gone;
+      },
+    };
+    expect(await cancelMyBooking({ ...deps, cancelling: interrupted }, ANNA, "b")).toEqual({ ok: true, value: null });
+    expect(notices.map((n) => n.kind)).toEqual(["booking_cancelled"]);
+    expect(await details.get("b")).toBeUndefined();
+  });
+
   test("a lost reply is not reported as a failure when the cancel went through", async () => {
     const { booked, deps, state, notices } = setup();
     await booked("b", ANNA);

@@ -1,14 +1,11 @@
+import { dateRangeInZone } from "@open-deltat/examples/builder/schedule";
 import { timesIn, type Timetable } from "@open-deltat/examples/lib/offered-times";
 import type { Slot } from "./slots";
 
 /** A day in the calendar's own time zone, as YYYY-MM-DD. Sorts as text in date order. */
 export type DayKey = string;
 
-export function dayKeyIn(ms: number, timeZone: string): DayKey {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(ms);
-  const part = (type: "year" | "month" | "day") => parts.find((p) => p.type === type)?.value ?? "";
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
+export const dayKeyIn = (ms: number, timeZone: string): DayKey => dateRangeInZone(ms, timeZone, 0).fromDate;
 
 /** What getPublicOpenTime reads. */
 interface Open {

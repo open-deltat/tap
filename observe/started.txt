@@ -1,0 +1,10 @@
+
+The dashboard:   http://localhost:3070
+
+Something to look at, thrown away afterwards (needs `cd demo && bun run build` once):
+  DELTAT_BIN=/path/to/deltat bun run observe:load
+
+Or your own Δt and site. Start Δt with DELTAT_METRICS_PORT=5672, and the site with
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+
+Stop it, and forget what it measured:   bun run observe:stop

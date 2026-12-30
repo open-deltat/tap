@@ -1,4 +1,4 @@
-import type { Database } from "./database";
+import type { Database, Entry } from "./database";
 import { databaseOf, moveFiles, storeName, type StoreFile } from "./move-files";
 
 /** The part of the database that is one store's. `path` is where the store had its JSON file. */
@@ -39,6 +39,8 @@ export function openTable(path: string, file: StoreFile): Table {
 export interface StoredRows<V> {
   get(id: string): V | undefined;
   all(): V[];
+  /** Every row as it was written, also those that this version cannot read. */
+  asWritten(): readonly Entry[];
   /** The rows whose `field` is one of `values`. */
   where(field: string, values: readonly string[]): V[];
   /** What is stored in `field`, each once, as it was written and not as `read` makes it. */
@@ -51,9 +53,11 @@ export interface StoredRows<V> {
 export function storedRows<V>(path: string, file: StoreFile, read: (row: unknown) => V | null): StoredRows<V> {
   const table = openTable(path, file);
   const readable = (rows: readonly (readonly [string, unknown])[]) => rows.flatMap(([, row]) => read(row) ?? []);
+  const asWritten = () => table.ask((database, name) => database.all(name), []);
   return {
     get: (id) => read(table.ask((database, name) => database.get(name, id), undefined)) ?? undefined,
-    all: () => readable(table.ask((database, name) => database.all(name), [])),
+    all: () => readable(asWritten()),
+    asWritten,
     where: (field, values) => readable(table.ask((database, name) => database.where(name, field, values), [])),
     valuesOf: (field) => table.ask((database, name) => database.valuesOf(name, field), []),
     count: () => table.ask((database, name) => database.count(name), 0),

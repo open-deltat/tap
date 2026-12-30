@@ -33,6 +33,11 @@ cd calendar && bunx tsc --noEmit         # calendar app typechecks
 
 CI runs `bun test` and the SDK build on every push and pull request.
 
+## Where the time goes
+
+`bun run observe` starts a dashboard on your computer with every round trip from TAP to Δt, how many a
+page makes and the steps of the slowest requests. How to use it: [observe/README.md](observe/README.md).
+
 ## Pull requests
 
 - One logical change per PR; keep the diff focused.
