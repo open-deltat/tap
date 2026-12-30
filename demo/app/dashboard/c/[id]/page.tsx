@@ -12,19 +12,12 @@ import { ShareLinks } from "@/components/dashboard/share-links";
 import { BookingAccess } from "@/components/dashboard/booking-access";
 import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
+import { SearchListing } from "@/components/dashboard/search-listing";
+import { formatPrice } from "@/components/booking/price";
 import { AmbientBackground } from "@/components/ambient-background";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
 export const metadata = { title: "Manage calendar" };
-
-function formatPrice(cents: number | null, currency: string): string {
-  if (cents === null) return "Free";
-  try {
-    return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
-  } catch {
-    return `${(cents / 100).toFixed(2)} ${currency}`;
-  }
-}
 
 export default async function ManageCalendarPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -115,6 +108,10 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Who can book</h3>
             <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
+          </div>
+          <div className="flex flex-col gap-2 border-t pt-6">
+            <h3 className="text-sm font-medium">Search</h3>
+            <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} />
           </div>
           <p className="text-muted-foreground border-t pt-6 text-sm">
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your

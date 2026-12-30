@@ -24,6 +24,7 @@ describe("creating a calendar", () => {
       capacity: 1,
       bufferMinutes: 0,
       display: "appointments",
+      listing: null, // in search only once the owner says so
       bookingLink: `${BOOKING_BASE}/b/${made.id}`,
       week: DEFAULT_WEEK,
       createdAt: made.createdAt,
@@ -144,6 +145,7 @@ describe("listing calendars", () => {
         capacity: 1,
         bufferMinutes: 0,
         display: "appointments",
+        listing: null,
         bookingLink: `${BOOKING_BASE}/b/cal1`,
         week: {},
         createdAt: expect.any(Number),

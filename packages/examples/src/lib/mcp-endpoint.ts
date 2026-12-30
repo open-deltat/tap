@@ -6,6 +6,7 @@ import type { MyCalendarsService } from "./my-calendars";
 import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
 import { createMeetingsMcpServer, type CalendarLookup } from "./meetings-mcp";
+import type { CalendarSearch } from "./search-mcp";
 
 // The hosted MCP endpoint (`/mcp`), as a plain Request -> Response function so it runs the same in a
 // Next route handler, under Bun.serve, or in a test. OAuth 2.1 resource server per the MCP spec: a
@@ -25,6 +26,10 @@ export interface McpEndpointDeps {
   /** The caller's own calendars: listing and creating them (creating happens only here). */
   calendars: MyCalendarsService;
   calendarOf: CalendarLookup;
+  /** The site's search, asked as this caller. */
+  searchFor: (principalId: string) => CalendarSearch;
+  /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
+  bookingBase: string | null;
   /** The caller's name and email for a request, from the identity provider, with the caller's own token. */
   contactFor: (token: string, principal: VerifiedPrincipal) => Promise<RequestContact | null>;
   limiter: RateLimiter;
@@ -67,7 +72,9 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     { principalId: principal.principalId, contact: () => deps.contactFor(token, principal) },
     deps.calendarOf,
     deps.passes,
-    deps.calendars
+    deps.calendars,
+    deps.searchFor(principal.principalId),
+    deps.bookingBase
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);

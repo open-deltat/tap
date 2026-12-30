@@ -6,6 +6,7 @@ import { Toaster } from "@open-deltat/examples/components/ui/sonner";
 import { NavHeader } from "@/components/nav-header";
 import { authEnabled, getDisplayProfile } from "@open-deltat/examples/lib/auth-session";
 import { JsonLd } from "@/components/json-ld";
+import { ANALYTICS_FILTER, ANALYTICS_FILTER_SCRIPT } from "@/lib/analytics";
 import { SITE, TITLE_TEMPLATE, organizationLd, websiteLd, softwareApplicationLd } from "@/lib/seo";
 import "./globals.css";
 
@@ -95,11 +96,17 @@ export default async function RootLayout({
         </ThemeProvider>
         <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />
         {process.env.NODE_ENV === "production" && (
-          <Script
-            defer
-            src="https://analytics.sorzel.com/script.js"
-            data-website-id="5a86f917-86a6-415d-a1d8-04a0fc5ec458"
-          />
+          <>
+            <Script id="analytics-filter" strategy="beforeInteractive">
+              {ANALYTICS_FILTER_SCRIPT}
+            </Script>
+            <Script
+              defer
+              src="https://analytics.sorzel.com/script.js"
+              data-website-id="5a86f917-86a6-415d-a1d8-04a0fc5ec458"
+              data-before-send={ANALYTICS_FILTER}
+            />
+          </>
         )}
       </body>
     </html>

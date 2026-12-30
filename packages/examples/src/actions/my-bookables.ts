@@ -7,6 +7,7 @@ import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
+import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
 import { getSessionPrincipal } from "../lib/auth-session";
 
@@ -67,6 +68,24 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   const updated = publicRegistry.updateOwned(id, o, { bookingMode: mode });
   if (!updated) return { ok: false, error: "You do not own this calendar." };
   return { ok: true, value: updated };
+}
+
+/** Let search find the calendar: what it is, the words for its place, and where that is (a city or coordinates). */
+export async function listCalendarInSearch(
+  id: string,
+  input: { kind: string; place: string; where: string }
+): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  const at = placeFrom(input.where);
+  if (!at) return { ok: false, error: PLACE_NOT_KNOWN };
+  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: { kind: input.kind, place: input.place, lat: at.lat, lon: at.lon } });
+}
+
+export async function removeCalendarFromSearch(id: string): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: null });
 }
 
 export async function renameCalendar(id: string, name: string): Promise<Outcome<BookableRecord>> {

@@ -13,6 +13,7 @@ import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
 import { createHoldBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
+import { slotReadStart } from "../lib/slots";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
@@ -45,11 +46,12 @@ export async function getPublicSlots(
 /**
  * Free time from now to the end of the horizon open hours are written for, in one read: the booking
  * page derives both its open days and each day's slots from it. One day past the horizon, because
- * the horizon's last day is a whole day in the calendar's zone.
+ * the horizon's last day is a whole day in the calendar's zone. It starts before now so that the
+ * slots fall where search finds them (slotReadStart); the page drops the ones already past.
  */
 export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; spans: AvailabilitySlot[] }> {
   const now = Date.now();
-  const spans = await service.listSlots(deps, id, now, now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
+  const spans = await service.listSlots(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
   return { horizonDays: service.HORIZON_DAYS, spans };
 }
 

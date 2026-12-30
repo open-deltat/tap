@@ -6,6 +6,7 @@ import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, normalizeBookableName } from "./public-bookables";
 import { dateRangeInZone, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
+import { checkListing, type ListingInput } from "./listings";
 import {
   HORIZON_DAYS,
   ALLOWED_SLOT_MINUTES,
@@ -278,6 +279,23 @@ export async function setOwnedCalendarShape(
     bufferAfter: input.bufferMinutes ? input.bufferMinutes * 60_000 : null,
   });
   return { ok: true, value: null };
+}
+
+/**
+ * Let search find the calendar, or take it out again with null. Only this calendar and only its
+ * owner: nothing else the owner has becomes findable with it (VIS-14).
+ */
+export function setOwnedCalendarListing(
+  deps: Pick<OwnedDeps, "registry">,
+  input: { id: string; owner: string; listing: ListingInput | null }
+): Outcome<BookableRecord> {
+  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
+    return { ok: false, error: "You do not own this calendar." };
+  }
+  const listing = input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
+  if (!listing.ok) return listing;
+  const updated = deps.registry.updateOwned(input.id, input.owner, { listing: listing.value });
+  return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
 }
 
 /** Cancel one booking on a calendar the caller owns. */

@@ -4,6 +4,8 @@ import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
+import { geoGrid, type LatLon } from "./geo-grid";
+import { isListing, type Listing } from "./listings";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -43,6 +45,8 @@ export interface BookableRecord {
   readonly bookingMode: BookingMode;
   /** How its public booking page looks (calendar-displays.ts). */
   readonly display: Display;
+  /** What and where it is, once its owner lets search find it. null: only people with its link do. */
+  readonly listing: Listing | null;
 }
 
 export const BOOKING_MODES = ["instant", "request"] as const;
@@ -54,7 +58,7 @@ export const isBookingMode = (value: unknown): value is BookingMode =>
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -73,11 +77,19 @@ interface StoredRecord
    * rather than failing the shape check, which would drop the whole calendar.
    */
   readonly display?: unknown;
+  /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
+  readonly listing?: unknown;
 }
 
 interface RegistryFile {
   readonly version: 1;
   readonly records: readonly StoredRecord[];
+}
+
+export interface ListedNear {
+  readonly record: BookableRecord;
+  readonly listing: Listing;
+  readonly km: number;
 }
 
 export interface BookableRegistry {
@@ -99,6 +111,8 @@ export interface BookableRegistry {
   list(): BookableRecord[];
   /** Every bookable a signed-in principal created, newest first. */
   listOwned(owner: string): BookableRecord[];
+  /** The calendars their owners listed for search within `km` of a point, nearest first. */
+  listedNear(center: LatLon, km: number): ListedNear[];
   /** The record if this principal owns it, otherwise undefined. Authorization for owned calendars. */
   authorizeOwner(id: string, owner: string): BookableRecord | undefined;
   /** Owner-gated update of the presentation fields. Returns the updated record, or undefined if not owned. */
@@ -114,6 +128,8 @@ export interface BookableRegistry {
       requireLoginToBook?: boolean;
       bookingMode?: BookingMode;
       display?: Display;
+      /** null takes the calendar out of search and deletes its place. */
+      listing?: Listing | null;
     }
   ): BookableRecord | undefined;
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
@@ -174,6 +190,7 @@ function toPublic({
   requireLoginToBook,
   bookingMode,
   display,
+  listing,
   ...record
 }: StoredRecord): BookableRecord {
   return {
@@ -185,6 +202,7 @@ function toPublic({
     requireLoginToBook: requireLoginToBook ?? true,
     bookingMode: bookingMode ?? "instant",
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
+    listing: isListing(listing) ? listing : null,
   };
 }
 
@@ -199,9 +217,16 @@ export function openBookableRegistry(
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
   const records = loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
 
+  // The map squares search looks in, built from the records on the first search after a change. Every
+  // change ends in flush(), which drops them, so they can never disagree with the records.
+  const listedGrid = () =>
+    geoGrid([...records.values()].flatMap(({ id, listing }) => (isListing(listing) ? [{ id, lat: listing.lat, lon: listing.lon }] : [])));
+  const map: { grid: ReturnType<typeof listedGrid> | null } = { grid: null };
+
   // Write to a sibling then rename. A crash during a direct writeFileSync truncates the file first,
   // which would lose every bookable at once rather than the one being written.
   const flush = (): void => {
+    map.grid = null;
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;
@@ -263,6 +288,15 @@ export function openBookableRegistry(
         .map(toPublic);
     },
 
+    listedNear(center, km) {
+      const grid = (map.grid ??= listedGrid());
+      return grid.near(center, km).flatMap(({ item, km }) => {
+        const stored = records.get(item.id);
+        const record = stored && toPublic(stored);
+        return record?.listing ? [{ record, listing: record.listing, km }] : [];
+      });
+    },
+
     authorizeOwner(id, owner) {
       const record = records.get(id);
       return record && record.owner === owner ? toPublic(record) : undefined;
@@ -281,6 +315,7 @@ export function openBookableRegistry(
         ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
         ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
         ...(patch.display !== undefined && { display: patch.display }),
+        ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
       };
       records.set(id, updated);
       flush();
