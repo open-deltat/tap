@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Outcome } from "./bookable-service";
-import { MAX_RANGE_KM, MAX_SEARCH_DAYS, SearchInput, type SearchHit, type SearchResult } from "./calendar-search";
+import { MAX_RANGE_KM, MAX_SEARCH_DAYS, SearchInput, type FreeSpots, type SearchHit, type SearchResult, type Spot } from "./calendar-search";
 import { KIND_FILTERS } from "./listings";
 import { describeSpan } from "./meeting-request-service";
 import type { HitElsewhere } from "./network-search";
@@ -22,6 +22,17 @@ const refused = (message: string) => ({
 const money = (cents: number | null, currency: string) => (cents ? `${(cents / 100).toFixed(2)} ${currency}` : "free");
 
 function describeHit(hit: SearchHit, bookingBase: string | null) {
+  const describeSpot = (spot: Spot) => ({
+    calendar_id: spot.id,
+    written_by_owner: spot.name,
+    people: spot.people,
+    price: money(spot.priceCents, hit.currency),
+    booking_link: bookingBase ? `${bookingBase}/b/${spot.id}` : null,
+  });
+  const describeSpots = (spots: FreeSpots) =>
+    spots.kind === "each"
+      ? { free_tables_or_seats: spots.free, smallest_that_fit: spots.first.map(describeSpot) }
+      : { no_single_one_is_large_enough: true, enough_together: spots.spots.map(describeSpot) };
   return {
     calendar_id: hit.id,
     written_by_owner: { name: hit.name, place: hit.place },
@@ -34,16 +45,7 @@ function describeHit(hit: SearchHit, bookingBase: string | null) {
       start: new Date(s.start).toISOString(),
       end: new Date(s.end).toISOString(),
       when: describeSpan(s.start, s.end, hit.timezone),
-      ...(s.spots && {
-        free_tables_or_seats: s.spots.free,
-        smallest_that_fit: s.spots.first.map((spot) => ({
-          calendar_id: spot.id,
-          written_by_owner: spot.name,
-          people: spot.people,
-          price: money(spot.priceCents, hit.currency),
-          booking_link: bookingBase ? `${bookingBase}/b/${spot.id}` : null,
-        })),
-      }),
+      ...(s.spots && describeSpots(s.spots)),
     })),
     more_free_times: hit.moreSlots,
     how_to_book: hit.takesRequests
@@ -53,10 +55,10 @@ function describeHit(hit: SearchHit, bookingBase: string | null) {
   };
 }
 
-function nextStepThere({ listing }: HitElsewhere): string {
+function nextStepThere({ listing, slots }: HitElsewhere): string {
   if (listing.takesRequests) return "call request_meeting there";
   const book = "then book_held_time once they agree to what it answers";
-  if (listing.people !== null) return `call find_free_times there with this calendar_id, which names its tables or seats and their prices, then hold_time with the names they choose, ${book}`;
+  if (slots.some((s) => s.people !== null)) return `call find_free_times there with this calendar_id, which names its tables or seats and their prices, then hold_time with the names they choose, ${book}`;
   return `call hold_time there with this calendar_id, a start and price_cents as expected_price_cents, ${book}`;
 }
 
@@ -75,7 +77,11 @@ function describeElsewhere(hit: HitElsewhere) {
     slot_minutes: listing.slotMinutes,
     timezone: listing.timezone,
     free_as_of: new Date(listing.signedAt).toISOString(),
-    free: hit.slots.map((s) => ({ start: new Date(s.start).toISOString(), when: describeSpan(s.start, s.end, listing.timezone) })),
+    free: hit.slots.map((s) => ({
+      start: new Date(s.start).toISOString(),
+      when: describeSpan(s.start, s.end, listing.timezone),
+      ...(s.people !== null && { room_for_people: s.people }),
+    })),
     more_free_times: hit.moreSlots,
     how_to_book: [
       "Not on this server, so no tool here can hold or book it. Say whose server it is and which website links to it, then give the person the booking_link.",
@@ -101,7 +107,7 @@ export function registerSearchTool(server: McpServer, search: CalendarSearch, bo
         longitude: z.number().describe("Where to search, e.g. 6.96 for Cologne"),
         within_km: z.number().optional().describe(`How far around, up to ${MAX_RANGE_KM}. Defaults to 10`),
         kind: z.enum(KIND_FILTERS).optional().describe("What: one kind, or a whole group such as sport. Leave out for anything"),
-        people: z.number().optional().describe("How many people one table has to be for, e.g. 4. Only places with a floor plan say; others are returned as well"),
+        people: z.number().optional().describe("How many people there has to be room for, e.g. 4: at one table, or else at several booked together, which enough_together names. room_for_people is that number for a place on another server. Only places with a floor plan say; others are returned as well"),
         day: z.string().optional().describe("The first day, YYYY-MM-DD. Defaults to today at the calendar"),
         days: z.number().optional().describe(`How many days from there, up to ${MAX_SEARCH_DAYS}. Defaults to 1`),
         from: z.string().optional().describe("Earliest start each day, HH:MM. Defaults to 00:00"),

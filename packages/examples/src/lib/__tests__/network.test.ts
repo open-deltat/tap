@@ -22,8 +22,8 @@ const otherKey = await openSigningKey(tmpPath("network-other-key"));
 
 const listing = (change: Partial<NetworkListing> = {}): NetworkListing => ({
   address: BOOK, id: "court1", name: "Court 1", place: "Tennis club, Cologne", kind: "sport/tennis-court", lat: 50.94, lon: 6.96, timezone: "Europe/Berlin", slotMinutes: 60,
-  priceCents: 2400, pricesDiffer: false, currency: "EUR", people: null, takesRequests: false, website: CLUB, owner: "owner-a", signedAt: NOW, expires: NOW + GOOD_FOR_MS,
-  free: [[NOW + HOUR, NOW + 4 * HOUR]], ...change,
+  priceCents: 2400, pricesDiffer: false, currency: "EUR", takesRequests: false, website: CLUB, owner: "owner-a", signedAt: NOW, expires: NOW + GOOD_FOR_MS,
+  free: [[NOW + HOUR, NOW + 4 * HOUR, null]], ...change,
 });
 
 async function documentOf(listings: readonly unknown[], change: Partial<ListingsDocument> = {}, signWith = key) {
@@ -93,7 +93,7 @@ describe("what a server publishes", () => {
     const nine = Date.UTC(2036, 0, 6, 8);
     state.free = [{ start: nine + 20 * 60_000, end: nine + 4 * HOUR }];
     const read = await readDocument(JSON.stringify(await document()), BOOK, NOW);
-    expect(read?.copies[0]?.listing.free).toEqual([[nine + HOUR, nine + 4 * HOUR]]);
+    expect(read?.copies[0]?.listing.free).toEqual([[nine + HOUR, nine + 4 * HOUR, null]]);
   });
 
   test("the signing key is made once", async () => {
@@ -118,7 +118,9 @@ describe("reading a server that lies", () => {
     ["with an id that is a path", listing({ id: "../../evil" }), key],
     ["in a time zone that does not exist", listing({ timezone: "Mars/Olympus" }), key],
     ["with one-minute slots, a million of them", listing({ slotMinutes: 1 }), key],
-    ["with free time that ends before it starts", listing({ free: [[NOW + HOUR, NOW]] }), key],
+    ["with free time that ends before it starts", listing({ free: [[NOW + HOUR, NOW, null]] }), key],
+    ["with room for nobody", listing({ free: [[NOW, NOW + HOUR, 0]] }), key],
+    ["that does not say for how many there is room", { ...listing(), free: [[NOW, NOW + HOUR]] }, key],
     ["with a negative price", listing({ priceCents: -100 }), key],
     ["whose website is an address inside a network", listing({ website: "https://10.0.0.5/" }), key],
     ["with a script as its website", listing({ website: "javascript:alert(1)" }), key],
@@ -317,9 +319,9 @@ describe("servers that are slow, down or huge", () => {
   test("how much there is to look at is not up to the server that wrote it", async () => {
     const FAR = 8.64e15;
     const free = async (spans: [number, number][], slotMinutes = 15) =>
-      (await readDocument(await documentOf([listing({ free: spans, slotMinutes })]), BOOK, NOW))?.copies[0]?.listing.free;
+      (await readDocument(await documentOf([listing({ free: spans.map(([start, end]) => [start, end, null]), slotMinutes })]), BOOK, NOW))?.copies[0]?.listing.free;
     const until = NOW + 14 * DAY_MS;
-    expect(await free([[NOW, FAR]])).toEqual([[NOW, until]]);
+    expect(await free([[NOW, FAR]])).toEqual([[NOW, until, null]]);
     // Open since 1970: cut without moving where its slots begin.
     const [[start = 0] = []] = (await free([[10 * 60_000, FAR]])) ?? [];
     expect((start - 10 * 60_000) % (15 * 60_000)).toBe(0);
@@ -328,7 +330,7 @@ describe("servers that are slow, down or huge", () => {
     // Two weeks, fifteen hundred times over.
     expect(await free(Array.from({ length: 1_500 }, () => [NOW, FAR]))).toBeUndefined();
 
-    const endless = await readDocument(await documentOf(Array.from({ length: 200 }, (_, i) => listing({ id: `c${i}`, slotMinutes: 15, free: [[0, FAR]] }))), BOOK, NOW);
+    const endless = await readDocument(await documentOf(Array.from({ length: 200 }, (_, i) => listing({ id: `c${i}`, slotMinutes: 15, free: [[0, FAR, null]] }))), BOOK, NOW);
     const started = performance.now();
     expect(searchElsewhere([stateOf(BOOK, endless?.copies.map((c) => c.listing) ?? [])], { ...QUERY, from: "10:01", to: "10:10" }, NOW)).toEqual([]);
     expect(performance.now() - started).toBeLessThan(500);
@@ -345,6 +347,18 @@ describe("a place on another server, in a search", () => {
     expect(hit).toMatchObject({ server: "book.club.example", website: "tennisclub.example", assistantsAt: `${BOOK}/mcp` });
     expect(hit?.bookingLink).toBe(`${BOOK}/b/court1?day=2036-01-05&seen=2400EUR`);
     expect(hit?.slots.map((s) => s.start)).toEqual([NOW + HOUR, NOW + 2 * HOUR, NOW + 3 * HOUR]);
+  });
+
+  test("for eight people it names only the times with room for eight, and takes the number along", () => {
+    const [ten, two, six] = [NOW + HOUR, NOW + 2 * HOUR, NOW + 3 * HOUR];
+    const restaurant = listing({ kind: "food/restaurant-table", free: [[ten, two, 10], [two, six, 2], [six, six + HOUR, 8]] });
+    const search = (people: number | null) => searchElsewhere([{ ...state, shown: [{ signed: "", listing: restaurant }] }], { ...QUERY, people }, NOW);
+    expect(search(8)[0]?.slots.map((s) => [s.start, s.people])).toEqual([[ten, 10], [six, 8]]);
+    expect(search(8)[0]?.bookingLink).toContain("people=8");
+    expect(search(11)).toEqual([]);
+    expect(search(null)[0]?.slots).toHaveLength(3);
+    // A court does not say how many it is for, so it stays in, and its page is not asked for a number.
+    expect(find({ people: 8 })[0]?.bookingLink).not.toContain("people");
   });
 
   test.each([

@@ -3,6 +3,7 @@ import { exportJWK, generateKeyPair, importJWK } from "jose";
 import type { DeltaT } from "@open-deltat/client";
 import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "./json-file";
+import { largestParty } from "./floor-plan";
 import type { Listing } from "./listings";
 import { FORMAT, FREE_DAYS, GOOD_FOR_MS, MAX_FREE_SPANS, MAX_LISTINGS, signListing, type ListingsDocument, type NetworkListing } from "./network-listing";
 import { freeTime, type Shape } from "./free-time";
@@ -57,11 +58,17 @@ async function inParts<T, R>(all: readonly T[], of: (part: T[]) => Promise<R>): 
 
 /**
  * The times it offers that are free, as spans to cut where they begin: times that touch are one. At a
- * place with a plan, a time counts as free while any one table is.
+ * place with a plan, a time counts as free while any one table is, and only times with room for equally
+ * many people are one.
  */
-function spansOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): Slot[] {
+function spansOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): NetworkListing["free"] {
   const times = timesOf(record, shapes, free, span);
-  return joined(isPlace(record) ? freeAtEach(record, times, tablesOf(record), free).filter((time) => time.free.length > 0) : times);
+  if (!isPlace(record)) return joined(times).map(({ start, end }) => [start, end, null]);
+  const { items } = record.floor;
+  const byRoom = Map.groupBy(freeAtEach(record, times, tablesOf(record), free), (time) => largestParty(items.filter((i) => time.free.includes(i.id)), items.length));
+  return [...byRoom]
+    .flatMap(([people, same]) => (people > 0 ? joined(same).map(({ start, end }): NetworkListing["free"][number] => [start, end, people]) : []))
+    .sort(([a], [b]) => a - b);
 }
 
 export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocument> {
@@ -90,14 +97,13 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
       priceCents: lowest || null,
       pricesDiffer: prices.some((p) => p !== lowest),
       currency: record.currency,
-      people: record.floor ? Math.max(...record.floor.items.map((i) => i.people)) : null,
       takesRequests: record.bookingMode === "request",
       website: listing.website,
       // Keyed, so that nobody can test whether an account they know of is behind it.
       owner: createHmac("sha256", key.d).update(registry.ownerOf(record.id) ?? record.id).digest("base64url").slice(0, 22),
       signedAt: now,
       expires: now + GOOD_FOR_MS,
-      free: spansOf(record, shapes, free, { start: now, end: until }).slice(0, MAX_FREE_SPANS).map(({ start, end }): [number, number] => [start, end]),
+      free: spansOf(record, shapes, free, { start: now, end: until }).slice(0, MAX_FREE_SPANS),
     };
   });
   const { kty, crv, kid, x } = key;

@@ -29,6 +29,8 @@ import { createMeetingService } from "../src/lib/meeting-request-service";
 import { noGuestMail } from "../src/lib/guest-mail";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { listMyBookings, cancelMyBooking } from "../src/lib/my-bookings";
+import { readDocument } from "../src/lib/network-listing";
+import { listingsDocument, openSigningKey } from "../src/lib/network-publish";
 import { createMyCalendars, type CreateCalendarInput } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, getOwnedCalendar, renameOwnedCalendar, rollOpenHours, saveAvailability } from "../src/lib/owned-calendar-service";
@@ -1243,32 +1245,59 @@ describe.skipIf(!enabled)("search", () => {
     const { id, table } = await s.place(plan, { price: { cents: 1_000 } });
     must(await s.calendars.setListing(OWNER, id, HERE_LISTED));
     const search = async (query: Partial<SearchQuery> = {}) => must(await searchCalendars(s.places, { ...HERE, day: SOON, days: 1, ...query }));
-    const spots = async (query: Partial<SearchQuery> = {}) => (await search(query)).hits[0]?.slots[0]?.spots?.first.map((x) => x.name) ?? null;
+    const spots = async (query: Partial<SearchQuery> = {}) => {
+      const free = (await search(query)).hits[0]?.slots[0]?.spots;
+      return free ? { [free.kind]: (free.kind === "each" ? free.first : free.spots).map((x) => x.name) } : null;
+    };
     return { ...s, id, table, search, spots };
   };
 
-  test("a place is found for the people and the price only while a table that fits is free", async () => {
+  test("a place is found for the people and the price only while there is room for them", async () => {
     const { id, table, search, spots, readDay, book, firstTime } = await restaurant();
-    expect(await spots()).toEqual(["Two", "Four", "Ten"]);
-    expect(await spots({ people: 3 })).toEqual(["Four", "Ten"]);
-    expect(await spots({ people: 3, maxPriceCents: 1_000 })).toEqual(["Four"]);
-    expect(await spots({ people: 5, maxPriceCents: 4_999 })).toBeNull();
-    expect(await spots({ people: 11 })).toBeNull();
-    expect(await spots({ maxPriceCents: 0 })).toEqual(["Four"]);
+    expect(await spots()).toEqual({ each: ["Two", "Four", "Ten"] });
+    expect(await spots({ people: 3 })).toEqual({ each: ["Four", "Ten"] });
+    expect(await spots({ people: 3, maxPriceCents: 1_000 })).toEqual({ each: ["Four"] });
+    expect(await spots({ people: 5, maxPriceCents: 4_999 })).toEqual({ together: ["Four", "Two"] });
+    // One booking takes two of these three tables.
+    expect(await spots({ people: 14 })).toEqual({ together: ["Ten", "Four"] });
+    expect(await spots({ people: 15 })).toBeNull();
+    expect(await spots({ maxPriceCents: 0 })).toEqual({ each: ["Four"] });
     const [hit] = (await search()).hits;
     expect({ lowest: hit?.priceCents, differ: hit?.pricesDiffer }).toEqual({ lowest: null, differ: true });
 
     const first = await firstTime(id);
     must(await book(table("Ten"), first));
-    expect((await search({ people: 5 })).hits[0]?.slots.map((s) => s.start)).toEqual((await readDay(id)).slice(1).map((t) => t.start));
+    expect((await search({ people: 7 })).hits[0]?.slots.map((s) => s.start)).toEqual((await readDay(id)).slice(1).map((t) => t.start));
     for (const time of (await readDay(id)).slice(1)) must(await book(table("Ten"), time));
-    expect((await search({ people: 5 })).hits).toEqual([]);
-    expect(await spots({ people: 4 })).toEqual(["Four"]);
+    expect((await search({ people: 7 })).hits).toEqual([]);
+    expect(await spots({ people: 6 })).toEqual({ together: ["Four", "Two"] });
+    expect(await spots({ people: 4 })).toEqual({ each: ["Four"] });
+  });
+
+  test("other servers are told how large a party there is room for at each time, and it can be booked", async () => {
+    const { id, table, readDay, book, bookTogether, calendars, dt, registry } = await restaurant();
+    must(await calendars.setListing(OWNER, id, { ...HERE_LISTED, website: "here.example" }));
+    const key = await openSigningKey(join(scratchDir, `key-${randomUUID()}.json`));
+    const address = "https://here.example";
+    const times = await readDay(id);
+    /** The room at each time that day, as another server reads it. */
+    const rooms = async () => {
+      const document = await listingsDocument({ dt, registry, key, address, name: "Here", assistants: true, operatorsOnly: true, now: Date.now });
+      const listing = the((await readDocument(JSON.stringify(document), address, Date.now()))?.copies[0]?.listing, "the listing");
+      return times.map((t) => listing.free.find(([start, end]) => start <= t.start && end >= t.end)?.[2] ?? null);
+    };
+    expect(await rooms()).toEqual([14, 14, 14, 14]);
+    const [first, second] = [the(times[0], "a first time"), the(times[1], "a second time")];
+    must(await book(table("Ten"), first));
+    for (const name of ["Ten", "Two", "Four"]) must(await book(table(name), second));
+    expect(await rooms()).toEqual([6, null, 14, 14]);
+    must(await bookTogether([table("Four"), table("Two")], first));
+    expect(await rooms()).toEqual([null, null, 14, 14]);
   });
 
   test("every table a search names can be held right after, and a full place is not found", async () => {
     const { id, search, hold } = await restaurant();
-    const named = async () => (await search()).hits.flatMap((h) => h.slots.flatMap((t) => (t.spots?.first ?? []).map((x) => ({ id: x.id, start: t.start, end: t.end }))));
+    const named = async () => (await search()).hits.flatMap((h) => h.slots.flatMap((t) => (t.spots?.kind === "each" ? t.spots.first : []).map((x) => ({ id: x.id, start: t.start, end: t.end }))));
     const first = await named();
     expect(first).toHaveLength(12);
     expect((await Promise.all(first.map((t) => hold(t.id, t)))).flatMap((h) => refusal(h) ?? [])).toEqual([]);

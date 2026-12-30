@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { CalendarCheck, Globe, Loader2, Minus, Plus, TriangleAlert } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
-import { mostHeldAt, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { largestParty, mostHeldAt, tablesFor, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
@@ -71,8 +71,8 @@ export function PlaceBooker({
   const largest = Math.max(...floor.items.map((i) => i.people));
   /** Rows of single seats, where two people take two seats and not one that is large enough. */
   const seated = floor.items.filter((i) => i.people === 1).length > floor.items.length / 2;
-  const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), seated ? 1 : largest));
-  const fits = useMemo(() => floor.items.filter((i) => i.people >= people), [floor.items, people]);
+  const mostPeople = seated ? 1 : largestParty(floor.items, floor.items.length);
+  const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), mostPeople));
 
   const itemsOf = (ids: readonly string[]) => ids.flatMap((id) => itemById.get(id) ?? []);
   const namesOf = (ids: readonly string[]) => itemsOf(ids).map((i) => i.name).join(", ");
@@ -141,10 +141,16 @@ export function PlaceBooker({
 
   const free = useMemo(() => new Map(read?.day === day ? read.times.map((t) => [t.start, new Set(t.free)]) : []), [read, day]);
   const slots = (day && open?.byDay.get(day)) || [];
-  const freeCount = (slot: Slot) => fits.filter((i) => free.get(slot.start)?.has(i.id)).length;
+  /** Where these people sit then: one table, or several together where no single one is large enough. */
+  const roomAt = (slot: Slot) => tablesFor(people, floor.items.filter((i) => free.get(slot.start)?.has(i.id)), floor.items.length);
   const known = read?.day === day;
-  const slot = slots.find((s) => s.start === chosen) ?? slots.find((s) => freeCount(s) > 0) ?? slots.at(0) ?? null;
+  const slot = slots.find((s) => s.start === chosen) ?? slots.find((s) => roomAt(s) !== null) ?? slots.at(0) ?? null;
   const freeNow = slot ? free.get(slot.start) : undefined;
+  const room = slot ? roomAt(slot) : null;
+  const together = room !== null && room.length > 1 ? room : null;
+  /** The ones to choose from: large enough, or any at all while it takes several. */
+  const fits = floor.items.filter((i) => together !== null || i.people >= people);
+  const freeCount = fits.filter((i) => freeNow?.has(i.id)).length;
 
   // The language of the visitor for words, the place's zone for the clock, on 24 hours as in search.
   const locale = useLocale();
@@ -187,6 +193,10 @@ export function PlaceBooker({
     setChosen(slot.start);
     setPicks(off ? picked.filter((id) => id !== item.id) : [...picked, item.id]);
   };
+  const pickAll = (ids: readonly string[]) => {
+    setChosen(slot?.start ?? null);
+    setPicks(ids);
+  };
   const book = () => {
     const [first, ...more] = picked;
     if (!slot || !first) return;
@@ -198,7 +208,7 @@ export function PlaceBooker({
     if (picked.includes(item.id) || booked?.ids.includes(item.id)) return "picked";
     if (!known) return "quiet";
     if (!freeNow?.has(item.id)) return "taken";
-    return item.people >= people ? "free" : "quiet";
+    return fits.includes(item) ? "free" : "quiet";
   };
   const labelOf = (item: FloorItem, tone: ItemTone) =>
     [
@@ -253,7 +263,7 @@ export function PlaceBooker({
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
           <Strip label="Time">
             {slots.map((s) => {
-              const full = known && freeCount(s) === 0;
+              const full = known && roomAt(s) === null;
               return (
                 <button
                   key={s.start}
@@ -276,7 +286,7 @@ export function PlaceBooker({
               <span aria-live="polite" className="min-w-20 text-center text-sm font-medium tabular-nums">
                 {people} {people === 1 ? "person" : "people"}
               </span>
-              <Button variant="outline" size="icon" className="size-11 sm:size-9" aria-label="More people" onClick={() => change(() => setPeople((p) => Math.min(largest, p + 1)))}>
+              <Button variant="outline" size="icon" className="size-11 sm:size-9" aria-label="More people" onClick={() => change(() => setPeople((p) => Math.min(mostPeople, p + 1)))}>
                 <Plus />
               </Button>
             </div>
@@ -389,10 +399,18 @@ export function PlaceBooker({
               <div aria-live="polite">
                 <p className="text-sm text-dt-ink-2">{at(slot.start)}</p>
                 <p className="text-lg font-semibold tracking-tight text-dt-ink">
-                  {freeCount(slot) === 0 ? "Nothing free for you then" : `${freeCount(slot)} free`}
+                  {together ? `Room for ${people} at ${together.length} tables` : room ? `${freeCount} free` : "Nothing free for you then"}
                 </p>
               </div>
               {lostText}
+              {together ? (
+                <div className="flex flex-col gap-3">
+                  <p className="text-sm text-dt-ink-2">No single table for {people} is free then. Take these, or pick others on the plan.</p>
+                  <Button variant="outline" className="h-auto min-h-11 whitespace-normal sm:min-h-9" onClick={() => change(() => pickAll(together.map((i) => i.id)))}>
+                    Take {together.map((i) => i.name).join(", ")}
+                  </Button>
+                </div>
+              ) : null}
               <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-dt-ink-2">
                 <Key className="border-dt-accent bg-dt-accent-soft">{prices ? `Free, ${prices}` : "Free"}</Key>
                 <Key className="border-transparent bg-dt-ink-3/25">Taken</Key>

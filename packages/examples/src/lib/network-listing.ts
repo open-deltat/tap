@@ -53,8 +53,6 @@ export const NetworkListing = z.object({
   priceCents: z.number().int().min(0).max(100_000_000).nullable(),
   pricesDiffer: z.boolean(),
   currency: z.string().regex(/^[A-Z]{3}$/),
-  /** The largest table, where there is a plan. null: the calendar does not say. */
-  people: z.number().int().min(1).max(10_000).nullable(),
   takesRequests: z.boolean(),
   /** The place's own website, whose front page has to link here (website-links.ts). */
   website: Website,
@@ -62,8 +60,11 @@ export const NetworkListing = z.object({
   owner: Id,
   signedAt: At,
   expires: At,
-  /** Free time as [start, end], cut where the calendar's slots begin. */
-  free: z.array(z.tuple([At, At]).refine(([start, end]) => start < end)).max(MAX_FREE_SPANS),
+  /**
+   * Free time as [start, end, people], cut where the calendar's slots begin. `people` is the largest
+   * party there is room for then, at one table or at several booked together; null without a floor plan.
+   */
+  free: z.array(z.tuple([At, At, z.number().int().min(1).max(10_000).nullable()]).refine(([start, end]) => start < end)).max(MAX_FREE_SPANS),
 });
 export type NetworkListing = z.infer<typeof NetworkListing>;
 
@@ -108,11 +109,11 @@ export interface ReadDocument {
 function freeWithin({ free, slotMinutes }: NetworkListing, now: number): NetworkListing["free"] | null {
   const slotMs = slotMinutes * 60_000;
   const until = now + FREE_DAYS * DAY_MS;
-  const cut = free.flatMap(([start, end]): [number, number][] => {
+  const cut = free.flatMap(([start, end, people]): NetworkListing["free"] => {
     // Whole slots only: the calendar's slots begin where the span does.
     const from = start + Math.max(0, Math.floor((now - start) / slotMs)) * slotMs;
     const to = Math.min(end, until);
-    return to - from >= slotMs ? [[from, to]] : [];
+    return to - from >= slotMs ? [[from, to, people]] : [];
   });
   const slots = cut.reduce((sum, [start, end]) => sum + Math.floor((end - start) / slotMs), 0);
   // Only spans that lie across each other come to more than this.

@@ -27,19 +27,25 @@ export interface HitElsewhere {
   readonly assistantsAt: string | null;
   /** Built here from the server's checked address, never taken from the listing. */
   readonly bookingLink: string;
-  readonly slots: readonly Slot[];
+  readonly slots: readonly SlotElsewhere[];
   readonly moreSlots: number;
+}
+
+export interface SlotElsewhere extends Slot {
+  /** The largest party there is room for, perhaps at several tables. Null where people pick no table or seat. */
+  readonly people: number | null;
 }
 
 const hostOf = (address: string) => new URL(address).host;
 
 /** The owner's page compares this price with its own (components/booking/seen-elsewhere.tsx). */
-export const bookingLinkOf = ({ address, id, priceCents, currency }: NetworkListing, day: string | null): string =>
-  `${address}/b/${id}?${new URLSearchParams({ ...(day && { day }), seen: `${priceCents ?? 0}${currency}` })}`;
+export const bookingLinkOf = ({ address, id, priceCents, currency }: NetworkListing, day: string | null, people: number | null): string =>
+  `${address}/b/${id}?${new URLSearchParams({ ...(day && { day }), ...(people !== null && { people: String(people) }), seen: `${priceCents ?? 0}${currency}` })}`;
 
-function hit(state: ServerState, { listing }: Copy, km: number, windows: readonly Slot[], now: number): HitElsewhere[] {
-  const spans = listing.free.map(([start, end]) => ({ start, end })).filter((span) => windows.some((w) => span.start < w.end && span.end > w.start));
-  const slots = sliceIntoSlots(spans, listing.slotMinutes * 60_000, now)
+function hit(state: ServerState, { listing }: Copy, km: number, windows: readonly Slot[], asked: number | null, now: number): HitElsewhere[] {
+  const slots = listing.free
+    .filter(([start, end, people]) => (asked ?? 0) <= (people ?? Infinity) && windows.some((w) => start < w.end && end > w.start))
+    .flatMap(([start, end, people]) => sliceIntoSlots([{ start, end }], listing.slotMinutes * 60_000, now).map((slot): SlotElsewhere => ({ ...slot, people })))
     .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
     .sort((a, b) => a.start - b.start);
   const [first] = slots;
@@ -54,7 +60,7 @@ function hit(state: ServerState, { listing }: Copy, km: number, windows: readonl
       server: hostOf(state.address),
       website: hostOf(listing.website),
       assistantsAt: state.assistants ? `${state.address}/mcp` : null,
-      bookingLink: bookingLinkOf(listing, day),
+      bookingLink: bookingLinkOf(listing, day, first.people === null ? null : asked),
       slots: slots.slice(0, SLOTS_PER_RESULT),
       moreSlots: Math.max(0, slots.length - SLOTS_PER_RESULT),
     },
@@ -73,8 +79,7 @@ export function searchElsewhere(states: readonly ServerState[], input: unknown, 
         km <= query.km &&
         listing.expires > now &&
         (kind === null || kindMatches(listing.kind, kind)) &&
-        (maxPriceCents === null || (listing.priceCents ?? 0) <= maxPriceCents) &&
-        (people === null || listing.people === null || listing.people >= people)
+        (maxPriceCents === null || (listing.priceCents ?? 0) <= maxPriceCents)
     )
     .sort((a, b) => a.km - b.km);
 
@@ -89,7 +94,7 @@ export function searchElsewhere(states: readonly ServerState[], input: unknown, 
     const zone = copy.listing.timezone;
     const windows = windowsOf.get(zone) ?? windowsIn(zone, query, now);
     windowsOf.set(zone, windows);
-    const found = hit(state, copy, km, windows, now);
+    const found = hit(state, copy, km, windows, people, now);
     if (found.length === 0) continue;
     from.set(owner, byOwner + 1).set(state.address, byServer + 1);
     hits.push(...found);
