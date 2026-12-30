@@ -108,6 +108,8 @@ type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | 
 export interface GuestNote extends Happening {
   /** Who answers for the calendar, or null for one without an owner. */
   readonly calendarOwner: string | null;
+  /** On an example calendar: nobody hears anything, whatever address was typed. */
+  readonly example?: boolean;
   /** Null when they left no address, or when it was they who cancelled. `account` is the one that booked. */
   readonly guest: { readonly email: string; readonly account: string | null; readonly refunded: boolean } | null;
   /** Null when there is no owner, or when it was the owner's own doing. */
@@ -118,7 +120,7 @@ export interface GuestNote extends Happening {
 export function aboutCalendars(
   registry: Pick<BookableRegistry, "get" | "ownerOf">,
   calendarIds: readonly string[]
-): Pick<GuestNote, "calendarIds" | "timezone" | "title" | "pageId" | "calendarOwner"> {
+): Pick<GuestNote, "calendarIds" | "timezone" | "title" | "pageId" | "calendarOwner" | "example"> {
   const [first = ""] = calendarIds;
   const record = registry.get(first);
   return {
@@ -127,6 +129,7 @@ export function aboutCalendars(
     title: nameTogether(registry, calendarIds),
     pageId: record?.partOf ?? first,
     calendarOwner: registry.ownerOf(first) ?? null,
+    example: record?.example ?? false,
   };
 }
 
@@ -139,7 +142,7 @@ export interface GuestNotes {
   /** Whether messages go out at all here, so that a screen can say so. */
   readonly on: boolean;
   /** Asked before this account (null for none) books, so that a screen can say when no email will come. */
-  reach(about: Pick<GuestNote, "calendarOwner" | "pageId">, account: string | null): MailReach;
+  reach(about: Pick<GuestNote, "calendarOwner" | "pageId" | "example">, account: string | null): MailReach;
   /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
 }
@@ -531,9 +534,12 @@ export function openGuestMail(
 
   return {
     on: true,
-    reach: (about, account) =>
-      haveRoom(typedLimits({ kind: "booked", ...about }, account)) ? { kind: "any" } : { kind: "only", email: account === null ? null : accountOf(account).email },
-    begin({ guest, owner, ...about }) {
+    reach({ example, ...about }, account) {
+      if (example) return noGuestNotes.reach();
+      return haveRoom(typedLimits({ kind: "booked", ...about }, account)) ? { kind: "any" } : { kind: "only", email: account === null ? null : accountOf(account).email };
+    },
+    begin({ guest, owner, example, ...about }) {
+      if (example) return noGuestNotes.begin();
       const { calendarOwner, ...what } = about;
       const [guestId, ownerId] = [`${what.kind}:${what.label}`, `owner:${what.kind}:${what.label}`];
       const fresh = { ...what, createdAt: now(), refusals: 0, copies: 0 };

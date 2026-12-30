@@ -121,7 +121,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
   const sellerOf = (calendarId: string): SellerAccount | null => {
     const owner = registry.ownerOf(calendarId);
     const seller = owner === undefined ? undefined : sellers.get(owner);
-    return seller && seller.status !== "new" && (registry.get(calendarId)?.priceCents ?? 0) > 0 ? seller : null;
+    const record = registry.get(calendarId);
+    return seller && seller.status !== "new" && record && !record.example && (record.priceCents ?? 0) > 0 ? seller : null;
   };
 
   /** Ask Stripe whether cards can be charged for this owner now, and remember it. */

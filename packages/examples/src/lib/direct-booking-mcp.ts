@@ -155,6 +155,7 @@ export function registerDirectBookingTools(
           start: new Date(b.start).toISOString(),
           ...(b.paid && { paid: formatMoney(b.paid.amountCents, b.paid.currency) }),
           can_cancel: !b.started,
+          ...(b.example && { example: true }),
         })),
       });
     }

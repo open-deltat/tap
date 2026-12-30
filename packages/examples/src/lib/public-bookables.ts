@@ -61,7 +61,15 @@ export interface BookableRecord {
    * It has no open hours in deltat then, and every hold on it is given back (closing.ts).
    */
   readonly notOpenYet: NotOpenYet | null;
+  /**
+   * Part of the made-up business its owner looks around in (example-service.ts). It works like any
+   * other calendar, for its owner only, and never reaches search, an inbox or a card.
+   */
+  readonly example: boolean;
 }
+
+/** It exists only for its owner: its name and its hours are nobody else's business. */
+export const isOwnersOnly = ({ notOpenYet, example }: Pick<BookableRecord, "notOpenYet" | "example">): boolean => notOpenYet !== null || example;
 
 export type NotOpenYet =
   /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
@@ -99,7 +107,7 @@ export const isBookingMode = (value: unknown): value is BookingMode =>
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf" | "notOpenYet"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf" | "notOpenYet" | "example"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -122,6 +130,8 @@ interface StoredRecord
   readonly listing?: unknown;
   /** Read by readNotOpenYet, which never takes something odd for "open". */
   readonly notOpenYet?: unknown;
+  /** Unchecked on load. Whatever is there makes it an example, which keeps it private. */
+  readonly example?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
   /**
@@ -156,6 +166,7 @@ export interface BookableRegistry {
     bookingMode?: BookingMode;
     display?: Display;
     notOpenYet?: NotOpenYet;
+    example?: boolean;
   }): { record: BookableRecord; manageKey: string };
   /** A calendar, or one table or seat on a calendar's plan (`partOf`). */
   get(id: string): BookableRecord | undefined;
@@ -192,7 +203,7 @@ export interface BookableRegistry {
   ): BookableRecord | undefined;
   /** The number the calendar's next plan gets. No two plans of one calendar have the same, also after one was taken away. */
   nextFloorRevision(id: string): number;
-  /** How many tables and seats are on plans: this owner's, and everybody's. */
+  /** How many tables and seats are on plans: this owner's own, and everybody's with those of examples. */
   floorItems(owner: string): { owned: number; all: number };
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
   unregisterOwned(id: string, owner: string): boolean;
@@ -277,8 +288,10 @@ function toPublic({
   listing,
   floor,
   notOpenYet,
+  example: madeUp,
   ...record
 }: StoredRecord): BookableRecord {
+  const example = Boolean(madeUp);
   return {
     ...record,
     priceCents: priceCents ?? null,
@@ -288,10 +301,12 @@ function toPublic({
     requireLoginToBook: requireLoginToBook ?? true,
     bookingMode: bookingMode ?? "instant",
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
-    listing: isListing(listing) ? listing : null,
+    // Whatever reads listings, here or on another server, reads them through this.
+    listing: isListing(listing) && !example ? listing : null,
     floor: floor ?? null,
     partOf: null,
     notOpenYet: readNotOpenYet(notOpenYet),
+    example,
   };
 }
 
@@ -393,6 +408,7 @@ export function openBookableRegistry(
         ...(input.bookingMode !== undefined && { bookingMode: input.bookingMode }),
         ...(input.display !== undefined && { display: input.display }),
         ...(input.notOpenYet !== undefined && { notOpenYet: input.notOpenYet }),
+        ...(input.example && { example: true }),
       };
       write(stored.id, stored);
       return { record: toPublic(stored), manageKey };
@@ -440,7 +456,7 @@ export function openBookableRegistry(
     floorItems(owner) {
       const count = (of: readonly StoredRecord[]) => of.reduce((n, r) => n + (r.floor?.items.length ?? 0), 0);
       const all = [...records.values()];
-      return { owned: count(all.filter((r) => r.owner === owner)), all: count(all) };
+      return { owned: count(all.filter((r) => r.owner === owner && !r.example)), all: count(all) };
     },
 
     updateOwned(id, owner, patch) {

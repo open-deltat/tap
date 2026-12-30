@@ -4,7 +4,7 @@ This page gets an agent working on a real calendar in a few minutes, with no cod
 
 <!--CONNECT_AGENT-->
 
-The first time your agent connects, it asks you to sign in. Every calendar it creates belongs to your account: you see it on your dashboard at delt.at, nobody else can see or change it, and other people reach it only through what you hand out, its booking link or a booking pass, unless you list it for [search](/search). New calendars are created this way only. One you already have elsewhere can also be [brought over on the website](/docs/guides/bring-your-calendar).
+The first time your agent connects, it asks you to sign in. Every calendar it creates belongs to your account: you see it on your dashboard at delt.at, nobody else can see or change it, and other people reach it only through what you hand out, its booking link or a booking pass, unless you list it for [search](/search). Without an agent, you can create a calendar [on the website](/new), or [bring one over](/docs/guides/bring-your-calendar) that you have elsewhere.
 
 | Tool | The agent uses it to |
 | --- | --- |

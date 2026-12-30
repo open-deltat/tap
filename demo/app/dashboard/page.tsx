@@ -1,23 +1,48 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
+import { Button } from "@open-deltat/examples/components/ui/button";
 import { myBookables, myOwnerMail, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
 import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
+import { EXAMPLE_PLAN } from "@open-deltat/examples/lib/example-business";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
+import { formatMoney } from "@open-deltat/examples/lib/money";
+import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
+import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
+import { SITE } from "@/lib/seo";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
 import { BringOver } from "@/components/dashboard/bring-over";
 import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
+import { PlanPicture } from "@/components/create/start-card";
+import { StartFrom } from "@/components/create/start-from";
+import { ExampleGroup } from "@/components/example/example-group";
+import { OpenExample } from "@/components/example/open-example";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
 
-// The signed-in home: your calendars, bringing one over from elsewhere, and how to have your agent
-// create one. A calendar from nothing is created only through the hosted MCP, never here. Only
-// reachable when logged in: a genuinely signed-out visitor is sent straight to sign-in, while a
-// present-but-unverifiable session shows a prompt (never a loop).
+// The signed-in home: your calendars, and the ways to another one. Only reachable when logged in: a
+// genuinely signed-out visitor is sent straight to sign-in, while a present-but-unverifiable session
+// shows a prompt (never a loop).
 
 export const metadata = { title: "Dashboard" };
+
+const priceOf = ({ priceCents, currency }: BookableRecord) => (priceCents ? `${formatMoney(priceCents, currency)} each` : "You approve each booking");
+
+async function rowOf(record: BookableRecord): Promise<CalendarRow> {
+  const inbox = record.bookingMode === "request" ? await calendarMeetingRequests(record.id) : null;
+  return {
+    id: record.id,
+    name: record.name,
+    // All of an example is in one time zone, so its rows say what else sets them apart.
+    about: !record.example ? record.timezone.replaceAll("_", " ") : record.floor ? `${record.floor.items.length} tables and seats on a floor plan` : priceOf(record),
+    link: record.example ? null : `${publicBaseUrl ?? SITE.url}/b/${record.id}`,
+    waiting: inbox?.ok ? inbox.value.filter((r) => r.status === "pending").length : null,
+    open: record.notOpenYet === null,
+  };
+}
 
 export default async function DashboardPage({
   searchParams,
@@ -33,17 +58,14 @@ export default async function DashboardPage({
     return <SessionEnded title="Your dashboard" returnTo="/dashboard" error={error} />;
   }
 
-  const mine = await myBookables();
-  const calendars: CalendarRow[] = await Promise.all(
-    mine.map(async (b) => {
-      const row = { id: b.id, name: b.name, timezone: b.timezone, open: b.notOpenYet === null };
-      if (b.bookingMode !== "request") return { ...row, waiting: null };
-      const inbox = await calendarMeetingRequests(b.id);
-      return { ...row, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };
-    })
-  );
+  const person = await getSessionPrincipal();
+  const mayCreate = person !== null && maySetUpCalendars(person.principalId);
+  const mine = await Promise.all((await myBookables()).map(async (record) => ({ record, row: await rowOf(record) })));
+  const calendars = mine.filter(({ record }) => !record.example).map(({ row }) => row);
+  // As they were made, so the restaurant comes first.
+  const example = mine.filter(({ record }) => record.example).reverse();
 
-  const [mail, person] = await Promise.all([myOwnerMail(), getSessionPrincipal()]);
+  const mail = await myOwnerMail();
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
 
@@ -67,12 +89,19 @@ export default async function DashboardPage({
 
       {calendars.length > 0 ? (
         <>
+          {mayCreate ? (
+            <Button asChild className="-my-2 h-11 self-start rounded-full px-5">
+              <Link href="/new">Create a calendar</Link>
+            </Button>
+          ) : null}
           <CalendarList calendars={calendars} />
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}
-      {person && maySetUpCalendars(person.principalId) ? <BringOver /> : null}
-      <ConnectAgent />
+      {mayCreate && calendars.length === 0 ? <StartFrom title="Create your first calendar" /> : null}
+      {example.length > 0 ? <ExampleGroup calendars={example} /> : mayCreate && EXAMPLE_PLAN ? <OpenExample picture={<PlanPicture plan={EXAMPLE_PLAN} />} /> : null}
+      {mayCreate ? <BringOver /> : null}
+      <ConnectAgent folded={mayCreate} />
     </main>
   );
 }

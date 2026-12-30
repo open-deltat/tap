@@ -9,9 +9,11 @@ import { z } from "zod";
 import { dt, dtPublic } from "@open-deltat/examples/lib/deltat";
 import { trackBookings } from "@open-deltat/examples/lib/session-bookings";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
+import { isOwnersOnly } from "@open-deltat/examples/lib/public-bookables";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { examples } from "@open-deltat/examples/lib/examples-live";
 import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
@@ -35,8 +37,9 @@ function clientFor(database: string | undefined) {
 // link — and watch it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
   if (database !== "public") return ownSite() === null;
-  // A socket can't tell who it is, and one that is not open yet exists only for its owner.
-  return publicRegistry.get(resourceId)?.notOpenYet === null;
+  // A socket can't tell who it is, and what exists only for its owner is shown to nobody else.
+  const record = publicRegistry.get(resourceId);
+  return record !== undefined && !isOwnersOnly(record);
 }
 
 const dev = process.env.NODE_ENV !== "production";
@@ -324,6 +327,10 @@ async function sweepDetails(): Promise<void> {
 }
 void sweepDetails();
 setInterval(() => void sweepDetails(), ROLL_EVERY_MS);
+
+const removeOldExamples = () => examples.removeOld().catch((err: unknown) => console.error(`old examples were not removed: ${String(err)}`));
+void removeOldExamples();
+setInterval(() => void removeOldExamples(), ROLL_EVERY_MS);
 
 // Payments that a closed tab, a lost reply or a restart left halfway, and refunds after a cancel. One
 // run after the other: the next is planned only once this one is done.

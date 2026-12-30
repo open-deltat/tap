@@ -3,6 +3,7 @@ import { normalizeBookableName, resourceIdsOf, type BookableRecord, type Bookabl
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
+  checkPrice,
   cancelOwnedBooking,
   createOwnedCalendar,
   deleteOwnedCalendar,
@@ -27,17 +28,18 @@ import type { RequestContact } from "./meeting-requests";
 import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
 
-// The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
-// Calendars are created only here (the website creates none, except by bringing over an old calendar,
-// which also comes through here: lib/import), so they can be changed and undone here too. Every write
-// goes through the same owned-calendar path the dashboard edits with, so a calendar made by an agent
-// is the same thing the owner then manages on the site.
+// The signed-in caller's own calendars: list, create, update and delete them. Calendars are created
+// only here, for the hosted MCP, for the form on /new and for bringing an old one over (lib/import),
+// so all have one set of checks and limits, and every write goes through the same owned-calendar path
+// the dashboard edits with.
 //
 // Capacity and turnover are read back from the kernel, which is the only place they are kept.
 
 export const MAX_CALENDARS_PER_OWNER = 20;
 export const MAX_CAPACITY = 500;
 export const MAX_BUFFER_MINUTES = 240;
+export const CAPACITY_RULE = `For places at the same time, write a whole number from 1 to ${MAX_CAPACITY}.`;
+export const BUFFER_RULE = `For the break after each booking, write whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`;
 export const DEFAULT_SLOT_MINUTES = 30;
 
 const NINE_TO_FIVE = [{ start: "09:00", end: "17:00" }];
@@ -60,7 +62,7 @@ export interface MyCalendarsDeps {
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
-  meetings: Pick<MeetingService, "bookingCancelled">;
+  meetings: Pick<MeetingService, "bookingCancelled" | "forgetCalendar">;
   cancelling: Pick<Cancelling, "cancel">;
   stillTaken: Pick<StillTaken, "after">;
   details: BookingDetailsStore;
@@ -94,6 +96,8 @@ export interface MyCalendar {
   readonly bookingLink: string | null;
   /** Why nobody can book on it yet, or null. */
   readonly notOpenYet: NotOpenYet | null;
+  /** Part of the made-up business its owner looks around in. */
+  readonly example: boolean;
   readonly createdAt: number;
 }
 
@@ -113,7 +117,16 @@ export interface CreateCalendarInput {
   floor?: unknown;
   /** Only from lib/import: made, but closed to everybody until openOwnedCalendar. */
   notOpenYet?: NotOpenYet;
+  /** Only from example-service.ts, which has its own limits. */
+  example?: boolean;
 }
+
+/** How many more calendars this account can make. An example takes no place. */
+export const calendarsLeft = (registry: Pick<BookableRegistry, "listOwned">, owner: string): number =>
+  MAX_CALENDARS_PER_OWNER - registry.listOwned(owner).filter((r) => !r.example).length;
+
+/** A refusal that is about one field of what was sent says which, so a form can show it there. */
+type Checked<T> = { ok: true; value: T } | { ok: false; error: string; field?: keyof CreateCalendarInput };
 
 export interface PriceInput {
   cents: number;
@@ -145,7 +158,9 @@ export interface MyCalendarsService {
   /** The caller's calendars, newest first; nobody else's, ever. */
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
   /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
-  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Outcome<MyCalendar>>;
+  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Checked<MyCalendar>>;
+  /** What create would say to this without writing anything, for somebody who still has to sign in. */
+  check(input: CreateCalendarInput): Checked<unknown>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
@@ -171,6 +186,7 @@ export interface MyCalendarsService {
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
+const about = <T>(field: keyof CreateCalendarInput, checked: Outcome<T>): Checked<T> => (checked.ok ? checked : { ...checked, field });
 
 const isWhole = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 const bufferMinutesOf = (bufferAfter: number | null) => (bufferAfter ? Math.round(bufferAfter / 60_000) : 0);
@@ -192,6 +208,9 @@ function checkZone(zone: string): Outcome<string> {
   const placeBased = zone === "UTC" || (zone.includes("/") && ZONE_AREAS.some((a) => a === area));
   return placeBased && isKnownTimeZone(zone) ? ok(zone) : fail(PLACE_BASED_ZONE);
 }
+
+/** The zones a calendar can be in, for somebody to pick from. */
+export const calendarZones = (): string[] => ["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC" && checkZone(zone).ok)];
 
 /**
  * The checks a person would make reading the hours back: every block readable and forwards, no two
@@ -220,7 +239,9 @@ function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
   }
 
   const lengths = parsed.flatMap((d) => d.blocks.map((b) => b.to - b.from));
-  if (lengths.length > 0 && Math.max(...lengths) < slotMinutes) return fail(`No block is long enough for a ${slotMinutes}-minute slot.`);
+  if (lengths.length > 0 && Math.max(...lengths) < slotMinutes) {
+    return fail(`No block is long enough for a ${slotMinutes}-minute slot. Open for longer, or make one booking shorter.`);
+  }
   return ok(null);
 }
 
@@ -232,6 +253,7 @@ function checkWeek(week: WeekHours, slotMinutes: number): Outcome<null> {
 }
 
 function checkName(raw: string): Outcome<string> {
+  if (raw.trim() === "") return fail("Give it a name, for example Consultations.");
   try {
     return ok(normalizeBookableName(raw));
   } catch (err) {
@@ -265,6 +287,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     listing: record.listing,
     bookingLink: deps.bookingBase ? `${deps.bookingBase}/b/${record.id}` : null,
     notOpenYet: record.notOpenYet,
+    example: record.example,
     createdAt: record.createdAt,
   });
 
@@ -293,17 +316,21 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   /** Everything checkable before a resource exists, so a refusal writes nothing. */
   const check = (
     input: CreateCalendarInput
-  ): Outcome<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display }> => {
-    const timezone = checkZone(input.timezone);
+  ): Checked<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display }> => {
+    const name = about("name", checkName(input.name));
+    if (!name.ok) return name;
+    const timezone = about("timezone", checkZone(input.timezone));
     if (!timezone.ok) return timezone;
     const slotMinutes = input.slotMinutes ?? DEFAULT_SLOT_MINUTES;
-    if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`);
+    if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return about("slotMinutes", fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`));
     const capacity = input.capacity ?? 1;
-    if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`);
+    if (!isWhole(capacity, 1, MAX_CAPACITY)) return about("capacity", fail(CAPACITY_RULE));
     const bufferMinutes = input.bufferMinutes ?? 0;
-    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`);
+    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return about("bufferMinutes", fail(BUFFER_RULE));
+    const price = about("price", checkPrice(input.price?.cents ?? null, input.price?.currency));
+    if (!price.ok) return price;
     const week = input.week ?? DEFAULT_WEEK;
-    const hours = checkWeek(week, slotMinutes);
+    const hours = about("week", checkWeek(week, slotMinutes));
     if (!hours.ok) return hours;
     const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: input.takesMeetingRequests ?? false });
     if (!display.ok) return display;
@@ -311,6 +338,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   };
 
   return {
+    check,
+
     async list(owner) {
       const records = deps.registry.listOwned(owner);
       const kernel = await Promise.all(records.map((r) => deps.dt.resources.find(r.id))).catch(() => null);
@@ -331,11 +360,12 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const checked = check(input);
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;
-      if (deps.registry.listOwned(owner).length + (creating.get(owner) ?? 0) >= MAX_CALENDARS_PER_OWNER) {
-        return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one with delete_calendar first.`);
+      const counts = input.example ? 0 : 1;
+      if (counts > calendarsLeft(deps.registry, owner) - (creating.get(owner) ?? 0)) {
+        return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one first.`);
       }
 
-      adjustCreating(owner, 1);
+      adjustCreating(owner, counts);
       try {
         const made = await createOwnedCalendar(deps, {
           name: input.name,
@@ -346,6 +376,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           bookingMode: input.takesMeetingRequests ? "request" : "instant",
           display,
           notOpenYet: input.notOpenYet,
+          example: input.example,
         });
         if (!made.ok) return made;
         const { id } = made.value;
@@ -365,7 +396,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         if (deps.mail.on && contact) keepAddress(deps.mail, owner, await contact().catch(() => null));
         return ok(view(saved.value, { capacity, bufferAfter: bufferMinutes ? bufferMinutes * 60_000 : null }));
       } finally {
-        adjustCreating(owner, -1);
+        adjustCreating(owner, -counts);
       }
     },
 
@@ -380,9 +411,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const slotMinutes = input.slotMinutes ?? record.slotMinutes;
       if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`);
       const capacity = input.capacity ?? resource.capacity;
-      if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`);
+      if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(CAPACITY_RULE);
       const bufferMinutes = input.bufferMinutes ?? currentBuffer;
-      if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`);
+      if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(BUFFER_RULE);
       const week = input.week ?? record.week;
       const hoursChange = input.week !== undefined || input.slotMinutes !== undefined;
       if (hoursChange) {
@@ -448,7 +479,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     async delete(owner, calendarId) {
       const record = deps.registry.authorizeOwner(calendarId, owner);
       if (!record) return fail(NOT_YOURS);
-      const ahead = await futureBookings(record);
+      // Nobody is waiting for a booking that is made up.
+      const ahead = record.example ? 0 : await futureBookings(record);
       if (ahead === null) return fail(READ_FAILED);
       if (ahead > 0) {
         return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them first, with cancel_booking or on the dashboard.`);
@@ -458,7 +490,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!revoked.ok) return revoked;
       // deleteOwnedCalendar removes deltat's resource before the registry entry, so a failure leaves the
       // calendar in place and listed, which is what the answer then says.
-      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: true }).catch(() => null);
+      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: !record.example }).catch(() => null);
       if (!removed?.ok) {
         const passes = revoked.value ? ` Its ${revoked.value} live booking pass${revoked.value === 1 ? " was" : "es were"} revoked.` : "";
         const reason = removed ? `${removed.error} So it was not deleted` : "The calendar could not be deleted just now, so it is still there";

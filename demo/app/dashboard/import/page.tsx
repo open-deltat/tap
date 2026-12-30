@@ -9,7 +9,8 @@ import { ImportWizard } from "@/components/import/import-wizard";
 
 export const metadata = { title: "Bring your calendar over" };
 
-export default async function ImportPage() {
+export default async function ImportPage({ searchParams }: { searchParams: Promise<{ example?: string }> }) {
+  const { example } = await searchParams;
   const person = await getSessionPrincipal();
   if (!person) {
     if (!authEnabled()) redirect("/");
@@ -27,7 +28,7 @@ export default async function ImportPage() {
         </Link>
         <h1 className="mt-1 text-balance text-[1.75rem] font-semibold tracking-[-0.02em] text-dt-ink">Bring your calendar over</h1>
       </div>
-      <ImportWizard />
+      <ImportWizard withExample={example !== undefined} />
     </main>
   );
 }

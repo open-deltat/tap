@@ -21,6 +21,7 @@ import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
 import { slotReadStart, type Slot } from "../lib/slots";
+import { getPublicBookable } from "./public-bookables";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
@@ -49,6 +50,7 @@ export type BookingResult<T> = Outcome<T>;
  * slots fall where search finds them (slotReadStart); the page drops the ones already past.
  */
 export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; turnoverMinutes: number; spans: Slot[] }> {
+  if (!(await getPublicBookable(id))) return { horizonDays: service.HORIZON_DAYS, turnoverMinutes: 0, spans: [] };
   const now = Date.now();
   const open = await service.openTime(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
   return { horizonDays: service.HORIZON_DAYS, ...open };
@@ -56,7 +58,7 @@ export async function getPublicOpenTime(id: string): Promise<{ horizonDays: numb
 
 /** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */
 export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]> {
-  return readPlaceDay(deps, id, day);
+  return (await getPublicBookable(id)) ? readPlaceDay(deps, id, day) : [];
 }
 
 /**

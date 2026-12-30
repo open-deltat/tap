@@ -52,6 +52,7 @@ export function WeekHoursEditor({
               <span className="text-[13px] font-medium text-dt-ink">{DOW_LABEL[dow]}</span>
               <Toggle
                 size="sm"
+                className="max-sm:h-11 max-sm:min-w-11"
                 pressed={on}
                 disabled={disabled}
                 onPressedChange={() => toggleDay(dow)}
@@ -92,7 +93,7 @@ export function WeekHoursEditor({
                   type="button"
                   disabled={disabled}
                   onClick={() => addRange(dow)}
-                  className="flex min-h-10 w-fit items-center gap-1 rounded-full px-1.5 text-[12px] font-medium text-dt-ink-2 transition-colors hover:text-dt-ink disabled:opacity-40"
+                  className="flex min-h-11 w-fit sm:min-h-10 items-center gap-1 rounded-full px-1.5 text-[12px] font-medium text-dt-ink-2 transition-colors hover:text-dt-ink disabled:opacity-40"
                 >
                   <Plus className="h-3 w-3" /> Add a range
                 </button>
@@ -123,7 +124,7 @@ function TimeSelect({
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className="h-10 rounded-xl border border-dt-line-strong bg-dt-surface px-2.5 text-base tabular-nums text-dt-ink outline-none transition-colors focus-visible:border-dt-ink sm:h-8 sm:text-[12.5px] disabled:opacity-40"
+      className="h-11 rounded-xl border border-dt-line-strong bg-dt-surface px-2.5 text-base tabular-nums text-dt-ink outline-none transition-colors focus-visible:border-dt-ink sm:h-8 sm:text-[12.5px] disabled:opacity-40"
     >
       {/* Hours set through the MCP can be any minute. A select without its value shows its first option. */}
       {[...new Set([...options, value])].sort().map((t) => (

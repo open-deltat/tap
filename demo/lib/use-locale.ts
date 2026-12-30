@@ -14,6 +14,22 @@ export const useLocale = (): string =>
     () => "en-GB"
   );
 
+/** The zone the visitor's clock is in, or null until the browser has answered. */
+export const useOwnZone = (): string | null =>
+  useSyncExternalStore(
+    never,
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone,
+    () => null
+  );
+
+/** This device has a sheet for sending a link on, as phones do. */
+export const useCanShare = (): boolean =>
+  useSyncExternalStore(
+    never,
+    () => "share" in navigator,
+    () => false
+  );
+
 /** The visitor's clock is in another zone than this one. */
 export const useElsewhere = (timezone: string): boolean =>
   useSyncExternalStore(
