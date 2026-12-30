@@ -75,7 +75,7 @@ export function takenOnline(offline: Offline, name: string): Offline | null {
   return next.names.length === offline.names.length && next.holders.length === offline.holders.length ? null : next;
 }
 
-export const readNames =(path: string): readonly NameRow[] => readJsonFile(path, NamesFile, { version: 1, guestSecret: "", names: [] }).names;
+export const readNames = (path: string): readonly NameRow[] => readJsonFile(path, NamesFile, { version: 1, guestSecret: "", names: [] }).names;
 
 export const REFUSED_NAME = {
   bad: "This cannot be a name. It has 3 to 30 characters: a to z, digits and single hyphens in between. Some names are reserved.",

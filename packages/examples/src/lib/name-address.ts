@@ -25,12 +25,6 @@ export function nameAddress(name: string): string {
   return namesHost() ? `${url.protocol}//${name}.${url.host}` : `${url.origin}/${NAME_PAGES}/${name}`;
 }
 
-/** Whether this host is a name's and not the site's own. */
-export function isNameHost(host: string | null): boolean {
-  const names = namesHost();
-  return names !== null && nameOfHost(host, names) !== null;
-}
-
 /** What the page of a name needs from the site around it. */
 const SHARED_FILES: readonly string[] = ["/api/holds/release", "/icon.png", "/apple-icon.png", "/favicon.ico", "/robots.txt"];
 
