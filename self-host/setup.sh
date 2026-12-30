@@ -105,7 +105,7 @@ Your settings are kept in $(pwd)/.env. After fixing the cause: docker compose up
 echo
 echo "The site is running at $address"
 if [ -n "$short" ]; then
-  ./name.sh "$short" || echo "Your site runs, but it has no name yet. Choose another one with: ./name.sh other-name" >&2
+  ./name.sh "$short" || echo "Your site runs, but it has no name yet. To try again, with this name or another: ./name.sh $short" >&2
 fi
 echo
 echo "Open this link to choose your password. It works once, for a day, and makes you the owner:"

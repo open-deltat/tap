@@ -181,6 +181,23 @@ describe("a server that answers badly", () => {
     expect(await s.hub().ask("seats", { kind: "day", id: TABLE, day: "2027-01-01" })).toEqual({ ok: false, why: "lost" });
   });
 
+  test("free times that lie across each other, out of order or longer ago than anybody asks for are no answer", async () => {
+    const s = site(quick);
+    const [hour, day] = [3_600_000, 86_400_000];
+    const said = { spans: [] as [number, number][] };
+    await rogue(s, { say: (m, send) => answering({ horizonDays: 60, turnoverMinutes: 0, spans: said.spans })(m, send) });
+    const read = async (id: string, ...spans: [number, number][]) => {
+      said.spans = spans;
+      return (await s.hub().ask("rogue", { kind: "open", id: `01KDQ0000000000000000000A${id}` })).ok;
+    };
+    expect(await read("1", [T, T + hour], [T + hour, T + 2 * hour], [T + 5 * hour, T + 6 * hour])).toBe(true);
+    // Every one of them costs the guest's browser the work for the whole span.
+    expect(await read("2", ...Array.from({ length: 200 }, (): [number, number] => [T, T + 60 * day]))).toBe(false);
+    expect(await read("3", [T, T + 2 * hour], [T + hour, T + 3 * hour])).toBe(false);
+    expect(await read("4", [T + 5 * hour, T + 6 * hour], [T, T + hour])).toBe(false);
+    expect(await read("5", [T - 60 * day, T + hour])).toBe(false);
+  });
+
   test("an answer nobody asked for, no JSON, and a huge one end the connection", async () => {
     const s = site(quick);
     for (const [name, junk] of [["one-x", { v: VERSION, type: "answer", id: 999, answer: null }], ["two-x", "{"], ["three-x", "x".repeat(550_000)], ["four-x", { v: VERSION, type: "claim", key: "x", proof: "x" }]] as const) {
@@ -425,6 +442,22 @@ describe("taking a name offline", () => {
     s.offline = NOTHING_OFFLINE;
     await o.open();
     expect(o.state()).toMatchObject({ name: "club" });
+  });
+
+  test("the same key written another way is not somebody else", async () => {
+    const s = site();
+    const o = await serve(s, "club");
+    s.offline = { names: [{ name: "club", ...entry }], holders: [{ holder: { kind: "server", key: o.key.x }, name: "club", ...entry }] };
+    // The last of the 43 characters has two bits that belong to no byte of the key.
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const last = letters.indexOf(o.key.x.at(-1) ?? "");
+    for (const more of [1, 2, 3]) {
+      const key = o.key.x.slice(0, -1) + letters[last + more];
+      expect(Buffer.from(key, "base64url").equals(Buffer.from(o.key.x, "base64url"))).toBe(true);
+      const again = await rogue(s, { proof: async (nonce) => ({ v: VERSION, type: "claim", key, proof: await signProof(o.key, { at: s.url, nonce, want: "serve", name: "tennis" }) }) });
+      expect(again.refusal()).toBeOneOf(["blocked", "proof"]);
+    }
+    expect(s.hub().names.holderOf("tennis")).toBeUndefined();
   });
 
   test("while a guest books: they are not told that it is booked", async () => {

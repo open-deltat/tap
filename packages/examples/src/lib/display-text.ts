@@ -17,10 +17,17 @@ export function collapseDisplayText(raw: string): string {
     .trim();
 }
 
+/**
+ * Whether there is anything to see in it. Some letters are drawn as nothing (Unicode calls them
+ * ignorable, the Hangul fillers among them), and so is the empty braille pattern. A link with only
+ * those has no text to click on.
+ */
+export const canBeSeen = (text: string): boolean => /[\p{L}\p{N}\p{P}\p{S}]/u.test(text.replace(/[\p{Default_Ignorable_Code_Point}\u2800]/gu, ""));
+
 /** Collapse, then insist the result is a usable one-line label. Throws with a message meant for the person typing. */
 export function requireDisplayText(raw: string, opts: { field: string; maxLength: number }): string {
   const text = collapseDisplayText(raw);
-  if (text.length === 0) {
+  if (!canBeSeen(text)) {
     throw new Error(`A ${opts.field} is required.`);
   }
   if (text.length > opts.maxLength) {

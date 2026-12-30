@@ -20,10 +20,11 @@ import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { nameHub, startName } from "@open-deltat/examples/lib/names-live";
-import { MAX_ANSWER_BYTES, NAMES_PATH } from "@open-deltat/examples/lib/name-wire";
+import { NAMES_PATH } from "@open-deltat/examples/lib/name-wire";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
 import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
+import { nameDoor } from "./lib/name-door";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -241,22 +242,13 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
   return req.socket.remoteAddress ?? "unknown";
 }
 
-// People's own servers call in here to have their booking page shown on this site (name-hub.ts).
 const names = nameHub();
-const nameLines = new WebSocketServer({ noServer: true, maxPayload: MAX_ANSWER_BYTES });
+const enterNames = nameDoor(names, (req) => addressBlock(clientIp(req)));
 if (names && !TRUST_PROXY && !dev) console.warn("TRUST_PROXY is not set: behind a proxy, every server that calls in seems to come from one address, and only the first few are let in");
 
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
-  if (pathname === NAMES_PATH && names) {
-    nameLines.handleUpgrade(req, socket, head, (ws) => {
-      const line = names.accept(ws, addressBlock(clientIp(req)));
-      ws.on("message", (data) => line.said(String(data)));
-      ws.on("close", () => line.gone());
-      ws.on("error", () => ws.terminate());
-    });
-    return;
-  }
+  if (pathname === NAMES_PATH) return enterNames(req, socket, head);
   if (pathname !== "/ws") return;
   const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {

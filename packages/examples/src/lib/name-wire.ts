@@ -2,7 +2,7 @@ import { CompactSign, compactVerify, importJWK } from "jose";
 import { z } from "zod";
 import { Price } from "./agreed-price";
 import { ALLOWED_SLOT_MINUTES, HORIZON_DAYS, isKnownTimeZone, MAX_QUERY_WINDOW_MS, PAID_HOLD_TTL_MS } from "./bookable-service";
-import { collapseDisplayText } from "./display-text";
+import { canBeSeen, collapseDisplayText } from "./display-text";
 import { isDeltatId } from "./far-id";
 import { MAX_FLOOR_ITEMS, MAX_TOGETHER, readFloorPlan } from "./floor-plan";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -35,8 +35,8 @@ const MAX_TURNOVER_MINUTES = 1_440;
 
 const Id = z.string().refine(isDeltatId);
 const At = z.number().int().min(0).max(8.64e15);
-/** Words from the other side, shown to people: one line, no control characters. */
-const Words = (max: number) => z.string().max(max * 4).transform(collapseDisplayText).pipe(z.string().min(1).max(max));
+/** Words from the other side, shown to people: one line, no control characters, and something to see. */
+const Words = (max: number) => z.string().max(max * 4).transform(collapseDisplayText).pipe(z.string().max(max).refine(canBeSeen));
 const Currency = z.string().regex(/^[A-Z]{3}$/);
 const Cents = z.number().int().min(0).max(MAX_PRICE_CENTS);
 const Zone = z.string().max(64).refine(isKnownTimeZone);
@@ -161,12 +161,17 @@ export type Read<K extends AskKind> = z.output<(typeof ANSWERS)[K]>;
 
 type AskOf<K extends AskKind> = Extract<Ask, { kind: K }>;
 const near = (now: number, ...times: readonly number[]) => times.every((t) => Math.abs(t - now) <= MAX_QUERY_WINDOW_MS);
+/** Free time is read from two days back (slotReadStart). The third is for a clock that is wrong. */
+const OPEN_SINCE_MS = 3 * 86_400_000;
 
-/** Beyond its shape, whether an answer can be one to this question. A page works through every span it gets, so none may reach far. */
+/**
+ * Beyond its shape, whether an answer can be one to this question. The guest's browser cuts all free
+ * time into slots, so it has to be in order and never twice: then it is at most the time there is.
+ */
 const FITS: { readonly [K in AskKind]?: (ask: AskOf<K>, answer: Read<K>, now: number) => boolean } = {
   calendar: ({ id }, found) =>
     found === null || (found.pickedId === null ? found.id === id : found.pickedId === id && (found.floor?.items ?? []).some((i) => i.id === id)),
-  open: (_, { spans }, now) => spans.every((s) => near(now, ...s)),
+  open: (_, { spans }, now) => spans.every(([start, end], i) => start >= (spans[i - 1]?.[1] ?? now - OPEN_SINCE_MS) && near(now, end)),
   day: (_, { ids, times }, now) => times.every((t) => t.start < t.end && near(now, t.start, t.end) && t.free.every((i) => i < ids.length)),
 };
 
@@ -193,9 +198,18 @@ export const FromSite = z.discriminatedUnion("type", [
 ]);
 export type FromSite = z.infer<typeof FromSite>;
 
+/**
+ * The 32 bytes of a key, written the one way they are compared and kept. Text can say the same bytes in
+ * four ways, and each would be somebody else with a name of their own.
+ */
+const Key = z.string().max(43).refine((key) => {
+  const bytes = Buffer.from(key, "base64url");
+  return bytes.length === 32 && bytes.toString("base64url") === key;
+});
+
 /** From an owner's server. */
 export const FromServer = z.discriminatedUnion("type", [
-  z.object({ v, type: z.literal("claim"), key: z.string().regex(/^[0-9A-Za-z_-]{43}$/), proof: z.string().max(2_000) }),
+  z.object({ v, type: z.literal("claim"), key: Key, proof: z.string().max(2_000) }),
   z.object({ v, type: z.literal("answer"), id: z.number().int(), answer: z.unknown() }),
   /** It could not answer: too much to do, or something broke. */
   z.object({ v, type: z.literal("failed"), id: z.number().int() }),
@@ -208,6 +222,7 @@ export const REFUSED_LINE = {
   version: "This server speaks an older or newer language than delt.at. Run ./update.sh.",
   in_use: "Another server with the same key is connected. Only one can have the name: switch the other one off.",
   crowded: "Too many servers are connected from this address, or in all. It will try again.",
+  not_given: "delt.at does not give out names yet.",
 } as const;
 export type LineRefusal = keyof typeof REFUSED_LINE | NameRefusal;
 
