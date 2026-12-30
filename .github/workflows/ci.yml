@@ -85,9 +85,10 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      # Same reason as the test job: the examples suite imports the SDK by package name. The CLI is
-      # built too, because its suite runs `watch` from dist/ with node, the way a user runs it.
-      - run: cd packages/client && bun run build
+      # Same reason as the test job: the examples suite imports the SDK by package name, and the demo's
+      # suite starts the site, which imports the MCP server too. The CLI is built as well, because its
+      # suite runs `watch` from dist/ with node, the way a user runs it.
+      - run: cd packages/mcp && bun run build
       - run: cd packages/cli && bun run build
       - name: Cache the deltat binary
         id: deltat-bin
@@ -116,7 +117,7 @@ jobs:
           DELTAT_INTEGRATION_PORT=5433 \
           DELTAT_INTEGRATION_PASSWORD="$DELTAT_PASSWORD" \
           TZ=Europe/Berlin \
-            bun test packages/client/integration/ packages/examples/integration/ packages/cli/integration/ packages/mcp/integration/
+            bun test packages/client/integration/ packages/examples/integration/ packages/cli/integration/ packages/mcp/integration/ demo/integration/
       - name: Print the server log
         if: failure()
         run: cat "$RUNNER_TEMP/deltat.log"
