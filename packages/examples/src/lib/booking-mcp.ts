@@ -129,7 +129,8 @@ export function registerBookingTools(server: McpServer, deps: BookingToolDeps, c
         your_name: z.string().max(60).optional().describe("Only if you are asked for it: who the booking is for"),
       },
     },
-    async ({ calendar_id, hold_id, expected_price_cents, your_name }) => {      const contact = await caller.contact();
+    async ({ calendar_id, hold_id, expected_price_cents, your_name }) => {
+      const contact = await caller.contact();
       const name = your_name?.trim() || contact?.name;
       if (!name) return refused("Your sign-in gives no name. Ask the person who the booking is for, and pass it as your_name.");
       const record = deps.registry.get(calendar_id);
