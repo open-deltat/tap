@@ -1,4 +1,4 @@
-import type { AvailabilitySlot, DeltaT } from "@open-deltat/client";
+import { counterOffer, type AvailabilitySlot, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
@@ -164,8 +164,20 @@ export async function holdSlot(
       expiresAt: Date.now() + HOLD_TTL_MS,
     });
     return { ok: true, value: { holdId: hold.id, expiresAt: hold.expiresAt } };
-  } catch {
-    return { ok: false, error: "Someone else is holding that slot right now. Pick another." };
+  } catch (err) {
+    return { ok: false, error: holdRefusalText(err) };
+  }
+}
+
+/** A hold deltat refused, as the person or agent reads it. It claims no reason the server did not give. */
+export function holdRefusalText(err: unknown): string {
+  switch (counterOffer(err)?.blockedBy) {
+    case "hold":
+      return "Someone else is holding that time right now. Pick another, or try again in a few minutes: a hold runs out on its own.";
+    case "booking":
+      return "That time is already booked. Pick another.";
+    default:
+      return "That time could not be held. Pick another.";
   }
 }
 

@@ -92,7 +92,9 @@ Monitor tool and every change arrives as a message.
 - `--json` prints exactly one JSON object per result on stdout (one per line for `watch`). Field
   names match the MCP server's, so an agent that learned one reads the other.
 - Refusals in `--json` say `"booked": false, "held": false, "reserved": false`, carry any
-  `alternatives`, and a `next` step.
+  `alternatives`, and a `next` step. `blocked_by` is `"hold"` (it runs out, so waiting may help) or
+  `"booking"` (it does not), and is left out when the server did not say; it needs a deltat newer
+  than 0.5.0.
 - Exit codes: `0` ok, `1` server fault (retrying will not help), `2` bad input, `3` conflict (pick
   another time), `4` hold expired, `5` not found.
 - An unknown calendar id is refused as not found. Reading it directly would come back empty and look

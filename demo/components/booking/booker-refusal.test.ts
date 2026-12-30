@@ -13,7 +13,7 @@ describe("what the booker says when a hold is refused", () => {
   });
 
   test("a sentence the server wrote for people passes through", () => {
-    const text = "Someone else is holding that slot right now. Pick another.";
+    const text = "That time is already booked. Pick another.";
     expect(refusalOf(text)).toEqual({ kind: "message", text });
   });
 

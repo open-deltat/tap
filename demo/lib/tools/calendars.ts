@@ -79,7 +79,7 @@ export function forgetIfMissing(which: ToolCalendar, codes: readonly string[]): 
   if (codes.includes("NOT_FOUND")) forgetCalendar(which);
 }
 
-/** The SDK's own refusal reading: the same code and alternatives the MCP server and CLI report. */
+/** The SDK's own refusal reading: the same code, alternatives and blocker the MCP server and CLI report. */
 export function refusal(err: unknown): { code: string; reply: unknown } {
   const r = classifyRefusal(err);
   return {
@@ -88,6 +88,7 @@ export function refusal(err: unknown): { code: string; reply: unknown } {
       code: r.code,
       message: r.message,
       ...(r.offer ? { alternatives: r.offer.alternatives, retrySameSpan: r.offer.retrySameSpan } : {}),
+      ...(r.offer?.blockedBy ? { blockedBy: r.offer.blockedBy } : {}),
     },
   };
 }
