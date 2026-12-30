@@ -69,13 +69,14 @@ async function ownDeltat(extraEnv: Record<string, string> = {}) {
     await state.proc?.exited;
     state.proc = null;
   };
-  servers.push({ kill });
+  // SIGKILL, because a frozen process never gets to act on SIGTERM.
+  servers.push({ kill: async () => (state.proc?.kill("SIGKILL"), kill()) });
   await start();
-  return { port, dir, start, kill };
+  return { port, dir, start, kill, freeze: () => state.proc?.kill("SIGSTOP"), thaw: () => state.proc?.kill("SIGCONT") };
 }
 
 const clientFor = (port: number, tls?: boolean | { ca: string }) =>
-  new DeltaT({ host: "127.0.0.1", port, database: "resilience", password: PASSWORD, ...(tls !== undefined ? { tls } : {}) });
+  new DeltaT({ host: "127.0.0.1", port, database: "resilience", password: PASSWORD, timeoutMs: 2_000, ...(tls !== undefined ? { tls } : {}) });
 
 async function openCalendar(dt: DeltaT): Promise<string> {
   const r = await dt.resources.create({ name: "resilience", capacity: 5 });
@@ -166,6 +167,68 @@ describe("a subscription outlives deltat going down", () => {
       expect(true).toBe(true);
     },
     15_000
+  );
+});
+
+describe("calls work again soon after deltat is back", () => {
+  liveTest(
+    "with twenty visitors asking all the while",
+    async () => {
+      const server = await ownDeltat();
+      const dt = clientFor(server.port);
+      const calendar = await openCalendar(dt);
+      await server.kill();
+
+      const over = { yet: false };
+      const visitors = Array.from({ length: 20 }, async () => {
+        while (!over.yet) {
+          await dt.bookings.get(calendar).catch(() => undefined);
+          await Bun.sleep(20);
+        }
+      });
+      await Bun.sleep(1_000);
+      await server.start();
+
+      const back = Date.now();
+      const answered = async (): Promise<number> =>
+        (await dt.bookings.get(calendar).then(() => true, () => false)) ? Date.now() - back : Bun.sleep(20).then(answered);
+      const waited = await answered();
+      over.yet = true;
+      await Promise.all(visitors);
+      await dt.close();
+      expect(waited).toBeLessThan(2_000);
+    },
+    60_000
+  );
+});
+
+describe("a deltat that is there but says nothing", () => {
+  liveTest(
+    "every call ends in an error, and calls and subscriptions work once it answers again",
+    async () => {
+      const server = await ownDeltat();
+      const dt = clientFor(server.port);
+      const calendar = await openCalendar(dt);
+      const heard: Change[] = [];
+      await dt.events.watch(calendar, (change) => heard.push(change));
+      const hold = (hour: number) =>
+        dt.holds.place({ resourceId: calendar, start: T0 + hour * HOUR, end: T0 + (hour + 1) * HOUR, expiresAt: Date.now() + 300_000 });
+
+      server.freeze();
+      // More than the pool has connections, so some wait for one.
+      const calls = [...Array.from({ length: 30 }, () => dt.bookings.get(calendar)), hold(1)];
+      const outcomes = await Promise.race([
+        Promise.all(calls.map((call) => call.then(() => "answered", sqlstateOf))),
+        Bun.sleep(20_000).then(() => "still waiting"),
+      ]);
+      expect(outcomes).toEqual(calls.map(() => expect.stringMatching(/^(QUERY_TIMEOUT|CONNECTION_DESTROYED)$/)));
+
+      server.thaw();
+      await hold(5);
+      expect(await until(() => heard.some((change) => change.start === T0 + 5 * HOUR), 5_000)).toBe(true);
+      await dt.close();
+    },
+    45_000
   );
 });
 

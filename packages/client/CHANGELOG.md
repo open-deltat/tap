@@ -9,6 +9,9 @@ All notable changes to `@open-deltat/client` are documented here.
   take one. Write the id down first, and a create whose answer never arrived can be looked up or
   deleted.
 
+- **`timeoutMs`**, 30 s by default: a call to a deltat that hangs now ends with `QUERY_TIMEOUT`, where
+  it used to wait for ever. A write that ended this way may have happened all the same.
+
 ### Changed
 - **postgres.js 4.** It needs Node.js 20 or later, or Bun. Whoever passes their own `Sql` to `DeltaT`
   makes it with version 4 too.

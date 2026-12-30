@@ -19,10 +19,23 @@ export interface DeltaTOptions {
    * the password to whoever answers. Without it the password crosses the network in the clear.
    */
   tls?: boolean | { ca: string };
+  /**
+   * How long a call may wait for deltat, 30 s by default. It then ends with `QUERY_TIMEOUT` within
+   * another 5 s, and a write may have happened all the same. Waiting for one's turn counts: tens of
+   * thousands of calls at once need more, or one of the calls that take many rows.
+   */
+  timeoutMs?: number;
 }
 
 const sslFor = (tls: DeltaTOptions["tls"]) =>
   tls ? { rejectUnauthorized: true, ...(typeof tls === "object" ? { ca: tls.ca } : {}) } : false;
+
+/**
+ * postgres.js triples its wait with every failed connection of the whole pool, up to 20 s, so after a
+ * restart of deltat that took a moment every call was still refused for a quarter of a minute. Random,
+ * so that many clients do not all come back in the same instant.
+ */
+const secondsUntilReconnect = () => 0.1 + Math.random() * 0.4;
 
 /**
  * Entry point to a deltat database. Holds one pgwire connection and exposes the typed sub-APIs
@@ -52,6 +65,8 @@ export class DeltaT {
         ssl: sslFor(opts.tls),
         fetch_types: false,
         prepare: false,
+        backoff: secondsUntilReconnect,
+        query_timeout: (opts.timeoutMs ?? 30_000) / 1000,
       });
     }
 

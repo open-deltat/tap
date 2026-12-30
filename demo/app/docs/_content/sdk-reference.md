@@ -30,7 +30,7 @@ One `DeltaT` per database, and reuse it. The `database` value is the tenant, so 
 constructor(options?: DeltaTOptions | Sql)
 ```
 
-Open a connection from options (`host`, `port`, `database`, `username`, `password`, `tls`), or wrap an existing postgres `Sql` instance. Unspecified options fall back to `localhost`, `5433`, database `default` and username `user` (the server ignores the username). Always pass the password the server was started with: the client's own fallback, `deltat`, only works if you started the server with that password. `tls: true` (or `{ ca }` for a private certificate) connects over TLS, always verified.
+Open a connection from options (`host`, `port`, `database`, `username`, `password`, `tls`), or wrap an existing postgres `Sql` instance. Unspecified options fall back to `localhost`, `5433`, database `default` and username `user` (the server ignores the username). Always pass the password the server was started with: the client's own fallback, `deltat`, only works if you started the server with that password. `tls: true` (or `{ ca }` for a private certificate) connects over TLS, always verified. A call that gets no answer for `timeoutMs` (30 seconds unless you say otherwise) ends with the code `QUERY_TIMEOUT`; if it was a write, look whether it happened before you repeat it.
 
 ```ts
 const db = new DeltaT({ host: "localhost", port: 5433, database: "acme", password: process.env.DELTAT_PASSWORD });
