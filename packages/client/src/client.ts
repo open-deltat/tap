@@ -25,6 +25,13 @@ const sslFor = (tls: DeltaTOptions["tls"]) =>
   tls ? { rejectUnauthorized: true, ...(typeof tls === "object" ? { ca: tls.ca } : {}) } : false;
 
 /**
+ * postgres.js triples its wait with every failed connection of the whole pool, up to 20 s, so after a
+ * restart of deltat that took a moment every call was still refused for a quarter of a minute. Random,
+ * so that many clients do not all come back in the same instant.
+ */
+const secondsUntilReconnect = () => 0.1 + Math.random() * 0.4;
+
+/**
  * Entry point to a deltat database. Holds one pgwire connection and exposes the typed sub-APIs
  * (`resources`, `rules`, `bookings`, `holds`, `availability`, `events`) over it. Pass connection
  * options, or an existing postgres `Sql` to reuse a pool.
@@ -52,6 +59,7 @@ export class DeltaT {
         ssl: sslFor(opts.tls),
         fetch_types: false,
         prepare: false,
+        backoff: secondsUntilReconnect,
       });
     }
 

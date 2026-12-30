@@ -169,6 +169,38 @@ describe("a subscription outlives deltat going down", () => {
   );
 });
 
+describe("calls work again soon after deltat is back", () => {
+  liveTest(
+    "with twenty visitors asking all the while",
+    async () => {
+      const server = await ownDeltat();
+      const dt = clientFor(server.port);
+      const calendar = await openCalendar(dt);
+      await server.kill();
+
+      const over = { yet: false };
+      const visitors = Array.from({ length: 20 }, async () => {
+        while (!over.yet) {
+          await dt.bookings.get(calendar).catch(() => undefined);
+          await Bun.sleep(20);
+        }
+      });
+      await Bun.sleep(1_000);
+      await server.start();
+
+      const back = Date.now();
+      const answered = async (): Promise<number> =>
+        (await dt.bookings.get(calendar).then(() => true, () => false)) ? Date.now() - back : Bun.sleep(20).then(answered);
+      const waited = await answered();
+      over.yet = true;
+      await Promise.all(visitors);
+      await dt.close();
+      expect(waited).toBeLessThan(2_000);
+    },
+    60_000
+  );
+});
+
 describe("TLS", () => {
   withOpenssl(
     "a self-signed deltat is reachable when its certificate is trusted, subscriptions included, and refused otherwise",
