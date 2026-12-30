@@ -41,7 +41,7 @@ export function CodeBlock({
           onClick={copy}
           data-umami-event={event}
           data-umami-event-from={from}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium text-[#e4e4e7] transition-colors hover:bg-white/10"
+          className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium text-[#e4e4e7] transition-colors hover:bg-white/10 sm:h-9"
         >
           {state === "copied" ? <Check className="h-3.5 w-3.5 text-[#34d399]" /> : <Copy className="h-3.5 w-3.5" />}
           {state === "copied" ? "Copied" : state === "failed" ? "Select and copy" : "Copy"}
