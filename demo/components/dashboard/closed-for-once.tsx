@@ -8,6 +8,7 @@ import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
 import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import { dayKeyIn } from "@/components/booking/open-days";
+import { useLocale } from "@/lib/use-locale";
 
 // Closing for once, without touching the weekly hours or the plan (closed-times.ts).
 
@@ -41,7 +42,7 @@ export function ClosedForOnce({
   const [typing, setTyping] = useState(false);
   const [hours, setHours] = useState({ from: "12:00", to: "13:00" });
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
-  const date = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", timeZone: timezone });
+  const date = new Intl.DateTimeFormat(useLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: timezone });
 
   const run = (work: () => Promise<{ ok: true } | { ok: false; error: string }>) =>
     start(async () => {

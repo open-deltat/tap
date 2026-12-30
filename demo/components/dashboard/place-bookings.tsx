@@ -13,6 +13,7 @@ import type { HeldSpan } from "@open-deltat/examples/lib/schedule-diff";
 import { dayKeyIn, pickerDateOf } from "@/components/booking/open-days";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
+import { useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
 import { CancelBooking } from "./cancel-booking";
 import { ClosedForOnce, during } from "./closed-for-once";
@@ -79,8 +80,9 @@ export function PlaceBookings({
   // Without a choice: what is on now, else what comes next, else the day's last.
   const time = times.find((t) => t.start === chosen) ?? times.find((t) => t.end > now) ?? times.at(-1) ?? null;
 
-  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
-  const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(pickerDateOf(day));
+  const locale = useLocale();
+  const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
+  const dayLabel = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" }).format(pickerDateOf(day));
   const who = (b: LiveBooking) => b.name ?? "Booked";
 
   /** Closed for once at that time: everything, or this one table. */

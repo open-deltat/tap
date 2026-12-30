@@ -12,6 +12,7 @@ import {
   type RequestView,
 } from "@open-deltat/examples/actions/meeting-requests";
 import { RequestStatus, spanLabel } from "@/components/booking/request-status";
+import { useLocale } from "@/lib/use-locale";
 
 // The owner's inbox: who asked for which time, and the answer. Pending first, since those are the
 // ones waiting on a decision; everything else stays listed so the history is one glance away.
@@ -28,6 +29,7 @@ export function MeetingInbox({
   const [declining, setDeclining] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [pending, start] = useTransition();
+  const locale = useLocale();
 
   const refresh = async () => {
     const inbox = await calendarMeetingRequests(calendarId);
@@ -70,7 +72,7 @@ export function MeetingInbox({
         <li key={r.id} className="flex flex-col gap-3 px-4 py-3 text-sm">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex flex-col gap-0.5">
-              <span className="font-medium">{spanLabel(r.start, r.end, timezone)}</span>
+              <span className="font-medium">{spanLabel(r.start, r.end, timezone, locale)}</span>
               <span className="text-muted-foreground text-xs">
                 {r.contact?.name}
                 {r.contact?.email ? ` · ${r.contact.email}${r.contact.emailVerified ? "" : " (unverified)"}` : ""}

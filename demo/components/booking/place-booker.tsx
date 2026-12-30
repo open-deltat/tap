@@ -10,6 +10,7 @@ import { mostHeldAt, type FloorItem } from "@open-deltat/examples/lib/floor-plan
 import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
+import { useElsewhere, useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
@@ -146,11 +147,12 @@ export function PlaceBooker({
   const freeNow = slot ? free.get(slot.start) : undefined;
 
   // The language of the visitor for words, the place's zone for the clock, on 24 hours as in search.
-  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz });
-  const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
-  const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+  const locale = useLocale();
+  const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz });
+  const shortDay = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short" });
+  const longDay = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" });
   const at = (ms: number) => `${longDay.format(pickerDateOf(dayKeyIn(ms, tz)))}, ${clock.format(ms)}`;
-  const viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const elsewhere = useElsewhere(tz);
 
   /** What the visitor holds is not free either, and neither is what they are just giving back. */
   const settled = known && freeNow !== undefined && held === null && !hold.pending && !hold.lettingGo;
@@ -280,12 +282,12 @@ export function PlaceBooker({
             </div>
           ) : null}
         </div>
-        {viewerTz === tz ? null : (
+        {elsewhere ? (
           <p className="flex items-center gap-1 text-xs text-dt-ink-3">
             <Globe className="size-3" />
             Times shown in {tz.replaceAll("_", " ")}
           </p>
-        )}
+        ) : null}
       </div>
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start">

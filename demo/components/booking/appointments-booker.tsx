@@ -9,6 +9,7 @@ import { getPublicOpenTime } from "@open-deltat/examples/actions/public-booking"
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useElsewhere, useLocale } from "@/lib/use-locale";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
@@ -56,9 +57,10 @@ export function AppointmentsBooker({
   const tz = record.timezone;
   /** The calendar's, which can still be the last day of the visitor's previous month. */
   const [today] = useState<Date>(() => pickerDateOf(dayKeyIn(Date.now(), tz)));
+  const locale = useLocale();
   const time = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
-    [tz]
+    (ms: number) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
+    [locale, tz]
   );
 
   // The first read opens the page on the day the link names (coming back from sign-in), else on the
@@ -94,14 +96,13 @@ export function AppointmentsBooker({
   const { held, signInFor } = hold;
 
   // A calendar day is a date, not an instant: format its parts as they are, in no zone.
-  const dateLabel = day ? new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day)) : "";
+  const dateLabel = day ? new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day)) : "";
   const slots = (day && open?.byDay.get(day)) || [];
   const nothingFree = open !== null && open.byDay.size === 0;
 
   // Every time on this page is the calendar's local time. Say so when the visitor is somewhere else,
   // otherwise they read "14:00" as their own afternoon and arrive at the wrong hour.
-  const viewerTz = typeof Intl === "undefined" ? tz : Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzNote = viewerTz === tz ? null : `Times shown in ${tz.replace(/_/g, " ")}`;
+  const tzNote = useElsewhere(tz) ? `Times shown in ${tz.replace(/_/g, " ")}` : null;
 
   return (
     <Card>

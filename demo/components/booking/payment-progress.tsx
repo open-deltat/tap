@@ -10,6 +10,7 @@ import { releasePublicHold } from "@open-deltat/examples/actions/public-booking"
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { PurchaseStatus, PurchaseView } from "@open-deltat/examples/lib/purchase-service";
 import { Card, CardContent } from "@/components/ui/card";
+import { useLocale } from "@/lib/use-locale";
 import { AddToCalendar } from "./booked-next";
 import { spanLabel } from "./request-status";
 
@@ -146,10 +147,11 @@ function Heading({ icon, title, children }: { icon: React.ReactNode; title: stri
 }
 
 function Facts({ view, calendar, money }: { view: PurchaseView; calendar: { timezone: string } | null; money: string }) {
+  const locale = useLocale();
   return (
     <dl className="flex flex-col gap-2 border-y border-dt-line py-4 text-[15px]">
       <Fact label="What">{view.title}</Fact>
-      {calendar ? <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone)}</Fact> : null}
+      {calendar ? <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone, locale)}</Fact> : null}
       <Fact label="Price">{money}</Fact>
     </dl>
   );

@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import type { Slot } from "./slots";
 import { dayKeyIn, keyOfPickerDate, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
 import { RequestStatus, spanLabel } from "./request-status";
+import { useElsewhere, useLocale } from "@/lib/use-locale";
 
 // The public page of a calendar whose owner approves each meeting. Same shape as the instant booker
 // (a month, the day's free times), but picking a time asks rather than holds: nothing is reserved,
@@ -53,9 +54,10 @@ export function MeetingRequester({
   const [requests, setRequests] = useState<RequestView[]>(initialRequests);
   const [pending, start] = useTransition();
 
+  const locale = useLocale();
   const time = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
-    [tz]
+    (ms: number) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
+    [locale, tz]
   );
 
   const load = useCallback(async () => {
@@ -101,9 +103,8 @@ export function MeetingRequester({
 
   const slots = byDay.get(day) ?? [];
   // A calendar day is a date, not an instant: format its parts as they are, in no zone.
-  const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day));
-  const viewerTz = typeof Intl === "undefined" ? tz : Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzNote = viewerTz === tz ? null : `Times shown in ${tz.replace(/_/g, " ")}`;
+  const dateLabel = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day));
+  const tzNote = useElsewhere(tz) ? `Times shown in ${tz.replace(/_/g, " ")}` : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -240,7 +241,7 @@ export function MeetingRequester({
             {requests.map((r) => (
               <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
                 <div className="flex flex-col">
-                  <span>{spanLabel(r.start, r.end, tz)}</span>
+                  <span>{spanLabel(r.start, r.end, tz, locale)}</span>
                   {r.reason ? <span className="text-muted-foreground text-xs">“{r.reason}”</span> : null}
                 </div>
                 <div className="flex items-center gap-2">

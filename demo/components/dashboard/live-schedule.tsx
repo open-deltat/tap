@@ -25,6 +25,7 @@ import { CancelBooking } from "@/components/dashboard/cancel-booking";
 import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
 import { dayFromToday, dayView, offsetFromToday, without } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
+import { useLocale } from "@/lib/use-locale";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
 // (grey), bookings (green), and active holds (amber) on an hour axis, plus a real-time activity
@@ -132,19 +133,20 @@ export function LiveSchedule({
     [calendarId]
   );
 
+  const locale = useLocale();
   const clock = useCallback(
     (ms: number) => {
       try {
-        return new Intl.DateTimeFormat(undefined, { timeStyle: "medium", timeZone: timezone }).format(ms);
+        return new Intl.DateTimeFormat(locale, { timeStyle: "medium", timeZone: timezone }).format(ms);
       } catch {
         return new Date(ms).toISOString();
       }
     },
-    [timezone]
+    [locale, timezone]
   );
   const timeOnly = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: timezone }).format(ms),
-    [timezone]
+    (ms: number) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: timezone }).format(ms),
+    [locale, timezone]
   );
 
   const push = useCallback((line: Omit<LogLine, "key" | "at">) => {
@@ -247,7 +249,7 @@ export function LiveSchedule({
   // The selected day, and everything on it, in the calendar's timezone.
   const day = dayFromToday(Date.now(), timezone, dayOffset);
   // A date, not an instant: its parts are formatted as they are, in no zone.
-  const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(pickerDateOf(day));
+  const dayLabel = new Intl.DateTimeFormat(locale, { weekday: "long", month: "short", day: "numeric" }).format(pickerDateOf(day));
 
   const view = useMemo(() => {
     const { axisStart, axisEnd, ticks, open, bookings: dayBookings, holds: dayHolds } = dayView(day, timezone, week, shown, holds);
