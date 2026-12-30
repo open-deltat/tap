@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AutoPay } from "./auto-pay";
 import { NOT_ONE_SLOT, bookableHold, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
-import { calendarUid, opaqueRef, type BookingDetailsStore } from "./booking-details";
+import { calendarUid, type BookingDetailsStore } from "./booking-details";
+import { CEILINGS, type CancelRule } from "./booking-rules";
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
 import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
@@ -45,6 +46,8 @@ export type PurchaseView = Pick<Purchase, "start" | "end" | "amountCents" | "cur
   readonly title: string;
   readonly calendarUid: string;
   readonly status: PurchaseStatus;
+  /** Until when they can cancel it by themselves and have the money back. */
+  readonly cancel: CancelRule;
 };
 
 /** "paused": it worked before and Stripe stopped it, so nobody can book a paid time until that is solved. */
@@ -58,6 +61,8 @@ export interface Purchases {
     holdId: string;
     bookedBy: string;
     email: string | null;
+    /** What they answered to the owner's questions, unchecked. */
+    answers?: unknown;
     account: string;
     returnUrl: string;
     /** The price on an auto-pay button. Null when the person was told they pay at Stripe. */
@@ -90,8 +95,8 @@ export const AUTO_PAY_A_DAY_CENTS = 20_000;
 /** Stripe takes 250 characters for what is sold. Ten seats with long names have more. */
 const MAX_TITLE_LENGTH = 200;
 
-/** A booking is at most two months ahead, and Stripe gives up on a refund after 45 days. */
-const RECHECK_REFUNDS_MS = 120 * 86_400_000;
+/** As far ahead as anybody books, and Stripe gives up on a refund after 45 days. */
+const RECHECK_REFUNDS_MS = (CEILINGS.daysAhead + 60) * 86_400_000;
 
 export function createPurchases(deps: PurchaseDeps): Purchases {
   const { registry, purchases, sellers, autoPay, details, openHolds, now } = deps;
@@ -191,8 +196,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         if (outcome.kind === "unknown") return p;
         // A refused hold may be one that an earlier, unanswered commit used up only just now.
         const bookingId = outcome.kind === "booked" ? outcome.bookingId : await alreadyBooked(p);
-        openHolds.close(p.id);
         if (bookingId) return to(p, { kind: "booked", paymentId, bookingId });
+        openHolds.close(p.id);
         await provider().giveBack(p.seller, paymentId);
         return to(p, { kind: "void", why: "taken" }, null);
       }
@@ -201,10 +206,12 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         // After the row that says "booked": a cancel finds its booking through these details, and by
         // then it finds the payment too.
         if (p.booker) {
-          const { name, email } = p.booker;
-          const who = { account: p.account, name, email, note: null, source: "web", createdAt: now() } as const;
+          const { name, email, answers } = p.booker;
+          const who = { account: p.account, name, email, note: null, answers, cancel: p.cancel, source: "web", createdAt: now() } as const;
           await details.put(...[{ bookingId, calendarId: p.calendarId }, ...p.more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who })));
         }
+        // Closed once it is written down whose booking it is, so that a limit per person never misses it.
+        openHolds.close(p.id);
         if (await provider().charge(p.seller, paymentId)) {
           // Before "paid", which forgets the address. Run again after a crash, it is still one message.
           const { label, start, end } = p;
@@ -285,7 +292,7 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
   return {
     takesPayment: (calendarId) => sellerOf(calendarId) !== null,
 
-    async start({ calendarId, holdId, bookedBy, email, account, returnUrl, agreed }) {
+    async start({ calendarId, holdId, bookedBy, email, answers, account, returnUrl, agreed }) {
       // One of several may cost nothing, so the seller is whoever sells any of them.
       const together = [calendarId, ...(openHolds.get(holdId)?.more ?? []).map((m) => m.calendarId)];
       const known = together.map(sellerOf).find((s) => s !== null) ?? null;
@@ -293,9 +300,9 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
 
       // Pressed again after a lost answer: the hold may be booked and gone by now, so it is not asked.
       if (purchases.get(holdId)?.account !== account) {
-        const checked = bookableHold(deps, calendarId, holdId, bookedBy, email, account);
+        const checked = bookableHold(deps, calendarId, holdId, bookedBy, email, account, answers);
         if (!checked.ok) return checked;
-        const { hold, name, mail, records } = checked.value;
+        const { hold, told, records } = checked.value;
         const [record] = records;
         const amountCents = records.reduce((sum, r) => sum + (r.priceCents ?? 0), 0);
         if (paidTo === null || !record || amountCents === 0) return fail("This time is not paid by card here.");
@@ -316,8 +323,9 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           seller: paidTo.accountId,
           amountCents,
           currency,
-          label: opaqueRef(),
-          booker: { name, email: mail },
+          label: hold.label,
+          booker: { ...told, answers: [...told.answers] },
+          cancel: hold.cancel,
           page: { title: nameTogether(registry, records.map((r) => r.id)).slice(0, MAX_TITLE_LENGTH), when: describeSpan(hold.start, hold.end, record.timezone), returnUrl },
           createdAt: now(),
           state: card ? { kind: "reserving", customerId: card.customerId, cardId: card.cardId } : { kind: "paying", checkout: null },
@@ -336,10 +344,10 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
       if (!mine || mine.account !== account) return fail("There is no such payment on your account.");
       const moved = await advance(purchaseId).catch(() => undefined);
       const p = moved ?? purchases.get(purchaseId) ?? mine;
-      const { start, end, amountCents, currency } = p;
+      const { start, end, amountCents, currency, cancel } = p;
       // Stripe did not answer, so they may just have paid: never ask them to pay again on a guess.
       const status: PurchaseStatus = !moved && p.state.kind === "paying" ? { kind: "working" } : statusOf(p);
-      return { ok: true, value: { title: p.page.title, calendarUid: calendarUid(p), start, end, amountCents, currency, status } };
+      return { ok: true, value: { title: p.page.title, calendarUid: calendarUid(p), start, end, amountCents, currency, status, cancel } };
     },
 
     paidFor(bookingId) {

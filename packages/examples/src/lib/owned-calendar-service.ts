@@ -1,7 +1,8 @@
 import { expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
 import { bookedTogether, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import type { Cancelling } from "./cancelling";
-import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
+import { changeRules, daysToOpen, type BookingMode, type BookingRules, type Refusal, type Ruled } from "./booking-rules";
+import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, nameTogether, normalizeBookableName, resourceIdsOf } from "./public-bookables";
@@ -14,7 +15,6 @@ import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
 import {
-  HORIZON_DAYS,
   ALLOWED_SLOT_MINUTES,
   isKnownTimeZone,
   validateWeek,
@@ -43,12 +43,13 @@ type WeekRanges = readonly { dow: number; startTime: string; endTime: string }[]
 const hasHours = (week: WeekHours): boolean => Object.values(week).some((r) => r && r.length > 0);
 
 /**
- * The open-hour rules a weekly pattern means, from the calendar's today through HORIZON_DAYS ahead.
- * The one expansion both a save and the daily roll-forward use, so they cannot disagree on what a
- * pattern means. Throws if the recurrence cannot be expanded.
+ * The open-hour rules a weekly pattern means, from the calendar's today as far ahead as it is booked.
+ * The one expansion a save, a change of the booking rules and the daily roll-forward use, so they
+ * cannot disagree on what a pattern means. Throws if the recurrence cannot be expanded.
  */
-function openHourSegments(ranges: WeekRanges, timeZone: string, now: number): { start: number; end: number }[] {
-  const { fromDate, toDate } = dateRangeInZone(now, timeZone, HORIZON_DAYS);
+function openHourSegments(ranges: WeekRanges, calendar: Ruled, now: number): { start: number; end: number }[] {
+  const timeZone = calendar.timezone;
+  const { fromDate, toDate } = dateRangeInZone(now, timeZone, daysToOpen(calendar, now));
   return ranges
     .flatMap((range) =>
       expandRecurrence({
@@ -87,7 +88,7 @@ function validateName(raw: string): Outcome<string> {
 /**
  * Create an empty calendar (a deltat resource with no open hours yet), owned by the principal.
  * `capacity` (bookings at the same time) and `bufferMinutes` (turnover after each booking) live in
- * the kernel, the only place they are kept; callers validate their ranges. `bookingMode` and
+ * the kernel, the only place they are kept; callers validate their ranges. `bookingMode`, `rules` and
  * `display` are written with the record, so it is right from its first write: a calendar meant to
  * take requests never reads as instant while its hours are still being written.
  */
@@ -100,6 +101,7 @@ export async function createOwnedCalendar(
     capacity?: number;
     bufferMinutes?: number;
     bookingMode?: BookingMode;
+    rules?: BookingRules;
     display?: Display;
   }
 ): Promise<Outcome<{ id: string }>> {
@@ -124,6 +126,7 @@ export async function createOwnedCalendar(
       priceCents: null,
       week: {},
       bookingMode: input.bookingMode,
+      rules: input.rules,
       display: input.display,
     });
     return { ok: true, value: { id: resource.id } };
@@ -147,8 +150,7 @@ export async function saveAvailability(
   deps: OwnedDeps,
   input: { id: string; owner: string } & AvailabilityInput
 ): Promise<Outcome<BookableRecord>> {
-  const record = deps.registry.authorizeOwner(input.id, input.owner);
-  if (!record) return { ok: false, error: "You do not own this calendar." };
+  if (!deps.registry.authorizeOwner(input.id, input.owner)) return { ok: false, error: "You do not own this calendar." };
 
   if (!ALLOWED_SLOT_MINUTES.includes(input.slotMinutes)) {
     return { ok: false, error: `Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.` };
@@ -170,7 +172,10 @@ export async function saveAvailability(
   if (!ranges.ok) return ranges;
 
   return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
-    const segments = expandOrFail(ranges.value, record.timezone, (deps.now ?? Date.now)());
+    // Read in the queue, so that how far ahead people book is what the rules say by now.
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    const segments = expandOrFail(ranges.value, record, (deps.now ?? Date.now)());
     if (!segments.ok) return segments;
 
     await deps.dt.rules.replaceOpenHours(input.id, segments.value);
@@ -186,9 +191,9 @@ export async function saveAvailability(
   });
 }
 
-function expandOrFail(ranges: WeekRanges, timeZone: string, now: number): Outcome<{ start: number; end: number }[]> {
+function expandOrFail(ranges: WeekRanges, calendar: Ruled, now: number): Outcome<{ start: number; end: number }[]> {
   try {
-    return { ok: true, value: openHourSegments(ranges, timeZone, now) };
+    return { ok: true, value: openHourSegments(ranges, calendar, now) };
   } catch (err) {
     console.error("open hours expansion failed:", err);
     return { ok: false, error: "Those hours could not be turned into a schedule. Check the times." };
@@ -196,16 +201,16 @@ function expandOrFail(ranges: WeekRanges, timeZone: string, now: number): Outcom
 }
 
 export interface RollReport {
-  /** Calendars whose rules now run HORIZON_DAYS from today. */
+  /** Calendars whose rules now run as far ahead from today as people book there. */
   rolled: string[];
   /** Calendars left as they were, with why. Their existing rules still stand. */
   failed: { id: string; error: string }[];
 }
 
 /**
- * Write every calendar's open hours forward to HORIZON_DAYS from today, from its stored weekly
- * pattern. Rules are only ever written HORIZON_DAYS ahead on a save, so without this a calendar
- * nobody re-saves runs out of open hours two months later and stops taking bookings.
+ * Write every calendar's open hours forward as far as it is booked ahead, from its stored weekly
+ * pattern. A save writes them only that far from its own day, so without this a calendar nobody
+ * re-saves runs out of open hours and stops taking bookings.
  *
  * The stored pattern is the only input, so the result is what a save of the same pattern would
  * write today: running it twice, or a hundred times, changes nothing more. It never adds hours the
@@ -237,12 +242,17 @@ async function rollOne(
   id: string
 ): Promise<{ ok: true } | { ok: false; error: string } | null> {
   const record = deps.registry.get(id);
-  if (!record || !hasHours(record.week)) return null;
+  return record ? writeOpenHours(deps.dt, record, deps.now()) : null;
+}
+
+/** The record's hours as open-hour rules in deltat, instead of those there. Null when it has none. */
+async function writeOpenHours(dt: DeltaT, record: BookableRecord, now: number): Promise<{ ok: true } | { ok: false; error: string } | null> {
+  if (!hasHours(record.week)) return null;
   const ranges = validateWeek(record.week);
   if (!ranges.ok) return ranges;
-  const segments = expandOrFail(ranges.value, record.timezone, deps.now());
+  const segments = expandOrFail(ranges.value, record, now);
   if (!segments.ok) return segments;
-  await deps.dt.rules.replaceOpenHours(id, segments.value);
+  await dt.rules.replaceOpenHours(record.id, segments.value);
   return { ok: true };
 }
 
@@ -307,18 +317,41 @@ export async function setOwnedCalendarShape(
   });
 }
 
-/** Book directly, or have every meeting approved first. */
-export function setOwnedBookingMode(
-  deps: Pick<OwnedDeps, "registry">,
-  input: { id: string; owner: string; mode: BookingMode }
-): Outcome<BookableRecord> {
-  const record = deps.registry.authorizeOwner(input.id, input.owner);
-  if (!record) return { ok: false, error: "You do not own this calendar." };
-  if (record.floor && input.mode === "request") {
-    return { ok: false, error: "People book tables and seats directly. A calendar with a plan cannot take meeting requests." };
-  }
-  const updated = deps.registry.updateOwned(input.id, input.owner, { bookingMode: input.mode });
-  return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
+/**
+ * Change how people book: whether they sign in, whether the owner approves it, and any of the booking
+ * rules, of which those left out stay. Bookings already made stay whatever the new rules say.
+ */
+export async function setOwnedBookingRules(
+  deps: OwnedDeps,
+  input: { id: string; owner: string; mode?: BookingMode; requireLoginToBook?: boolean; change?: unknown }
+): Promise<{ ok: true; value: BookableRecord } | Refusal> {
+  // In the queue the hours are written in, so that they never reach less far than the rules say.
+  return calendarWrites(input.id, async (): Promise<{ ok: true; value: BookableRecord } | Refusal> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    const mode = input.mode ?? record.bookingMode;
+    if (record.floor && mode !== "instant") {
+      return { ok: false, error: "People book tables and seats directly. A calendar with a plan cannot take meeting requests." };
+    }
+    const changed = changeRules(record.rules, input.change ?? {});
+    if (!changed.ok) return changed;
+    const now = (deps.now ?? Date.now)();
+    const next = { ...record, rules: changed.value };
+    if (daysToOpen(next, now) !== daysToOpen(record, now)) {
+      // Before the record, as a save does it: if this fails, people keep booking by the old rules.
+      const written = await writeOpenHours(deps.dt, next, now).catch((err: unknown) => {
+        console.error(`the open hours of ${input.id} could not be written:`, err instanceof Error ? err.message : "unknown error");
+        return { ok: false, error: "The opening hours could not be written that far just now, so no rule was changed. Try again." } as const;
+      });
+      if (written?.ok === false) return written;
+    }
+    const updated = deps.registry.updateOwned(input.id, input.owner, {
+      bookingMode: mode,
+      rules: changed.value,
+      ...(input.requireLoginToBook !== undefined && { requireLoginToBook: input.requireLoginToBook }),
+    });
+    return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
+  });
 }
 
 /**

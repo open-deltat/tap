@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
+import { DEFAULT_RULES, isBookingMode, readRules, type BookingMode, type BookingRules } from "./booking-rules";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
@@ -39,11 +40,10 @@ export interface BookableRecord {
    * no-show can be followed up) and is the platform's main organic sign-up path.
    */
   readonly requireLoginToBook: boolean;
-  /**
-   * `instant`: a visitor holds a slot and books it. `request`: a signed-in visitor asks for a time and
-   * the owner approves each meeting (meeting-requests.ts); nothing books without the owner.
-   */
+  /** Whether the owner approves what is booked: never, always, or only what starts soon (booking-rules.ts). */
   readonly bookingMode: BookingMode;
+  /** How many, how far ahead, until when, and what people are asked. */
+  readonly rules: BookingRules;
   /** How its public booking page looks (calendar-displays.ts). */
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
@@ -73,16 +73,10 @@ export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: reado
   return [...new Set(names)].join(", ");
 }
 
-export const BOOKING_MODES = ["instant", "request"] as const;
-export type BookingMode = (typeof BOOKING_MODES)[number];
-
-export const isBookingMode = (value: unknown): value is BookingMode =>
-  BOOKING_MODES.some((mode) => mode === value);
-
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "display" | "listing" | "floor" | "partOf"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -95,6 +89,14 @@ interface StoredRecord
   readonly week?: WeekHours;
   readonly requireLoginToBook?: boolean;
   readonly bookingMode?: BookingMode;
+  /**
+   * Set beside `bookingMode: "request"` for a calendar whose owner approves only what starts soon. An
+   * older version drops a record with a mode it does not know. This way it reads one it does know, and
+   * nothing is booked there without the owner.
+   */
+  readonly asksOnlySoon?: boolean;
+  /** Checked once, on load. Absent until the owner changes one. */
+  readonly rules?: BookingRules;
   /**
    * Unchecked on load, on purpose: a record written before views existed has none, and one written by
    * a newer version may name a view this one does not know. Both read as the default (toPublic)
@@ -135,6 +137,7 @@ export interface BookableRegistry {
     currency?: string;
     week?: WeekHours;
     bookingMode?: BookingMode;
+    rules?: BookingRules;
     display?: Display;
   }): { record: BookableRecord; manageKey: string };
   /** A calendar, or one table or seat on a calendar's plan (`partOf`). */
@@ -161,6 +164,7 @@ export interface BookableRegistry {
       week?: WeekHours;
       requireLoginToBook?: boolean;
       bookingMode?: BookingMode;
+      rules?: BookingRules;
       display?: Display;
       /** null takes the calendar out of search and deletes its place. */
       listing?: Listing | null;
@@ -218,7 +222,9 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
         .map((r) => {
           const floor = readFloorPlan(r.floor) ?? undefined;
           if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
-          return { ...r, floor };
+          const { rules, unreadable } = readRules(r.rules);
+          if (unreadable.length > 0) console.error(`Booking rules of ${r.id} that cannot be read and are as usual now: ${unreadable.join(", ")}.`);
+          return { ...r, floor, ...(r.rules !== undefined && { rules }) };
         })
         .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
     );
@@ -226,6 +232,9 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
     return new Map();
   }
 }
+
+/** How a mode is written down (StoredRecord.asksOnlySoon). */
+const storedMode = (mode: BookingMode) => ({ bookingMode: mode === "soon" ? "request" : mode, asksOnlySoon: mode === "soon" }) as const;
 
 function toPublic({
   keyHash: _keyHash,
@@ -236,6 +245,8 @@ function toPublic({
   week,
   requireLoginToBook,
   bookingMode,
+  asksOnlySoon,
+  rules,
   display,
   listing,
   floor,
@@ -248,7 +259,8 @@ function toPublic({
     week: week ?? {},
     // Default ON, including for records written before the field existed.
     requireLoginToBook: requireLoginToBook ?? true,
-    bookingMode: bookingMode ?? "instant",
+    bookingMode: bookingMode === "request" && asksOnlySoon ? "soon" : (bookingMode ?? "instant"),
+    rules: rules ?? DEFAULT_RULES,
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     listing: isListing(listing) ? listing : null,
     floor: floor ?? null,
@@ -336,7 +348,8 @@ export function openBookableRegistry(
         currency: input.currency ?? "EUR",
         week: input.week ?? {},
         ...(input.owner !== undefined && { owner: input.owner }),
-        ...(input.bookingMode !== undefined && { bookingMode: input.bookingMode }),
+        ...(input.bookingMode !== undefined && storedMode(input.bookingMode)),
+        ...(input.rules !== undefined && { rules: input.rules }),
         ...(input.display !== undefined && { display: input.display }),
       };
       records.set(stored.id, stored);
@@ -400,7 +413,8 @@ export function openBookableRegistry(
         ...(patch.currency !== undefined && { currency: patch.currency }),
         ...(patch.week !== undefined && { week: patch.week }),
         ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
-        ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
+        ...(patch.bookingMode !== undefined && storedMode(patch.bookingMode)),
+        ...(patch.rules !== undefined && { rules: patch.rules }),
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),

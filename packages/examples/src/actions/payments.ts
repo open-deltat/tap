@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { getSessionPrincipal } from "../lib/auth-session";
 import { SIGN_IN_REQUIRED, type Outcome } from "../lib/bookable-service";
 import type { AutoPayState } from "../lib/auto-pay";
+import type { Filled } from "../lib/booking-rules";
 import { autoPay, payments } from "../lib/payments-live";
 import { siteOrigin } from "../lib/public-base-url";
 import type { PurchaseView, SellerState } from "../lib/purchase-service";
@@ -27,14 +28,13 @@ async function origin(): Promise<string> {
 export async function startPayment(
   calendarId: string,
   holdId: string,
-  bookedBy: string,
-  email: string | null,
+  { name, email, answers }: Filled,
   agreed: { amountCents: number; currency: string } | null
 ): Promise<Outcome<{ url: string }>> {
   const person = await getSessionPrincipal();
   if (!person) return SIGN_IN_REQUIRED;
   const returnUrl = `${await origin()}/b/${encodeURIComponent(calendarId)}/payment/${encodeURIComponent(holdId)}`;
-  return payments.start({ calendarId, holdId, bookedBy, email, account: person.principalId, returnUrl, agreed });
+  return payments.start({ calendarId, holdId, bookedBy: name, email: email ?? null, answers, account: person.principalId, returnUrl, agreed });
 }
 
 export async function myAutoPay(): Promise<AutoPayState> {

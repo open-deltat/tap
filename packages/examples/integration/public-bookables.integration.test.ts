@@ -121,14 +121,14 @@ async function legacyBookable(name: string) {
   return { id: resource.id, manageKey };
 }
 
-const listSlots = async (...asked: Parameters<typeof openTime>) => (await openTime(...asked)).spans;
+const listSlots = async (deps: Parameters<typeof openTime>[0], id: string, start: number, end: number) => (await openTime(deps, id, start, end, null)).spans;
 
 /** The first `count` free times that are still ahead of us, as the booking page shows them. */
 async function futureSlots(id: string, count: number) {
   const now = Date.now();
   const record = d().registry.get(id);
   if (!record) throw new Error("no such calendar");
-  const { spans, turnoverMinutes } = await openTime(d(), id, slotReadStart(now), now + 30 * DAY_MS);
+  const { spans, turnoverMinutes } = await openTime(d(), id, slotReadStart(now), now + 30 * DAY_MS, null);
   return timesIn(spans, record, turnoverMinutes, { start: now, end: now + 30 * DAY_MS }).slice(0, count);
 }
 

@@ -54,10 +54,10 @@ export function freeAtEach(place: Place, times: readonly Slot[], ids: readonly s
   return times.filter((time) => covered(free[place.id], time)).map((time) => ({ ...time, free: ids.filter((id) => covered(free[id], time)) }));
 }
 
-/** One day at a place, by the clock there: its times that have not begun, and what is free at each. */
-export async function placeDay(dt: DeltaT, place: Place, day: string, now: number): Promise<PlaceTime[]> {
+/** One day at a place, by the clock there: its times that can be booked by its rules (booking-rules.ts isOpenAt), and what is free at each. */
+export async function placeDay(dt: DeltaT, place: Place, day: string, now: number, isOpen: (start: number) => boolean): Promise<PlaceTime[]> {
   const { week, timezone, slotMinutes, floor } = place;
-  const times = offeredTimes({ week, timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay: day, toDay: day }).filter((t) => t.start >= now);
+  const times = offeredTimes({ week, timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay: day, toDay: day }).filter((t) => isOpen(t.start));
   const [first, last] = [times.at(0), times.at(-1)];
   if (!first || !last) return [];
   const ids = floor.items.map((i) => i.id);

@@ -1,4 +1,5 @@
 import type { DeltaT } from "@open-deltat/client";
+import { joined } from "./offered-times";
 import type { Slot } from "./slots";
 
 // The free time a booking really fits into. deltat's own answer leaves out what is taken and the
@@ -47,8 +48,21 @@ export function roomForTurnover(free: readonly Slot[], taken: readonly Slot[], s
   });
 }
 
+/** The longest span deltat answers for in one question about what is free. */
+const MAX_READ_MS = 90 * 86_400_000;
+
 /** For each of these the time between `start` and `end` that a booking can take, by id. */
-export async function freeTime(dt: DeltaT, shapes: readonly Shape[], { start, end }: Slot, now: number): Promise<Record<string, Slot[]>> {
+export async function freeTime(dt: DeltaT, shapes: readonly Shape[], span: Slot, now: number): Promise<Record<string, Slot[]>> {
+  const parts = Array.from({ length: Math.ceil((span.end - span.start) / MAX_READ_MS) }, (_, i) => {
+    const start = span.start + i * MAX_READ_MS;
+    return { start, end: Math.min(span.end, start + MAX_READ_MS) };
+  });
+  const [first = {}, ...rest] = await Promise.all(parts.map((part) => freeTimeWithin(dt, shapes, part, now)));
+  // Free time that runs over where two questions meet is one span again.
+  return rest.length === 0 ? first : Object.fromEntries(shapes.map(({ id }) => [id, joined([first, ...rest].flatMap((free) => free[id] ?? []))]));
+}
+
+async function freeTimeWithin(dt: DeltaT, shapes: readonly Shape[], { start, end }: Slot, now: number): Promise<Record<string, Slot[]>> {
   const turning = shapes.filter((s) => (s.bufferAfter ?? 0) > 0);
   const ids = turning.map((s) => s.id);
   const longest = Math.max(0, ...turning.map((s) => s.bufferAfter ?? 0));

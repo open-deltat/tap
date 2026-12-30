@@ -1,6 +1,8 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { StoredAnswers } from "./booking-questions";
+import { StoredCancelRule } from "./booking-rules";
 import { HeldTogether } from "./open-holds";
 
 /**
@@ -30,7 +32,9 @@ const Purchase = z.object({
   /** The booking's label in deltat, chosen up front: it is how a booking is found again after a crash. */
   label: z.string(),
   /** Who books, until booking-details has it. Null from then on, so an erase there is a real erase. */
-  booker: z.object({ name: z.string(), email: z.string().nullable() }).nullable(),
+  booker: z.object({ name: z.string(), email: z.string().nullable(), answers: StoredAnswers.default([]) }).nullable(),
+  /** Until when the booking can be cancelled, as it was shown when the time was held. */
+  cancel: StoredCancelRule.catch({ kind: "always" }).default({ kind: "always" }),
   /** What Stripe shows, and where it sends the person back to. Kept, because a repeated request must be word for word the same. */
   page: z.object({ title: z.string(), when: z.string(), returnUrl: z.string() }),
   createdAt: z.number(),

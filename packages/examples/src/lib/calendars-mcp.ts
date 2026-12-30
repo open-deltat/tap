@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
+import { BookingRulesInput } from "./booking-rules";
 import { calendarGuide } from "./calendar-guide";
 import { FloorPlanArg, describeFloorPlan, toFloorPlanInput } from "./floor-plan-mcp";
 import { describeInstant, describeSpan } from "./meeting-request-service";
@@ -62,6 +63,7 @@ const describeCalendar = (c: MyCalendar) => ({
   weekly_hours: fromWeek(c.week),
   slot_minutes: c.slotMinutes,
   takes_meeting_requests: c.takesMeetingRequests,
+  booking_rules: c.rules,
   capacity: c.capacity,
   buffer_minutes: c.bufferMinutes,
   price: c.price && { amount: c.price.cents / 100, currency: c.price.currency },
@@ -92,8 +94,13 @@ const Capacity = z
   .describe(`How many bookings can overlap, 1 to ${MAX_CAPACITY}. For N identical tables or places, capacity = N`);
 const BufferMinutes = z.number().int().describe(`Minutes kept free after each booking, 0 to ${MAX_BUFFER_MINUTES}`);
 const TakesRequests = z
-  .boolean()
-  .describe("true: people ask and nothing is booked until the owner approves. false: people book free slots directly");
+  .union([z.boolean(), z.literal("when_soon")])
+  .describe(
+    'true: people ask and nothing is booked until the owner approves. false: people book free slots directly. "when_soon": the owner approves only what starts within booking_rules.askWithinHours, and people book everything later directly'
+  );
+const BookingRulesArg = BookingRulesInput.describe(
+  "What people may book, how many, how far ahead, until when they can cancel, and what they have to tell. Give only the rules that change. They do not bind the owner on their own calendar, and bookings already made stay as they are"
+);
 
 const Price = z
   .strictObject({
@@ -112,7 +119,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "My calendars",
       description:
-        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
+        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its booking_rules (how many, how far ahead, until when people can cancel, what they are asked), its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {},
     },
@@ -127,13 +134,14 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Create a calendar",
       description:
-        `Use this to create a calendar for the signed-in person: one thing that can be booked, such as a person, a room, a table or a machine. It belongs to their account; nobody else can see or change it. Give it a name and a place-based time zone; opening hours default to monday to friday, 09:00 to 17:00. For identical places that can be booked at the same time (a class of 12, five bikes), set capacity; for time to reset after each booking, set buffer_minutes. When people pick their own table or seat, pass a floor_plan: one calendar is then the whole restaurant or one cinema screen, and every table or seat on it is booked by itself. For a business, call how_to_model_calendars first. It returns the calendar as list_my_calendars shows it, with its booking_link to share. Next: share the booking_link, or create_booking_pass to let one person's agent book directly. One account can have up to ${MAX_CALENDARS_PER_OWNER} calendars; change one with update_calendar, remove one with delete_calendar.`,
+        `Use this to create a calendar for the signed-in person: one thing that can be booked, such as a person, a room, a table or a machine. It belongs to their account; nobody else can see or change it. Give it a name and a place-based time zone; opening hours default to monday to friday, 09:00 to 17:00. For identical places that can be booked at the same time (a class of 12, five bikes), set capacity; for time to reset after each booking, set buffer_minutes. When people pick their own table or seat, pass a floor_plan: one calendar is then the whole restaurant or one cinema screen, and every table or seat on it is booked by itself. When the person has limits or needs to know something from their guests, set booking_rules. For a business, call how_to_model_calendars first. It returns the calendar as list_my_calendars shows it, with its booking_link to share. Next: share the booking_link, or create_booking_pass to let one person's agent book directly. One account can have up to ${MAX_CALENDARS_PER_OWNER} calendars; change one with update_calendar, remove one with delete_calendar.`,
       inputSchema: {
         name: z.string().max(60).describe("What people see, e.g. \"Consultations\" or \"Tables for 4\"; at most 60 characters"),
         timezone: z.string().max(64).describe("Place-based IANA time zone the hours are in, e.g. Europe/Berlin or America/New_York, or UTC"),
         slot_minutes: SlotMinutes.optional().describe(`Length of one booking: ${ALLOWED_SLOT_MINUTES.join(", ")} minutes. Defaults to 30`),
         weekly_hours: WeeklyHours.optional(),
         takes_meeting_requests: TakesRequests.optional(),
+        booking_rules: BookingRulesArg.optional(),
         capacity: Capacity.optional(),
         buffer_minutes: BufferMinutes.optional(),
         price: Price.optional().describe("Leave out when booking is free"),
@@ -141,13 +149,14 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         display: Display.optional().describe(`How the public booking page looks. Defaults to ${DEFAULT_DISPLAY}; how_to_model_calendars lists the views`),
       },
     },
-    async ({ name, timezone, slot_minutes, weekly_hours, takes_meeting_requests, capacity, buffer_minutes, price, floor_plan, display }) => {
+    async ({ name, timezone, slot_minutes, weekly_hours, takes_meeting_requests, booking_rules, capacity, buffer_minutes, price, floor_plan, display }) => {
       const input = {
         name,
         timezone,
         slotMinutes: slot_minutes,
         week: weekly_hours ? toWeek(weekly_hours) : undefined,
         takesMeetingRequests: takes_meeting_requests,
+        rules: booking_rules,
         capacity,
         bufferMinutes: buffer_minutes,
         price: price && toPrice(price),
@@ -169,7 +178,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Change a calendar",
       description:
-        "Use this when you own a calendar and want to change its name, weekly hours, slot length, places at the same time (capacity), turnover (buffer_minutes), price or whether it takes meeting requests. Pass only what changes; tables and seats are changed with set_floor_plan. Bookings already made stay booked, even outside new hours. Fewer places or longer turnover is refused while the calendar has future bookings, because they might no longer fit. Only the calendar's owner can change it; it returns the calendar as list_my_calendars shows it.",
+        "Use this when you own a calendar and want to change its name, weekly hours, slot length, places at the same time (capacity), turnover (buffer_minutes), price, whether it takes meeting requests, or its booking_rules (limits per person, day and week, how far ahead, until when people can cancel, what they are asked). Pass only what changes; tables and seats are changed with set_floor_plan. Bookings already made stay booked, even outside new hours. Fewer places or longer turnover is refused while the calendar has future bookings, because they might no longer fit. Only the calendar's owner can change it; it returns the calendar as list_my_calendars shows it.",
       inputSchema: {
         calendar_id: CalendarId,
         name: z.string().max(60).optional().describe("The new name; at most 60 characters"),
@@ -178,10 +187,11 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         capacity: Capacity.optional(),
         buffer_minutes: BufferMinutes.optional(),
         takes_meeting_requests: TakesRequests.optional(),
+        booking_rules: BookingRulesArg.optional(),
         price: Price.optional().describe("The new price; null makes booking free"),
       },
     },
-    async ({ calendar_id, name, weekly_hours, slot_minutes, capacity, buffer_minutes, takes_meeting_requests, price }) => {
+    async ({ calendar_id, name, weekly_hours, slot_minutes, capacity, buffer_minutes, takes_meeting_requests, booking_rules, price }) => {
       const updated = await calendars.update(caller.principalId, calendar_id, {
         name,
         week: weekly_hours ? toWeek(weekly_hours) : undefined,
@@ -189,6 +199,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         capacity,
         bufferMinutes: buffer_minutes,
         takesMeetingRequests: takes_meeting_requests,
+        rules: booking_rules,
         price: price && toPrice(price),
       });
       return updated.ok ? ok(describeCalendar(updated.value)) : refused(updated.error);

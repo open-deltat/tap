@@ -72,11 +72,11 @@ describe("who booked, as the owner reads it", () => {
   const booking = (label: string | null) => ({ id: "b1", label });
 
   test("the details row wins", () => {
-    expect(whoBooked(booking(opaqueRef()), row())).toEqual({ name: "Anna Example", email: "anna@example.com", note: null, legacy: false, guestUntold: false });
+    expect(whoBooked(booking(opaqueRef()), row())).toEqual({ name: "Anna Example", email: "anna@example.com", note: null, answers: [], legacy: false, guestUntold: false });
   });
 
   test("an old booking with only a name in its label is read as a legacy name", () => {
-    expect(whoBooked(booking("Dana R."), undefined)).toEqual({ name: "Dana R.", email: null, note: null, legacy: true, guestUntold: false });
+    expect(whoBooked(booking("Dana R."), undefined)).toEqual({ name: "Dana R.", email: null, note: null, answers: [], legacy: true, guestUntold: false });
   });
 
   test("an opaque label is never shown as a name, and no label is nobody", () => {

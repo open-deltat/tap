@@ -8,10 +8,11 @@ import {
   deleteOwnedCalendar,
   renameOwnedCalendar,
   saveAvailability,
-  setOwnedBookingMode,
+  setOwnedBookingRules,
   setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
+import { DEFAULT_RULES, changeRules, type BookingMode, type BookingRules } from "./booking-rules";
 import { closeForOnce, closedTimes, openAgain, type ClosedTime, type CloseInput } from "./closed-times";
 import { readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
@@ -67,6 +68,11 @@ export interface MyCalendarsDeps {
   now?: () => number;
 }
 
+/** The booking mode as assistants have always read and set it, with the third one beside yes and no. */
+export type TakesRequests = boolean | "when_soon";
+const takesRequestsIn = (mode: BookingMode): TakesRequests => (mode === "soon" ? "when_soon" : mode === "request");
+const modeFor = (takes: TakesRequests): BookingMode => (takes === "when_soon" ? "soon" : takes ? "request" : "instant");
+
 export interface MyCalendar {
   readonly id: string;
   readonly name: string;
@@ -74,7 +80,8 @@ export interface MyCalendar {
   /** Opening hours per weekday (0 = Sunday), as last set. */
   readonly week: WeekHours;
   readonly slotMinutes: number;
-  readonly takesMeetingRequests: boolean;
+  readonly takesMeetingRequests: TakesRequests;
+  readonly rules: BookingRules;
   /** How many bookings may overlap: 1 for a person or a room, 12 for a class of twelve. */
   readonly capacity: number;
   /** Turnover kept free after each booking. */
@@ -97,7 +104,9 @@ export interface CreateCalendarInput {
   timezone: string;
   slotMinutes?: number;
   week?: WeekHours;
-  takesMeetingRequests?: boolean;
+  takesMeetingRequests?: TakesRequests;
+  /** A BookingRulesInput (booking-rules.ts), checked like everything from outside. */
+  rules?: unknown;
   capacity?: number;
   bufferMinutes?: number;
   /** null is free of charge. */
@@ -130,7 +139,9 @@ export interface UpdateCalendarInput {
   slotMinutes?: number;
   capacity?: number;
   bufferMinutes?: number;
-  takesMeetingRequests?: boolean;
+  takesMeetingRequests?: TakesRequests;
+  /** As on create. The rules left out stay. */
+  rules?: unknown;
   price?: PriceInput | null;
 }
 
@@ -249,7 +260,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     timezone: record.timezone,
     week: record.week,
     slotMinutes: record.slotMinutes,
-    takesMeetingRequests: record.bookingMode === "request",
+    takesMeetingRequests: takesRequestsIn(record.bookingMode),
+    rules: record.rules,
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
     price: record.priceCents === null ? null : { cents: record.priceCents, currency: record.currency },
@@ -285,7 +297,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   /** Everything checkable before a resource exists, so a refusal writes nothing. */
   const check = (
     input: CreateCalendarInput
-  ): Outcome<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display }> => {
+  ): Outcome<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display; bookingMode: BookingMode; rules: BookingRules }> => {
     const timezone = checkZone(input.timezone);
     if (!timezone.ok) return timezone;
     const slotMinutes = input.slotMinutes ?? DEFAULT_SLOT_MINUTES;
@@ -297,9 +309,12 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     const week = input.week ?? DEFAULT_WEEK;
     const hours = checkWeek(week, slotMinutes);
     if (!hours.ok) return hours;
-    const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: input.takesMeetingRequests ?? false });
+    const bookingMode = modeFor(input.takesMeetingRequests ?? false);
+    const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: bookingMode !== "instant" });
     if (!display.ok) return display;
-    return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value });
+    const rules = changeRules(DEFAULT_RULES, input.rules ?? {});
+    if (!rules.ok) return rules;
+    return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value, bookingMode, rules: rules.value });
   };
 
   return {
@@ -322,7 +337,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       }
       const checked = check(input);
       if (!checked.ok) return checked;
-      const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;
+      const { timezone, slotMinutes, week, capacity, bufferMinutes, display, bookingMode, rules } = checked.value;
       if (deps.registry.listOwned(owner).length + (creating.get(owner) ?? 0) >= MAX_CALENDARS_PER_OWNER) {
         return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one with delete_calendar first.`);
       }
@@ -335,7 +350,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           owner,
           capacity,
           bufferMinutes,
-          bookingMode: input.takesMeetingRequests ? "request" : "instant",
+          bookingMode,
+          rules,
           display,
         });
         if (!made.ok) return made;
@@ -382,9 +398,11 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       }
       const name = input.name === undefined ? null : checkName(input.name);
       if (name && !name.ok) return name;
-      const takesRequests = input.takesMeetingRequests ?? record.bookingMode === "request";
-      const fits = checkDisplay(record.display, { capacity, bufferMinutes, takesMeetingRequests: takesRequests });
+      const mode = input.takesMeetingRequests === undefined ? record.bookingMode : modeFor(input.takesMeetingRequests);
+      const fits = checkDisplay(record.display, { capacity, bufferMinutes, takesMeetingRequests: mode !== "instant" });
       if (!fits.ok) return fits;
+      const rules = changeRules(record.rules, input.rules ?? {});
+      if (!rules.ok) return rules;
 
       // INV-01's direction: fewer places or longer turnover could leave booked times overlapping
       // past what the calendar allows, and the kernel does not check, so it is refused while anything
@@ -426,9 +444,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         if (!renamed?.ok) return stop("name", renamed && !renamed.ok ? renamed.error : null);
         saved.push("name");
       }
-      if (takesRequests !== (record.bookingMode === "request")) {
-        const mode = setOwnedBookingMode(deps, { id: calendarId, owner, mode: takesRequests ? "request" : "instant" });
-        if (!mode.ok) return stop("meeting-request setting", mode.error);
+      if (input.takesMeetingRequests !== undefined || input.rules !== undefined) {
+        const set = await setOwnedBookingRules(deps, { id: calendarId, owner, mode, change: input.rules }).catch(() => null);
+        if (!set?.ok) return stop("booking rules", set?.error ?? null);
       }
 
       const after = deps.registry.authorizeOwner(calendarId, owner);
@@ -466,7 +484,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const shape = {
         capacity: resource.capacity,
         bufferMinutes: bufferMinutesOf(resource.bufferAfter),
-        takesMeetingRequests: record.bookingMode === "request",
+        takesMeetingRequests: record.bookingMode !== "instant",
       };
       const fits = checkDisplay(display, shape);
       if (!fits.ok) return fits;
@@ -486,7 +504,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const record = deps.registry.authorizeOwner(calendarId, owner);
       if (!record) return fail(NOT_YOURS);
       if (!record.floor) return fail("This calendar has no floor plan. Draw one with set_floor_plan.");
-      const read = await Promise.all([deps.dt.resources.find(calendarId), day === null ? [] : readPlaceDay(deps, calendarId, day)]).catch(() => null);
+      const read = await Promise.all([deps.dt.resources.find(calendarId), day === null ? [] : readPlaceDay(deps, calendarId, day, owner)]).catch(() => null);
       if (!read?.[0]) return fail(READ_FAILED);
       const [resource, times] = read;
       return ok({ calendar: view(record, resource), floor: record.floor, times });

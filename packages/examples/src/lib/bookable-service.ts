@@ -1,14 +1,31 @@
 import { ulid } from "ulid";
 import { counterOffer, type DeltaT } from "@open-deltat/client";
-import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
-import { requireDisplayText } from "./display-text";
+import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { inTurn, limitRefusal, openingNow } from "./booking-limits";
+import {
+  CEILINGS,
+  askedOf,
+  booksAtOnceFrom,
+  checkFilled,
+  emailSchema,
+  needsAccount,
+  needsApproval,
+  openingOf,
+  plural,
+  timeRefusal,
+  type CancelRule,
+  type Opening,
+  type Refusal,
+  type Told,
+} from "./booking-rules";
 import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
-import { MAX_TOGETHER, mostHeldAt } from "./floor-plan";
+import { describeInstant } from "./describe-time";
+import { mostTogetherAt } from "./floor-plan";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
-import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
+import type { HoldLimits, OpenHold, OpenHolds } from "./open-holds";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
 import type { Slot } from "./slots";
@@ -22,15 +39,12 @@ import type { Slot } from "./slots";
 export interface BookableDeps {
   dt: DeltaT;
   registry: BookableRegistry;
+  now?: () => number;
 }
 
-export type Outcome<T> = { ok: true; value: T } | { ok: false; error: string };
+const nowOf = ({ now }: Pick<BookableDeps, "now">): number => (now ?? Date.now)();
 
-/** How far ahead a new bookable's open hours are written as concrete rules. */
-export const HORIZON_DAYS = 60;
-
-/** Matches the horizon, with slack for a timezone-shifted month view and for slotReadStart (slots.ts). */
-export const MAX_QUERY_WINDOW_MS = 63 * 24 * 60 * 60 * 1000;
+export type Outcome<T> = { ok: true; value: T } | Refusal;
 
 /** Server-assigned, per MCP-T7: long enough to survive someone leaving to check with a colleague. */
 export const HOLD_TTL_MS = 5 * 60_000;
@@ -42,8 +56,6 @@ export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120, 150
 
 /** Six blocks a day, a cinema screen with its showings. Uncapped, one form post becomes tens of thousands of rules. */
 const MAX_WEEK_RANGES = 42;
-
-const MAX_BOOKER_NAME_LENGTH = 60;
 
 export function isKnownTimeZone(timezone: string): boolean {
   try {
@@ -121,17 +133,28 @@ export async function deleteBookable(
   return { ok: true, value: null };
 }
 
-/** The free time on a calendar, and the turnover its times are counted with (offered-times.ts). */
-export async function openTime(
-  deps: BookableDeps,
-  id: string,
-  start: number,
-  end: number
-): Promise<{ turnoverMinutes: number; spans: Slot[] }> {
-  if (!deps.registry.get(id) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { turnoverMinutes: 0, spans: [] };
-  // Clamp rather than reject: a client asking for a wider window gets the window we will serve, and
-  // the per-resource sweep never runs over an unbounded span.
-  return freeTimeOf(deps.dt, id, { start, end: Math.min(end, start + MAX_QUERY_WINDOW_MS) }, Date.now());
+/** What a list of times is made of: the free time, the turnover between two, and when they may begin (booking-rules.ts isOpenAt). */
+export interface OpenTime {
+  readonly turnoverMinutes: number;
+  readonly spans: Slot[];
+  readonly opening: Opening;
+}
+
+const NOTHING_OPEN: OpenTime = { turnoverMinutes: 0, spans: [], opening: { from: 0, until: 0, full: [] } };
+
+/**
+ * The free time on a calendar for `account` (null for someone signed out), from `start` on and as far
+ * ahead as its rules go. The free time is not cut to the rules, because times are counted from it.
+ */
+export async function openTime(deps: BookableDeps, id: string, start: number, end: number, account: string | null): Promise<OpenTime> {
+  const record = deps.registry.get(id);
+  if (!record || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return NOTHING_OPEN;
+  const now = nowOf(deps);
+  const opening = await openingNow(deps.dt, record, ownsAll(deps.registry, [id], account), now, { start, end });
+  // One slot more, for the last time that begins before the end.
+  const until = Math.min(end, opening.until + record.slotMinutes * 60_000);
+  if (until <= start) return { ...NOTHING_OPEN, opening };
+  return { ...(await freeTimeOf(deps.dt, id, { start, end: until }, now)), opening };
 }
 
 /**
@@ -140,12 +163,12 @@ export async function openTime(
  */
 export const REQUESTS_ONLY = "This calendar takes meeting requests: ask for a time and the owner confirms it.";
 
-/**
- * Whether holds and bookings here belong to an account: the owner asked for sign-in, or the time
- * costs money. Something a person pays for has to be theirs, so a price needs no second switch.
- */
-export function needsAccount(record: Pick<BookableRecord, "requireLoginToBook" | "priceCents">): boolean {
-  return record.requireLoginToBook || (record.priceCents ?? 0) > 0;
+/** Why a time that starts then has to be asked for by somebody who decides at `at`, or null. */
+function approvalRefusal(calendar: BookableRecord, start: number, at: number): Refusal | null {
+  if (!needsApproval(calendar, start, at)) return null;
+  if (calendar.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  const from = describeInstant(booksAtOnceFrom(calendar, at), calendar.timezone);
+  return { ok: false, error: `The owner approves what starts this soon: ask for this time as a meeting request, or pick one from ${from} on, which books at once.` };
 }
 
 /**
@@ -154,7 +177,7 @@ export function needsAccount(record: Pick<BookableRecord, "requireLoginToBook" |
  * which cannot see the site session and so always asks as signed out.
  */
 export function holdNeedsSignIn(
-  record: Pick<BookableRecord, "requireLoginToBook" | "priceCents"> | undefined,
+  record: Parameters<typeof needsAccount>[0] | undefined,
   signedIn: boolean
 ): boolean {
   return record !== undefined && needsAccount(record) && !signedIn;
@@ -198,12 +221,37 @@ const NOT_CHECKED = { ok: false, error: "That time could not be checked just now
 export const ownsAll = (registry: Pick<BookableRegistry, "ownerOf">, ids: readonly string[], account: string | null): boolean =>
   account !== null && ids.every((id) => registry.ownerOf(id) === account);
 
-/** How many of these tables or seats the account has booked in that time. */
-async function countBooked(deps: HoldDeps, account: string, ids: readonly string[], span: Slot): Promise<number> {
-  const theirs = new Set((await deps.details.forAccount(account)).filter((d) => ids.includes(d.calendarId)).map((d) => d.bookingId));
-  if (theirs.size === 0) return 0;
-  return Object.values(await deps.dt.bookings.getMany([...ids], span)).flat().filter((b) => theirs.has(b.id)).length;
+/** What a hold that is one too many is answered with. */
+function holdLimitRefusal(calendar: BookableRecord, { why, freeAt }: Extract<ReturnType<OpenHolds["open"]>, { ok: false }>, now: number): Refusal {
+  const minutes = Math.max(1, Math.ceil((freeAt - now) / 60_000));
+  const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
+  switch (why) {
+    case "site":
+      return { ok: false, error: `You are already holding ${CEILINGS.holdsPerAccount} times. Book one or go back from it, or try again in ${wait}.` };
+    case "calendar":
+      return { ok: false, error: `You are already holding ${plural(calendar.rules.holdsPerPerson, "time")} here, the most one person can. Book it or go back from it, or try again in ${wait}.` };
+    case "together":
+      return { ok: false, error: `One person can hold ${isPlace(calendar) ? mostTogetherAt(calendar) : 1} here at a time, counting what you already hold. Pick fewer, or ask the owner.` };
+  }
 }
+
+/**
+ * Write a hold down if the calendar's limits leave room for it, or say why not. In the calendar's turn,
+ * and by the rules as they are when that comes. The owner fills their own calendar for the guests who
+ * phone, so only what one account can hold on the site stops them.
+ */
+const openWithinLimits = (deps: HoldDeps, calendarId: string, hold: OpenHold, isOwner: boolean): Promise<{ ok: true } | Refusal> =>
+  inTurn(calendarId, async () => {
+    const calendar = deps.registry.get(calendarId);
+    if (!calendar) return GONE;
+    if (!isOwner) {
+      const refused = await limitRefusal(deps, calendar, hold, nowOf(deps)).catch(() => NOT_CHECKED);
+      if (refused) return refused;
+    }
+    const limits: HoldLimits = { ids: resourceIdsOf(calendar), holds: calendar.rules.holdsPerPerson, together: isPlace(calendar) ? mostTogetherAt(calendar) : null };
+    const opened = deps.openHolds.open(hold, isOwner ? undefined : limits);
+    return opened.ok ? opened : holdLimitRefusal(calendar, opened, nowOf(deps));
+  });
 
 /**
  * Hold one time on every one of `ids`, or on none: a calendar, or several tables or seats of one plan.
@@ -216,31 +264,36 @@ export async function holdTogether(
   start: number,
   end: number,
   account: string | null
-): Promise<Outcome<{ holdId: string; expiresAt: number }>> {
-  if (ids.length > MAX_TOGETHER) return { ok: false, error: `At most ${MAX_TOGETHER} can be booked together.` };
+): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule }>> {
+  if (ids.length > CEILINGS.together) return { ok: false, error: `At most ${CEILINGS.together} can be booked together.` };
   if (new Set(ids).size !== ids.length) return { ok: false, error: "The same one is picked twice." };
   const records = ids.map((one) => deps.registry.get(one)).filter((r) => r !== undefined);
   const [record] = records;
   if (!record || records.length !== ids.length) return GONE;
-  if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
-  if (records.some((r) => r.floor)) return { ok: false, error: PICK_FROM_PLAN };
-  if (records.some((r) => holdNeedsSignIn(r, account !== null))) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
+  const now = nowOf(deps);
+  const isOwner = ownsAll(deps.registry, ids, account);
+  const toAskFor = isOwner ? null : approvalRefusal(record, start, now);
+  if (toAskFor) return toAskFor;
+  if (records.some((r) => r.floor)) return { ok: false, error: PICK_FROM_PLAN };
+  if (records.some((r) => holdNeedsSignIn(r, account !== null))) return SIGN_IN_REQUIRED;
   const paid = ids.some((one) => deps.payments.takesPayment(one));
   const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
   // Asked here and nowhere later: what is stored about a group does not say that it is one place.
   if (records.length > 1 && (!isPlace(place) || records.some((r) => r.partOf !== place.id))) {
     return { ok: false, error: "Only tables or seats on the same plan can be booked together." };
   }
-  const now = Date.now();
-  const offered = start >= now && (await offersTime(deps.dt, isPlace(place) ? place : record, { start, end }, now).catch(() => null));
+  const calendar = isPlace(place) ? place : record;
+  const notThen = timeRefusal(calendar, openingOf(calendar, isOwner, now), start, now);
+  if (notThen) return notThen;
+  const offered = start >= now && (await offersTime(deps.dt, calendar, { start, end }, now).catch(() => null));
   if (offered === null) return NOT_CHECKED;
   if (!offered) return { ok: false, error: NOT_ONE_SLOT };
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
-  const expiresAt = Date.now() + (paid ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
+  const expiresAt = nowOf(deps) + (paid ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
   const hold: OpenHold = {
     holdId: ulid(),
     calendarId: record.id,
@@ -249,41 +302,18 @@ export async function holdTogether(
     expiresAt,
     account,
     more: records.slice(1).map((r) => ({ calendarId: r.id, holdId: ulid(), bookingId: ulid() })),
+    label: opaqueRef(),
+    heldAt: now,
+    cancel: isOwner ? { kind: "always" } : calendar.rules.cancel,
   };
-  // An owner fills the tables of their own place for the guests who phone.
-  const onPlan = isPlace(place) && !ownsAll(deps.registry, ids, account) ? place.floor.items.map((i) => i.id) : null;
-  const most = mostHeldAt(onPlan?.length ?? 0);
-  const opened = deps.openHolds.open(hold, onPlan ? { ids: onPlan, most } : undefined);
-  if (!opened.ok) {
-    const minutes = Math.max(1, Math.ceil((opened.freeAt - Date.now()) / 60_000));
-    const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
-    const error =
-      opened.why === "holds"
-        ? `You are already holding ${MAX_OPEN_HOLDS} times. Book one or go back from it, or try again in ${wait}.`
-        : `One person can hold ${most} here at a time, counting what you already hold. Pick fewer, or ask the owner.`;
-    return { ok: false, error };
-  }
-  if (onPlan && account !== null) {
-    // Read once the hold is written down: of several holds at once, each then counts the others, held or booked.
-    const booked = await countBooked(deps, account, onPlan, { start, end }).catch(() => null);
-    const heldThen = opened.mine.filter((h) => h.start < end && h.end > start).flatMap((h) => [h, ...h.more]);
-    const refused =
-      booked === null
-        ? NOT_CHECKED
-        : booked + heldThen.filter((h) => onPlan.includes(h.calendarId)).length > most
-          ? ({ ok: false, error: `One person can have ${most} here at the same time, counting what you have booked. Pick fewer, or ask the owner.` } as const)
-          : null;
-    if (refused) {
-      deps.openHolds.close(hold.holdId);
-      return refused;
-    }
-  }
+  const opened = await openWithinLimits(deps, calendar.id, hold, isOwner);
+  if (!opened.ok) return opened;
 
   try {
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard. One statement, so a group is held in full or not at all.
     await deps.dt.holds.placeMany([hold, ...hold.more].map((h) => ({ id: h.holdId, resourceId: h.calendarId, start, end, expiresAt })));
-    if (!ids.some((one) => takenAway(deps.registry, one))) return { ok: true, value: { holdId: hold.holdId, expiresAt } };
+    if (!ids.some((one) => takenAway(deps.registry, one))) return { ok: true, value: { holdId: hold.holdId, expiresAt, cancel: hold.cancel } };
     await giveBack(deps, hold);
     return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {
@@ -311,23 +341,10 @@ export function holdRefusalText(err: unknown, several = false): string {
   }
 }
 
-const MAX_EMAIL_LENGTH = 254;
-
 /** An optional email as typed: blank is none; anything else must have the shape of one address. */
 export function bookerEmail(raw: string | null | undefined): Outcome<string | null> {
-  const value = raw?.trim() ?? "";
-  if (value === "") return { ok: true, value: null };
-  const at = value.indexOf("@");
-  const domain = value.slice(at + 1);
-  const shaped =
-    value.length <= MAX_EMAIL_LENGTH &&
-    at > 0 &&
-    value.lastIndexOf("@") === at &&
-    domain.includes(".") &&
-    !domain.startsWith(".") &&
-    !domain.endsWith(".") &&
-    ![...value].some((c) => c.trim() === "" || c === "<" || c === ">");
-  return shaped ? { ok: true, value } : { ok: false, error: "That email does not look right. Check it, or leave it empty." };
+  const read = emailSchema("optional").safeParse(raw);
+  return read.success ? { ok: true, value: read.data } : { ok: false, error: read.error.issues[0]?.message ?? "That email does not look right." };
 }
 
 /** One answer for a hold that ran out, was never placed or is someone else's, so it reveals nothing. */
@@ -335,7 +352,9 @@ const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the 
 
 /**
  * Everything that must be true before a hold may become a booking, for free or paid: the calendar
- * books directly, the hold is open and this caller's, and the name and email are usable.
+ * books directly, the hold is open and this caller's, and all it asks for is there. What it asks for is
+ * what it asks now. When and how many was settled when the time was held, and is not asked again: a
+ * limit that got tighter since then takes nothing away from who holds it.
  *
  * A hold placed by an account is booked by that account only. A visitor's hold has no account: its
  * id, 80 random bits handed only to the browser that placed it, is all there is to check.
@@ -346,12 +365,13 @@ export function bookableHold(
   holdId: string,
   bookedBy: string,
   email: string | null,
-  account: string | null
-): Outcome<{ records: BookableRecord[]; hold: OpenHold; name: string; mail: string | null }> {
+  account: string | null,
+  answers?: unknown
+): Outcome<{ records: BookableRecord[]; hold: OpenHold; told: Told }> {
   const record = deps.registry.get(id);
   if (!record) return GONE;
-  // A hold placed before the owner switched to requests must not become a booking either.
-  if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  const isOwner = ownsAll(deps.registry, [id], account);
+  if (!isOwner && record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
   if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
 
@@ -361,19 +381,13 @@ export function bookableHold(
   if (records.length !== hold.more.length + 1) return GONE;
   // The second half covers a visitor's hold from before the owner asked for sign-in or set a price.
   if (hold.account !== account && (hold.account !== null || records.some(needsAccount))) return HOLD_GONE;
+  // Held before the owner began to approve what starts soon. Counted from the hold, so that nobody is
+  // refused because they took two minutes to fill in the form.
+  const toAskFor = isOwner ? null : approvalRefusal(record, hold.start, hold.heldAt);
+  if (toAskFor) return toAskFor;
 
-  // Sanitized under the same rule as every other display string: the owner reads it.
-  const name = ((): Outcome<string> => {
-    try {
-      return { ok: true, value: requireDisplayText(bookedBy, { field: "name", maxLength: MAX_BOOKER_NAME_LENGTH }) };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : "That name will not work." };
-    }
-  })();
-  if (!name.ok) return name;
-  const mail = bookerEmail(email);
-  if (!mail.ok) return mail;
-  return { ok: true, value: { records, hold, name: name.value, mail: mail.value } };
+  const told = checkFilled(askedOf(record.rules, isOwner), { name: bookedBy, email, answers });
+  return told.ok ? { ok: true, value: { records, hold, told: told.value } } : told;
 }
 
 /** What the person who booked is told, and what their calendar file is made from. */
@@ -391,23 +405,29 @@ export interface Booked {
  * label and nothing about the person (NOT-02, GAP-02); their name, email and account go to
  * booking-details, written after the kernel booking so a refused commit leaves no row. The messages to
  * them and to the owner are written down before it (guest-mail.ts); `mailed` says whether they get one.
+ *
+ * One at a time for each hold: of two confirms at once, the refused one would otherwise close the hold
+ * before the other has written down whose booking it is.
  */
-export async function commitHold(
+export const commitHold = (...asked: Parameters<typeof commitNow>): ReturnType<typeof commitNow> => inTurn(asked[2], () => commitNow(...asked));
+
+async function commitNow(
   deps: HoldDeps & { payments: PaidCalendars; mail: GuestNotes },
   id: string,
   holdId: string,
   bookedBy: string,
   email: string | null,
-  account: string | null
+  account: string | null,
+  answers?: unknown
 ): Promise<Outcome<Booked>> {
-  const checked = bookableHold(deps, id, holdId, bookedBy, email, account);
+  const checked = bookableHold(deps, id, holdId, bookedBy, email, account, answers);
   if (!checked.ok) return checked;
-  const { hold, name, mail, records } = checked.value;
+  const { hold, told, records } = checked.value;
+  const { name, email: mail } = told;
   // Here, where every free booking passes, so no caller can leave the payment out.
   if (records.some((r) => deps.payments.takesPayment(r.id))) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
 
-  const { start, end, more } = hold;
-  const label = opaqueRef();
+  const { start, end, more, label, cancel } = hold;
   const calendarIds = records.map((r) => r.id);
   const about = aboutCalendars(deps.registry, calendarIds);
   const message = deps.mail.begin({
@@ -421,13 +441,17 @@ export async function commitHold(
       // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
       return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
     }
-    deps.openHolds.close(holdId);
-    if (outcome.kind === "not_booked") return HOLD_GONE;
+    if (outcome.kind === "not_booked") {
+      deps.openHolds.close(holdId);
+      return HOLD_GONE;
+    }
     const { bookingId } = outcome;
     // A failed write loses the person on the owner's side, never the booking they were told about.
     const guestUntold = hold.account !== null && hold.account === about.calendarOwner && !message.willSend;
-    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now(), guestUntold } as const;
+    const who = { account: hold.account, name, email: mail, note: null, answers: told.answers, cancel, source: "web", createdAt: nowOf(deps), guestUntold } as const;
     await deps.details.put(...[{ bookingId, calendarId: id }, ...more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }))).catch(() => {});
+    // Closed once it is written down whose booking it is, so that a limit per person never misses it.
+    deps.openHolds.close(holdId);
     return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title: about.title, mailed: message.willSend } };
   } finally {
     message.done();

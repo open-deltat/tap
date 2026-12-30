@@ -3,14 +3,20 @@ import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
-import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
+import { ownsAll, type Outcome } from "./bookable-service";
+import { inTurn, limitRefusal, openingNow } from "./booking-limits";
+import { MAX_NAME_LENGTH, askedOf, booksAtOnceFrom, checkFilled, daysBetween, needsApproval, openingOf, timeRefusal, type Opening } from "./booking-rules";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
+import { describeSpan } from "./describe-time";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
+import type { OpenHolds } from "./open-holds";
+
+export { dayAndTime, describeInstant, describeSpan } from "./describe-time";
 
 // Asking for a meeting on a calendar whose owner approves each one, and the owner's answer. The web
 // actions and the hosted MCP endpoint are thin edges over this, so both enforce the same rules.
@@ -27,6 +33,8 @@ export interface MeetingDeps {
   store: MeetingRequestStore;
   /** Who booked, kept app-side: the kernel booking carries only an opaque label. */
   details: BookingDetailsStore;
+  /** What is about to be booked counts against a calendar's limits. */
+  openHolds: Pick<OpenHolds, "on">;
   notify: Notifier;
   /** Tells the person who asked that they are booked. */
   mail: GuestNotes;
@@ -41,13 +49,10 @@ export const MAX_SLOTS_PER_REQUEST = 4;
 export const MAX_PENDING_PER_CALENDAR = 3;
 export const MAX_PENDING_PER_REQUESTER = 10;
 
-const MAX_CONTACT_NAME_LENGTH = 60;
 const MAX_NOTE_LENGTH = 500;
 const MAX_REASON_LENGTH = 200;
 /** Approval holds and commits back to back; the hold only has to outlive that one round trip. */
 const APPROVAL_HOLD_MS = 60_000;
-
-const DAY_MS = 86_400_000;
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
@@ -70,37 +75,6 @@ function optionalText(raw: string | null | undefined, field: string, maxLength: 
   return text(raw, field, maxLength);
 }
 
-/**
- * "Thu 2 Oct, 10:00 to 10:30 (Europe/Berlin)", in the calendar's own zone. Assembled from parts
- * rather than `format`: ICU versions disagree on the punctuation between them ("Thu 2 Oct" here,
- * "Thu, 2 Oct" there), and this text goes to the owner and to agents, so it must not vary by machine.
- */
-export function describeSpan(start: number, end: number, timeZone: string): string {
-  const from = dayAndTime(start, timeZone);
-  return `${from.day}, ${from.time} to ${dayAndTime(end, timeZone).time} (${timeZone})`;
-}
-
-/** "Thu 2 Oct, 10:00 (Europe/Berlin)": one instant, for an expiry or a window edge days apart. */
-export function describeInstant(ms: number, timeZone: string): string {
-  const at = dayAndTime(ms, timeZone);
-  return `${at.day}, ${at.time} (${timeZone})`;
-}
-
-/** "Thu 2 Oct" and "10:00". */
-export function dayAndTime(ms: number, timeZone: string): { day: string; time: string } {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(ms);
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
-  return { day: `${part("weekday")} ${part("day")} ${part("month")}`, time: `${part("hour")}:${part("minute")}` };
-}
-
 function validateSpan(record: BookableRecord, start: number, end: number, now: number): Outcome<null> {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid span of time.");
   const slotMs = record.slotMinutes * 60_000;
@@ -109,13 +83,22 @@ function validateSpan(record: BookableRecord, start: number, end: number, now: n
     return fail(`Ask for ${record.slotMinutes} minutes, or a multiple of it up to ${MAX_SLOTS_PER_REQUEST} slots.`);
   }
   if (start <= now) return fail("That time has already started. Pick a time in the future.");
-  if (start > now + HORIZON_DAYS * DAY_MS) return fail(`Pick a time within the next ${HORIZON_DAYS} days.`);
   return ok(null);
 }
 
+/** `spans` cut to the times that can be asked for: inside the opening, not on a full day, and not later than what books at once. */
+function toAskFor(spans: readonly Slot[], { from, until, full }: Opening, { rules, bookingMode, timezone }: BookableRecord, now: number): Slot[] {
+  const last = Math.min(until, booksAtOnceFrom({ rules, bookingMode }, now));
+  const cut = spans.map(({ start, end }) => ({ start: Math.max(start, from), end: Math.min(end, last) }));
+  return full
+    .map((day) => daysBetween(day, day, timezone))
+    .reduce((left, day) => left.flatMap(({ start, end }) => [{ start, end: Math.min(end, day.start) }, { start: Math.max(start, day.end), end }]), cut)
+    .filter(({ start, end }) => end > start);
+}
+
 export interface MeetingService {
-  /** Free windows on a calendar that takes requests, clamped to the calendar's horizon. */
-  freeTimes(input: { calendarId: string; start: number; end: number }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
+  /** Free windows that `account` can ask for on a calendar that takes requests, as far as its rules go. */
+  freeTimes(input: { calendarId: string; start: number; end: number; account: string }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
   request(input: {
     calendarId: string;
     requester: string;
@@ -123,6 +106,8 @@ export interface MeetingService {
     start: number;
     end: number;
     note?: string | null;
+    /** What they answered to the owner's questions, by the question's id, unchecked. */
+    answers?: unknown;
   }): Promise<Outcome<MeetingRequest>>;
   /** Every request a principal made, newest first. */
   mine(requester: string): MeetingRequest[];
@@ -149,65 +134,85 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
   };
 
   return {
-    async freeTimes({ calendarId, start, end }) {
+    async freeTimes({ calendarId, start, end, account }) {
+      const at = now();
       const record = deps.registry.get(calendarId);
-      if (!record || record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
+      if (!record || record.bookingMode === "instant") return fail("No such calendar, or it does not take meeting requests.");
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid window.");
-      const from = Math.max(start, now());
-      const to = Math.min(end, from + MAX_QUERY_WINDOW_MS, now() + HORIZON_DAYS * DAY_MS);
-      if (to <= from) return ok({ record, slots: [] });
-      return ok({ record, slots: (await freeTimeOf(deps.dt, calendarId, { start: from, end: to }, now())).spans });
+      const opening = await openingNow(deps.dt, record, ownsAll(deps.registry, [calendarId], account), at, { start, end });
+      const span = { start: Math.max(start, opening.from), end: Math.min(end, opening.until) };
+      if (span.end <= span.start) return ok({ record, slots: [] });
+      return ok({ record, slots: toAskFor((await freeTimeOf(deps.dt, calendarId, span, at)).spans, opening, record, at) });
     },
 
     async request(input) {
       const at = now();
       const record = deps.registry.get(input.calendarId);
       if (!record) return fail("That calendar does not exist.");
-      if (record.bookingMode !== "request") {
+      if (record.bookingMode === "instant") {
         return fail("This calendar books directly: pick a time on its page instead of sending a request.");
       }
       const span = validateSpan(record, input.start, input.end, at);
       if (!span.ok) return span;
-      const name = text(input.contact.name, "name", MAX_CONTACT_NAME_LENGTH);
-      if (!name.ok) return name;
+      const isOwner = ownsAll(deps.registry, [record.id], input.requester);
+      const notThen = timeRefusal(record, openingOf(record, isOwner, at), input.start, at);
+      if (notThen) return notThen;
+      if (!needsApproval(record, input.start, at)) {
+        return fail("The owner only approves what starts soon. This time is booked at once: pick it on the calendar's page, or hold it and book it.");
+      }
+      // Cut, because it mostly comes from the identity provider, where whoever asks cannot shorten it.
+      const filled = { name: input.contact.name.slice(0, MAX_NAME_LENGTH), email: input.contact.email, answers: input.answers };
+      const told = checkFilled(askedOf(record.rules, isOwner), filled);
+      if (!told.ok) return told;
+      const { name, email, answers } = told.value;
       const note = optionalText(input.note, "note", MAX_NOTE_LENGTH);
       if (!note.ok) return note;
 
-      const mine = deps.store.listForRequester(input.requester);
-      const pending = mine.filter((r) => effectiveStatus(r, at) === "pending");
+      const waiting = () => deps.store.listForRequester(input.requester).filter((r) => effectiveStatus(r, at) === "pending");
+      const here = () => waiting().filter((r) => r.calendarId === input.calendarId);
       // Agents retry. Asking again for the same time returns the request already waiting.
-      const same = pending.find((r) => r.calendarId === input.calendarId && r.start === input.start && r.end === input.end);
-      if (same) return ok(same);
-      if (pending.filter((r) => r.calendarId === input.calendarId).length >= MAX_PENDING_PER_CALENDAR) {
-        return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
-      }
-      if (pending.length >= MAX_PENDING_PER_REQUESTER) {
-        return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
-      }
+      const same = () => here().find((r) => r.start === input.start && r.end === input.end);
+      const before = same();
+      if (before) return ok(before);
 
       // Free now. Nothing is held, so approval checks again and is the real guard.
       const free = await freeTimeOf(deps.dt, input.calendarId, { start: input.start, end: input.end }, at);
       if (!covered(free.spans, input)) return fail("That time is not free. Pick another.");
 
-      const created = ((): Outcome<MeetingRequest> => {
+      const created = await inTurn(record.id, async (): Promise<Outcome<{ request: MeetingRequest; isNew: boolean }>> => {
+        const wanted = { account: input.requester, start: input.start, end: input.end, more: [] };
+        const refused = isOwner ? null : await limitRefusal(deps, record, wanted, at, here().length).catch(() => ({ ok: false, error: "That could not be checked just now. Try again." }) as const);
+        // Asked twice at once: the second is the first, and is not refused because of it.
+        const already = same();
+        if (already) return ok({ request: already, isNew: false });
+        if (refused) return refused;
+        // No waiting from here to the store, because the second limit counts over all calendars.
+        if (here().length >= MAX_PENDING_PER_CALENDAR) {
+          return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
+        }
+        if (waiting().length >= MAX_PENDING_PER_REQUESTER) {
+          return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
+        }
         try {
-          return ok(
-            deps.store.create({
-              calendarId: input.calendarId,
-              requester: input.requester,
-              contact: { ...input.contact, name: name.value },
-              start: input.start,
-              end: input.end,
-              note: note.value,
-            })
-          );
+          const request = deps.store.create({
+            calendarId: input.calendarId,
+            requester: input.requester,
+            contact: { name, email, emailVerified: email !== null && input.contact.emailVerified },
+            start: input.start,
+            end: input.end,
+            note: note.value,
+            answers,
+            cancel: record.rules.cancel,
+          });
+          return ok({ request, isNew: true });
         } catch (err) {
           return fail(err instanceof Error ? err.message : "The request could not be stored.");
         }
-      })();
+      });
       if (!created.ok) return created;
 
-      const request = created.value;
+      const { request } = created.value;
+      if (!created.value.isNew) return ok(request);
       const who = request.contact.email
         ? `${request.contact.name} <${request.contact.email}>${request.contact.emailVerified ? "" : " (email unverified)"}`
         : request.contact.name;
@@ -307,6 +312,8 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
             name: request.contact.name,
             email: request.contact.email,
             note: request.note,
+            answers: request.answers,
+            cancel: request.cancel,
             source: "meeting_request",
             createdAt: now(),
           })

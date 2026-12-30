@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { StoredAnswers, type Answer } from "./booking-questions";
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 
 // Meeting requests: someone signed in asks for a time on a calendar whose owner confirms each
 // meeting. A request is deliberately NOT a deltat hold. A hold is sized to a conversation (minutes,
@@ -50,6 +52,10 @@ export interface MeetingRequest {
   readonly start: number;
   readonly end: number;
   readonly note: string | null;
+  /** What they answered to the owner's questions. Kept until the owner has answered: then they are with the booking, or of no use. */
+  readonly answers?: readonly Answer[];
+  /** Until when the booking could be cancelled, as it was shown when they asked. Absent is until it starts. */
+  readonly cancel?: CancelRule;
   readonly createdAt: number;
   readonly decision: RequestDecision;
 }
@@ -61,6 +67,8 @@ export interface NewMeetingRequest {
   start: number;
   end: number;
   note: string | null;
+  answers?: readonly Answer[];
+  cancel?: CancelRule;
 }
 
 export interface MeetingRequestStore {
@@ -77,6 +85,8 @@ export interface MeetingRequestStore {
   decide(id: string, decision: Exclude<RequestDecision, { status: "pending" | "cancelled" }>): MeetingRequest | undefined;
   /** Mark the approved request behind a booking as cancelled. Does nothing when no request is behind it. */
   bookingCancelled(bookingId: string): void;
+  /** Delete every request with this email (case-insensitive), whatever became of it. Returns how many. */
+  erase(email: string): number;
   count(): number;
 }
 
@@ -135,7 +145,9 @@ function load(path: string, canonicalRequester: (id: string) => string): Map<str
     // A request that fails its shape check is dropped rather than trusted, as in the registry. Its
     // requester is read as the one id that person has now, as the registry reads owners.
     return new Map(
-      requests.filter(isMeetingRequest).map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester) }])
+      requests
+        .filter(isMeetingRequest)
+        .map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester), answers: StoredAnswers.parse(r.answers), cancel: StoredCancelRule.safeParse(r.cancel).data }])
     );
   } catch {
     return new Map();
@@ -200,7 +212,9 @@ export function openMeetingRequestStore(
     decide(id, decision) {
       const request = requests.get(id);
       if (!request || request.decision.status !== "pending") return undefined;
-      const decided: MeetingRequest = { ...request, decision };
+      // An unconfirmed one may have booked without a row that says whose it is, so the owner needs them.
+      const answers = decision.status === "unconfirmed" ? request.answers : [];
+      const decided: MeetingRequest = { ...request, answers, decision };
       requests.set(id, decided);
       flush();
       return decided;
@@ -213,6 +227,13 @@ export function openMeetingRequestStore(
       if (!request) return;
       requests.set(request.id, { ...request, decision: { status: "cancelled", decidedAt: now() } });
       flush();
+    },
+
+    erase(email) {
+      const theirs = [...requests.values()].filter((r) => r.contact.email?.trim().toLowerCase() === email.trim().toLowerCase());
+      theirs.forEach((r) => requests.delete(r.id));
+      if (theirs.length > 0) flush();
+      return theirs.length;
     },
 
     count() {

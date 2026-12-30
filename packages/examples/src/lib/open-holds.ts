@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { opaqueRef } from "./booking-details";
+import { CEILINGS, StoredCancelRule } from "./booking-rules";
 
 /**
  * Whose hold is whose, for the few minutes a hold lives.
@@ -13,9 +15,6 @@ import { z } from "zod";
  * On disk, so a deploy does not throw out everyone who is about to confirm. One file, one process,
  * like the registry beside it.
  */
-
-/** Two, so someone can keep one time while looking at another. Every further one is squatting. */
-export const MAX_OPEN_HOLDS = 2;
 
 /**
  * What else is held for the same time and booked in the same step: more seats, more tables. The
@@ -35,20 +34,35 @@ const OpenHold = z.object({
   account: z.string().nullable(),
   /** Not in rows from before several could be held together. */
   more: z.array(HeldTogether).default([]),
+  /** The label its booking gets in deltat, chosen here so that the two are known to be one thing. */
+  label: z.string().default(opaqueRef),
+  /** Whether the owner has to approve a time that starts soon was decided then. Not in older rows, which nobody had to ask for. */
+  heldAt: z.number().default(0),
+  /** Until when the booking can be cancelled, as it was shown to who holds it. */
+  cancel: StoredCancelRule.catch({ kind: "always" }).default({ kind: "always" }),
 });
 export type OpenHold = Readonly<z.infer<typeof OpenHold>>;
+
+/** What one account may hold on one calendar with its tables, `ids`. */
+export interface HoldLimits {
+  readonly ids: readonly string[];
+  readonly holds: number;
+  /** Tables or seats over all its holds, or null where there is no plan. */
+  readonly together: number | null;
+}
 
 export interface OpenHolds {
   /**
    * Record a hold about to be placed. Counting and recording are one step, so any number of requests
-   * at once still end at the limit. A group is one hold, and `place` bounds how much of one place an
-   * account has in all its holds. `mine` is all the account holds now, this one included, and `freeAt`
-   * when its earliest hold runs out.
+   * at once still end at the limit. A group is one hold. `limits` is left out for the calendar's owner,
+   * who still has no more than the site allows. `freeAt` is when the earliest hold in the way runs out.
    */
   open(
     hold: OpenHold,
-    place?: { readonly ids: readonly string[]; readonly most: number }
-  ): { readonly ok: true; readonly mine: readonly OpenHold[] } | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number };
+    limits?: HoldLimits
+  ): { readonly ok: true } | { readonly ok: false; readonly why: "site" | "calendar" | "together"; readonly freeAt: number };
+  /** Every open hold on any of these. */
+  on(ids: readonly string[]): OpenHold[];
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
   close(holdId: string): void;
@@ -84,17 +98,22 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
 
   return {
-    open(hold, place) {
+    open(hold, limits) {
       [...rows.values()].filter((h) => !live(h)).forEach((h) => rows.delete(h.holdId));
       const mine = hold.account === null ? [] : [...rows.values()].filter((h) => h.account === hold.account);
-      const freeAt = Math.min(...mine.map((h) => h.expiresAt));
-      if (mine.length >= MAX_OPEN_HOLDS) return { ok: false, why: "holds", freeAt };
-      const there = place && [hold, ...mine].flatMap((h) => [h, ...h.more]).filter((h) => place.ids.includes(h.calendarId));
-      if (place && there && there.length > place.most) return { ok: false, why: "place", freeAt };
+      const soonest = (of: readonly OpenHold[]) => Math.min(...of.map((h) => h.expiresAt));
+      if (mine.length >= CEILINGS.holdsPerAccount) return { ok: false, why: "site", freeAt: soonest(mine) };
+      const here = limits && hold.account !== null ? mine.filter((h) => limits.ids.includes(h.calendarId)) : [];
+      if (limits && hold.account !== null && here.length >= limits.holds) return { ok: false, why: "calendar", freeAt: soonest(here) };
+      const tables = [hold, ...here].reduce((n, h) => n + 1 + h.more.length, 0);
+      if (limits && limits.together !== null && tables > limits.together) {
+        return { ok: false, why: "together", freeAt: soonest(here) };
+      }
       rows.set(hold.holdId, hold);
       flush();
-      return { ok: true, mine: [hold, ...mine] };
+      return { ok: true };
     },
+    on: (ids) => [...rows.values()].filter((h) => live(h) && ids.includes(h.calendarId)),
     get(holdId) {
       const hold = rows.get(holdId);
       return hold && live(hold) ? hold : undefined;

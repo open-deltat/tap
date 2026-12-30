@@ -103,13 +103,13 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const slot = await next();
     if (!slot) throw new Error("expected a free time");
     const held = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null, needsApproval: false });
     await releaseHold(booking, court, held.holdId);
     expect(await next()).toEqual(slot);
 
     const again = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
     must(await commitHold(booking, court, again.holdId, "Anna", null, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null, needsApproval: false });
   });
 
   test("of twenty people who found the same time, one gets it", async () => {
@@ -128,7 +128,7 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const court = await create("Court");
     must(await calendars.setListing(OWNER, court, COURT));
     const now = Date.now();
-    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY)).spans, HOUR, now).map((s) => s.start);
+    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY, null)).spans, HOUR, now).map((s) => s.start);
     const [hit] = (await search()).hits;
     expect(hit?.slots.map((s) => s.start)).toEqual(page.slice(0, hit?.slots.length));
     expect(new Date(page[0] ?? 0).getUTCMinutes()).toBe(0);

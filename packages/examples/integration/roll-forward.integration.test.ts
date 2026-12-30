@@ -58,12 +58,12 @@ describe("the open-hours roll-forward against a live deltat", () => {
 
     const from = Date.now() + DAY;
     const to = from + 2 * DAY;
-    expect((await openTime({ dt, registry }, id, from, to)).spans).toEqual([]);
+    expect((await openTime({ dt, registry }, id, from, to, null)).spans).toEqual([]);
 
     const report = await rollOpenHours({ dt, registry, now: Date.now });
     expect(report).toEqual({ rolled: [id], failed: [] });
 
-    const { spans } = await openTime({ dt, registry }, id, from, to);
+    const { spans } = await openTime({ dt, registry }, id, from, to, null);
     const [first] = timesIn(spans, { week, timezone: "UTC", slotMinutes: 30 }, 0, { start: from, end: to });
     if (!first) throw new Error("no slot after the roll");
     const openHolds = openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));

@@ -6,8 +6,8 @@ import { ANNA, MIN, NOW, OWNER, T, setupMeetings } from "./meeting-fixtures";
 // The owner's calendar read joins the kernel's bookings (time) with booking-details (the person).
 
 test("a booking shows its booker from booking-details; an old one with a name label reads it as legacy", async () => {
-  const { dt, registry, details, state, openHolds, payments, mail } = setupMeetings({ mode: "instant" });
-  const deps = { dt, registry, details, openHolds, payments, mail };
+  const { dt, registry, details, state, openHolds, payments, mail, now } = setupMeetings({ mode: "instant" });
+  const deps = { dt, registry, details, openHolds, payments, mail, now };
   const held = await holdSlot(deps, "cal1", T, T + 30 * MIN, ANNA);
   if (!held.ok) throw new Error(held.error);
   const booked = await commitHold(deps, "cal1", held.value.holdId, "Wendy Web", "wendy@example.com", ANNA);
@@ -18,8 +18,8 @@ test("a booking shows its booker from booking-details; an old one with a name la
   const read = await getOwnedCalendar({ dt, registry, details }, { id: "cal1", owner: OWNER });
   if (!read.ok) throw new Error(read.error);
   expect(read.value.bookings.map((b) => [b.id, b.who])).toEqual([
-    [booked.value.bookingId, { name: "Wendy Web", email: "wendy@example.com", note: null, legacy: false, guestUntold: false }],
-    ["old1", { name: "Seeded", email: null, note: null, legacy: true, guestUntold: false }],
+    [booked.value.bookingId, { name: "Wendy Web", email: "wendy@example.com", note: null, answers: [], legacy: false, guestUntold: false }],
+    ["old1", { name: "Seeded", email: null, note: null, answers: [], legacy: true, guestUntold: false }],
   ]);
   // The account decides whose booking it is; the owner has no use for it and never gets it.
   expect(JSON.stringify(read.value)).not.toContain(ANNA);

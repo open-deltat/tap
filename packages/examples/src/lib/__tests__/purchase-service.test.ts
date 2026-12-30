@@ -23,7 +23,7 @@ describe("paying for a held time", () => {
     expect(await f.books()).toEqual(ONE_SALE);
     expect(await payments.view(ANNA, holdId)).toEqual({
       ok: true,
-      value: { title: "Court 1", calendarUid: expect.stringMatching(/^ref_\w+@deltat$/), start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
+      value: { title: "Court 1", calendarUid: expect.stringMatching(/^ref_\w+@deltat$/), start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", cancel: { kind: "always" }, status: { kind: "paid" } },
     });
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
     expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
@@ -154,7 +154,7 @@ describe("attacks", () => {
   test("ten hours cannot be bought at the price of one slot, not even if the slot got shorter meanwhile", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments, now: f.now };
     expect((await holdSlot(deps, "court", T, T + 600 * MIN, ANNA)).ok).toBe(false);
     expect((await holdSlot(deps, "court", T, T + 30 * MIN, ANNA)).ok).toBe(false);
     const holdId = await f.hold(payments);

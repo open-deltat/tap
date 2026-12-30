@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { DEFAULT_RULES } from "../booking-rules";
 import { DEFAULT_WEEK, MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { BEN, OWNER } from "./meeting-fixtures";
 import { BOOKING_BASE, STRANGER, setupPasses as setup } from "./pass-fixtures";
@@ -29,6 +30,7 @@ describe("creating a calendar", () => {
       listing: null, // in search only once the owner says so
       bookingLink: `${BOOKING_BASE}/b/${made.id}`,
       week: DEFAULT_WEEK,
+      rules: DEFAULT_RULES,
       createdAt: made.createdAt,
     });
     expect(registry.authorizeOwner(made.id, OWNER)?.week).toEqual(DEFAULT_WEEK);
@@ -152,6 +154,7 @@ describe("listing calendars", () => {
         listing: null,
         bookingLink: `${BOOKING_BASE}/b/cal1`,
         week: {},
+        rules: DEFAULT_RULES,
         createdAt: expect.any(Number),
       },
     ]);

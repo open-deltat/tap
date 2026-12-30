@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 
 // Booking passes: a calendar's owner hands out direct booking, once, for a short while, inside a
 // window they chose. Without one, the hosted MCP only lets a stranger ASK (meeting requests); with
@@ -44,6 +45,8 @@ export interface PassHold {
   readonly expiresAt: number;
   /** The verified principal whose agent placed it (`iss#sub`). */
   readonly placedBy: string;
+  /** Until when the booking can be cancelled, as it was shown to who holds it. Absent on older rows. */
+  readonly cancel?: CancelRule;
   readonly outcome: HoldOutcome;
 }
 
@@ -195,6 +198,7 @@ const isHold = (v: unknown): v is PassHold =>
   v.end > v.start &&
   isNumber(v.expiresAt) &&
   typeof v.placedBy === "string" &&
+  StoredCancelRule.optional().safeParse(v.cancel).success &&
   isOutcome(v.outcome);
 
 const isClaim = (v: unknown): v is PassClaim | null =>

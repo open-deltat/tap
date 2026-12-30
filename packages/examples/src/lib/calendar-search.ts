@@ -1,11 +1,14 @@
 import { expandRecurrence, type DeltaT } from "@open-deltat/client";
 import { z } from "zod";
 import { dateRangeInZone } from "../examples/builder/schedule";
-import { HORIZON_DAYS, type Outcome } from "./bookable-service";
+import type { Outcome } from "./bookable-service";
+import { openingNow } from "./booking-limits";
+import { CEILINGS, daysToOpen, isOpenAt, needsApproval, type Opening } from "./booking-rules";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
-import { tablesFor, type FloorItem } from "./floor-plan";
+import { mostTogetherAt, tablesFor, type FloorItem } from "./floor-plan";
 import { freeTime, type Shape } from "./free-time";
-import { freeAtEach, isPlace, shapesOf, timesOf } from "./place-times";
+import { keepsHours } from "./offered-times";
+import { freeAtEach, isPlace, shapesOf, timesOf, type Place } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
 import { slotReadStart, type Slot } from "./slots";
 
@@ -74,6 +77,8 @@ export type FreeSpots =
 export interface FreeSlot extends Slot {
   /** On a calendar with a plan. Null where the calendar itself is booked. */
   readonly spots: FreeSpots | null;
+  /** The owner has to approve it, so it is asked for and not held. */
+  readonly needsApproval: boolean;
 }
 
 export interface SearchHit {
@@ -90,7 +95,7 @@ export interface SearchHit {
   /** Some of its fitting tables or seats cost more than that. */
   readonly pricesDiffer: boolean;
   readonly currency: string;
-  /** The owner answers each request, so nothing is booked at once. */
+  /** The owner approves every time here. Where it depends on the time, each slot says so. */
   readonly takesRequests: boolean;
   /** The first free times in the window, soonest first. Never empty. */
   readonly slots: readonly FreeSlot[];
@@ -123,10 +128,17 @@ function inReach(query: SearchQuery, now: number): Outcome<null> {
   // A day either way, because it is not the same date everywhere.
   const first = Date.parse(query.day);
   if (first + query.days * DAY_MS < now - DAY_MS) return { ok: false, error: "That day is over. Pick a later one." };
-  if (first > now + (HORIZON_DAYS + 1) * DAY_MS) {
-    return { ok: false, error: `Calendars are open up to ${HORIZON_DAYS} days ahead. Pick an earlier day.` };
+  if (first > now + (CEILINGS.daysAhead + 1) * DAY_MS) {
+    return { ok: false, error: `Calendars are open up to ${CEILINGS.daysAhead} days ahead. Pick an earlier day.` };
   }
   return { ok: true, value: null };
+}
+
+/** False when the calendar is surely not open yet on the asked days, or no more: a day either way, as above. Its times decide the rest. */
+function mayBeOpen({ record }: ListedNear, { day, days }: SearchQuery, now: number): boolean {
+  const { ahead } = record.rules;
+  const first = day === null ? now : Date.parse(day);
+  return first <= now + (daysToOpen(record, now) + 2) * DAY_MS && (ahead.kind === "days" || Date.parse(ahead.from) <= first + (days + 1) * DAY_MS);
 }
 
 /** A calendar near enough, with the tables or seats on it that fit the price, smallest first. `spots` is null without a plan. */
@@ -146,7 +158,7 @@ function candidate(found: ListedNear, { maxPriceCents, people }: SearchQuery): C
     .filter((s) => affordable(s.priceCents))
     // The smallest that fits first, so two people are not offered the table for ten.
     .sort((a, b) => a.people - b.people);
-  return tablesFor(people ?? 1, spots, record.floor.items.length) ? [{ ...found, spots }] : [];
+  return isPlace(record) && tablesFor(people ?? 1, spots, mostTogetherAt(record)) ? [{ ...found, spots }] : [];
 }
 
 /** Groups to read together, nearest first, within the budget. A calendar that does not fit any more ends it. */
@@ -169,35 +181,45 @@ function readsOf(matching: readonly Candidate[]): Candidate[][] {
   return groups;
 }
 
-/** A calendar with the asked hours of the asked days there. */
+/** A calendar with the asked hours of the asked days there, and when it can be booked by somebody who is not its owner. */
 interface Asked extends Candidate {
   readonly windows: readonly Slot[];
+  readonly opening: Opening;
 }
 
 /** `free`, smallest first, for this many people. */
-function spotsFor(people: number, free: readonly Spot[], itemsOnPlan: number): FreeSpots | null {
-  const group = tablesFor(people, free, itemsOnPlan);
+function spotsFor(place: Place, people: number, free: readonly Spot[]): FreeSpots | null {
+  const group = tablesFor(people, free, mostTogetherAt(place));
   if (!group) return null;
   if (group.length > 1) return { kind: "together", spots: group };
   const each = free.filter((s) => s.people >= people);
   return { kind: "each", free: each.length, first: each.slice(0, SPOTS_PER_SLOT) };
 }
 
-function freeSlots({ record, spots, windows }: Asked, people: number, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
-  const times = windows.flatMap((w) => timesOf(record, shapes, free, { start: Math.max(now, w.start), end: w.end }));
-  if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null }));
+function freeSlots({ record, spots, windows, opening }: Asked, people: number, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  const isOpen = isOpenAt(opening, record.timezone);
+  const times = windows.flatMap((w) => timesOf(record, shapes, free, { start: Math.max(now, w.start), end: w.end })).filter((t) => isOpen(t.start));
+  if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null, needsApproval: needsApproval(record, t.start, now) }));
   const byId = new Map(spots.map((s) => [s.id, s]));
   return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) => {
-    const found = spotsFor(people, ids.flatMap((id) => byId.get(id) ?? []), record.floor.items.length);
-    return found ? [{ ...time, spots: found }] : [];
+    const found = spotsFor(record, people, ids.flatMap((id) => byId.get(id) ?? []));
+    return found ? [{ ...time, spots: found, needsApproval: false }] : [];
   });
 }
 
 async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
-  const asked = near.map((found): Asked => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
+  const asked = await Promise.all(
+    near.map(async (found): Promise<Asked> => {
+      const windows = windowsIn(found.record.timezone, query, now);
+      const within = { start: Math.min(...windows.map((w) => w.start)), end: Math.max(...windows.map((w) => w.end)) };
+      return { ...found, windows, opening: await openingNow(deps.dt, found.record, false, now, within) };
+    })
+  );
   const shapes = (await Promise.all(asked.map(({ record, spots }) => shapesOf(deps.dt, record, (spots ?? []).map((s) => s.id))))).flat();
-  const end = Math.max(now, ...asked.flatMap(({ windows }) => windows.map((w) => w.end)));
-  const free = await freeTime(deps.dt, shapes, { start: slotReadStart(now), end }, now);
+  const spans = asked.flatMap(({ windows }) => windows);
+  // Days that are far ahead are read by themselves. Only a calendar without weekly hours needs all until then.
+  const first = near.every(({ record }) => keepsHours(record)) ? Math.max(now, Math.min(...spans.map((w) => w.start))) : now;
+  const free = await freeTime(deps.dt, shapes, { start: slotReadStart(first), end: Math.max(now, ...spans.map((w) => w.end)) }, now);
   return asked.flatMap((one) => {
     const { record, listing, km, windows, spots } = one;
     const slots = freeSlots(one, query.people ?? 1, shapes, free, now)
@@ -240,6 +262,7 @@ export async function searchCalendars(deps: SearchDeps, input: unknown): Promise
   const matching = deps.registry
     .listedNear({ lat: query.lat, lon: query.lon }, query.km)
     .filter(({ listing }) => kind === null || kindMatches(listing.kind, kind))
+    .filter((found) => mayBeOpen(found, query, now))
     .flatMap((found) => candidate(found, query));
 
   // Nearest first, a group at a time, until the list is full: most searches need one read.
