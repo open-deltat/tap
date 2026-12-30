@@ -129,6 +129,22 @@ describe("one booking of several rooms", () => {
     expect(told(cell, { [cell]: offer }).entries.at(-1)?.labels.room).toEqual(offer);
   });
 
+  test.each(["1+2", "1, 2", "1/2", "1 & 2", "1 and 2", "1;2", "C1, C2", "Ct 1 + Ct 2"])("%s is offered as Court 1 and Court 2, wherever it stands", (cell) => {
+    for (const kind of ["room", "place"] as const) {
+      const cells = ["Court 1", "Court 2", "Court 3", cell].map((c) => entry(c, MONDAY, 1, label(kind, c)));
+      expect(tellRooms(cells, kind, { together: {} }).unclear).toEqual([{ cell, offers: [["Court 1", "Court 2"]] }]);
+    }
+  });
+
+  test("a list of things that are named nowhere else is asked about too, and an address is not", () => {
+    const asked = (cell: string, kind: "room" | "place" | "staff" | "calendar") => tellRooms(["Studio", cell].map((c) => entry(c, MONDAY, 1, label(kind, c))), kind, { together: {} }).unclear.map((u) => u.offers);
+    expect(asked("Meeting room, 2nd floor", "room")).toEqual([[["Meeting room", "2nd floor"]]]);
+    expect(asked("Gym + Pool", "place")).toEqual([[["Gym", "Pool"]]]);
+    expect(asked("Anna & Ben", "staff")).toEqual([[["Anna", "Ben"]]]);
+    for (const [cell, kind] of [["Hauptstr. 12, Berlin", "place"], ["https://meet.example/a/1", "place"], ["Muster, Anna", "staff"], ["Work & family", "calendar"]] as const) expect(asked(cell, kind)).toEqual([]);
+    expect(tellRooms([entry("x", MONDAY, 1, label("room", "Gym + Pool"))], "room", { together: {} }).unclear).toEqual([]);
+  });
+
   test.each(["egal", "any", "TBC", "-", "wer frei ist"])("%s names no room, which is asked as well", (cell) => {
     expect(told(cell).unclear).toEqual([{ cell, offers: [] }]);
     expect(told(cell, { [cell]: "any" }).entries.at(-1)?.labels.room).toBeUndefined();
