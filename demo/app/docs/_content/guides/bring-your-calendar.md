@@ -6,9 +6,34 @@ Do it at [delt.at/dashboard/import](/dashboard/import), or give your agent the l
 
 - **A calendar link.** Any iCal link that starts with `https://` or `webcal://`. In Google Calendar it is the "Secret address in iCal format" in the calendar's settings. In Outlook you publish the calendar and take the ICS link.
 - **An .ics file**, or the .zip that Google Calendar exports.
-- **A CSV file** with one row for each booking, as most booking systems export it, or a .zip with one for each room. The columns are guessed from their headings, and you can correct them.
+- **A table of any kind, through your assistant.** An Excel list, a timetable, a photo of the book at the desk: see [Any other table](#any-other-table).
+- **Our own table, filled in**, if you would rather type.
 
-A link is better than a file: Δt reads it again by itself when you switch over.
+A link is best: Δt reads it again by itself when you switch over.
+
+## Any other table
+
+Δt doesn't try to read tables. A length of "2" can be hours, "2:00" can be at night, and a note can say "NEW: 10:15!". A program that guesses gets some of those wrong, and then a taken hour is sold twice. An assistant such as Claude or ChatGPT can read the table and ask you.
+
+[Connect it to your account](/new) once, give it the file, and say:
+
+> Read this table of bookings and bring it over to my Δt calendar with import_calendar. Ask me whenever it is not clear what a length, AM or PM, a status or a note about a changed time means. Don't guess, and list every row you leave out.
+
+It has to account for every row. If the bookings and the rows it left out don't add up to the rows of your table, Δt refuses. Every row it left out is shown to you with its number, its text and the reason, and you confirm those before the calendar opens.
+
+## Our own table
+
+Download the empty table on the import page. It is a CSV file with these columns, spelled exactly like this:
+
+| Column | What goes in | |
+| --- | --- | --- |
+| `start` | `2027-01-05 08:00`, or with an offset such as `2027-01-05T08:00+01:00` | needed |
+| `end` | The same. After midnight it is simply the next date | needed |
+| `room` | One room, court, chair or person. For a booking of two, make two rows | needed if there is more than one |
+| `name` | Who or what it is for | needed |
+| `email`, `note`, `people` | `people` is a whole number | if you like |
+
+There are no lengths, no AM or PM and no repeats: a weekly lesson is one row for each date. If any row doesn't fit, nothing is copied, and you see which rows and why. Excel likes to rewrite times, so set the columns `start` and `end` to Text before you type.
 
 ## What it works out, and what you check
 
@@ -16,17 +41,13 @@ A link is better than a file: Δt reads it again by itself when you switch over.
 | --- | --- |
 | Opening hours | Guessed from when your bookings are, because an export doesn't say. With fewer than eight bookings it starts from Monday to Friday, 9 to 5 |
 | Length of a new booking | The usual length of your bookings |
-| Rooms, courts, tables | The room column or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both |
+| Rooms, courts, tables | The rooms or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both |
 | How many fit at the same time | One, until you say more. In a class, raise it |
 | Time zone | The file. If it names none, your browser's |
 
-Nothing in the file is passed over without a word. Before anything is copied, Δt asks you about:
+Then compare two weeks. Δt lists each room day by day, with the first start, the last end and the number of bookings. Put your old calendar beside it. Above the list is whatever stands out: bookings shorter than 10 minutes or more than four times as long as usual, starts between 23:00 and 06:00, whole days, and a room with far fewer bookings than the others. Δt only shows these. It changes nothing and stops nothing.
 
-- **Anything that can be read two ways:** whether 03/04 is in March or April, whether a length of 1.5 means hours, which of two dates is the day of the booking.
-- **Columns it doesn't use.** Each is named with an example, and you say that it can stay behind. Where one seems to change when a booking is, such as "30 min before", you say what it means.
-- **Rows that happen more than once.** "Weekly until 30 March" or an end date months after the first lesson: you say every week, every two weeks, only once and so on, and each date is copied.
-- **Status words it doesn't know.** For "Waiting list" or "Postponed" you say once whether such a booking takes its time.
-- **Rooms that are not one room.** "Courts 1-3" is offered as Court 1, Court 2 and Court 3, and "All courts" as every court in the file. For "any" you can say that no room in particular is meant.
+In a calendar file, a room that is not one room is asked about: "Courts 1-3" is offered as Court 1, Court 2 and Court 3, and for "any" you can say that no room in particular is meant.
 
 What Δt is not sure about is shown to you with its title or row, its time and the reason. Look at those under "not copied": that time can be booked here, so if it is taken, correct it in the old calendar or book it here yourself. A long list is summed up by reason, room and day, and you can download all of it as a table. Entries that were cancelled or marked as free time are left out, and you can look at each of them.
 
@@ -40,7 +61,7 @@ Only one of the two calendars should take bookings at any time. So the copy stay
 
 1. Stop your old calendar from taking bookings.
 2. Press **Switch over now**. With a link, Δt reads the old calendar once more. With a file, add a newer export, or say that nothing changed.
-3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, and entries Δt is not sure about, with names and times.
+3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, and entries Δt is not sure about, with names and times. The same two weeks are there to compare once more.
 4. If entries are not copied, tick that you have looked through them. The calendar doesn't open before that.
 5. Say yes, and the calendar opens. If anything changed in the old one while you were looking, even one name or one end time, nothing happens and you see the new differences first.
 
@@ -54,10 +75,16 @@ Add it in the calendar's settings. You see the differences in the same way, book
 
 | Tool | What it does |
 | --- | --- |
-| `import_calendar` | Shows what it understood from a link or a file's text; with `create` it makes the copy, which stays closed |
+| `import_calendar` | Shows what it understood from a `link`, the `text` of an .ics file or the `rows` of a table; with `create` it makes the copy, which stays closed |
 | `list_imports` | What you brought over, and when it was last read |
-| `switch_import` | Shows what changed in the old calendar since the copy. Called again with the `seen` token of that answer and the number of entries that are not copied, it opens the calendar, unless the old one changed in between |
+| `switch_import` | Shows what changed in the old calendar since the copy. Called again with the `seen` token of that answer and the number of entries that are not copied as `accept_not_copied`, it opens the calendar, unless the old one changed in between |
 | `undo_import` | Takes the copy back while it is not open yet |
+
+For a table, three things go together:
+
+- `rows`: the bookings with the same columns as [our own table](#our-own-table), each written out. `from_rows` says which rows of the old table a booking comes from, so that one weekly row can become many.
+- `not_copied`: every old row that is left out or unclear, with `row`, `text` and `why`.
+- `rows_in_old_table`: how many rows the old table has. In a timetable, each cell that says something counts as one.
 
 Your agent sees the names and titles of entries that are in question: what changed, what is there twice, and what could not be read. It does not get the other names. It always gets the full number and what each kind is, and pages through a long list with `show`.
 

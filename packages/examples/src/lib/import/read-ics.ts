@@ -286,7 +286,7 @@ function occurrencesOf(master: Component | null, changes: readonly Change[], str
   return { occurrences, noEnd };
 }
 
-const NOT_ICS = "That is not a calendar file we can read. Export it again as an .ics file, or as a CSV of your bookings.";
+const NOT_ICS = "That is not a calendar file we can read. Export it again as an .ics file.";
 const CUT_OFF = "That calendar file is damaged or cut off, so nothing was read. Export it again.";
 
 function parse(text: string): Read<Component[]> {
@@ -506,7 +506,7 @@ export async function readIcs(text: string, { window, zone = null, fallback, zon
     ok: true,
     value: {
       entries: groups.flatMap((g) => g.entries),
-      leftOut: { cancelled: groups.flatMap((g) => g.cancelled), free: groups.flatMap((g) => g.free) },
+      leftOut: { cancelled: groups.flatMap((g) => g.cancelled), free: groups.flatMap((g) => g.free), over: [] },
       unsure: [...groups.flatMap((g) => g.unsure), ...calendars.flatMap(({ calendar }) => busyBlocks(calendar))],
       notUsed: notUsedIn(calendars.map((c) => c.calendar), window.now),
       unknownZones: [...new Set(calendars.flatMap((c) => [...c.clock.unknown]))],

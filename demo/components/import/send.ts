@@ -3,7 +3,7 @@ import type { ImportAnswer, ImportAsk } from "@open-deltat/examples/lib/import/i
 /** The old calendar, as the owner gave it to this page. It is sent along with every step. */
 export type OldCalendar = { readonly kind: "file"; readonly file: File } | { readonly kind: "link"; readonly url: string };
 
-export const FILE_TYPES = ".ics,.ical,.csv,.tsv,.txt,.zip,text/calendar,text/csv,application/zip";
+export const FILE_TYPES = ".ics,.ical,.csv,.zip,text/calendar,text/csv,application/zip";
 
 type Did = Extract<ImportAnswer, { ok: true }>["did"];
 type Answer<D extends Did> = { readonly ok: false; readonly error: string } | Extract<ImportAnswer, { ok: true; did: D }>;

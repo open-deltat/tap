@@ -171,20 +171,21 @@ describe("finding a calendar through MCP", () => {
 
 describe("bringing an old calendar over through MCP", () => {
   const day = (n: number) => new Date(T + n * 86_400_000).toISOString().slice(0, 10);
-  const rows = Array.from({ length: 10 }, (_, n) => `${n},${day(n + 1)} 09:00,${day(n + 1)} 10:00,Guest Number${n},Court ${(n % 2) + 1}`);
-  const text = ["Booking ID,Start,End,Customer,Court", ...rows].join("\n");
+  const booking = (n: number, hour: number, name: string, room: string) => ({ start: `${day(n)} ${hour}:00`, end: `${day(n)} ${hour + 1}:00`, name, room });
+  const rows = Array.from({ length: 10 }, (_, n) => booking(n + 1, 10, `Guest Number${n}`, `Court ${(n % 2) + 1}`));
+  const table = { rows, rows_in_old_table: 10 };
 
   test("one call shows what was understood, a second makes it closed, and only switch_import opens it", async () => {
     const { deps, meetings } = endpoint();
     const client = await connect(deps, "stranger");
-    const asked = await call(client, "import_calendar", { text });
+    const asked = await call(client, "import_calendar", table);
     expect(asked.body).toMatchObject({ created: false, questions: [{ ask: "zone" }] });
 
-    const seen = await call(client, "import_calendar", { text, timezone: "Europe/Berlin" });
+    const seen = await call(client, "import_calendar", { ...table, timezone: "Europe/Berlin" });
     expect(seen.body).toMatchObject({ created: false, understood: { bookings: 10, split_by: "room", as: "calendars", slot_minutes: 60 } });
     expect(meetings.registry.listOwned(STRANGER)).toEqual([]);
 
-    const made = await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true });
+    const made = await call(client, "import_calendar", { ...table, timezone: "Europe/Berlin", create: true });
     expect(made.body).toMatchObject({ created: true, import: { open: false, calendars: [{ name: "Court 1" }, { name: "Court 2" }] } });
     // Nothing here is in question, so nobody's name is in the answers.
     expect(JSON.stringify([seen.body, made.body])).not.toContain("Number");
@@ -193,32 +194,50 @@ describe("bringing an old calendar over through MCP", () => {
     expect((await call(client, "switch_import", { import_id })).isError).toBe(true);
     expect((await call(await connect(deps, "anna"), "switch_import", { import_id, nothing_changed: true })).isError).toBe(true);
 
-    const newer = [text, `99,${day(3)} 14:00,${day(3)} 15:00,Late Guest,Court 1`].join("\n");
-    const shown = await call(client, "switch_import", { import_id, text: newer });
+    const newer = { rows: [...rows, booking(3, 14, "Late Guest", "Court 1")], rows_in_old_table: 11 };
+    const shown = await call(client, "switch_import", { import_id, ...newer });
     expect(shown.body).toMatchObject({ switched: false, seen: expect.any(String), differences: { unchanged: 10, new_in_the_old_calendar: { count: 1, which: [{ what: "Late Guest", in: "Court 1", when: expect.stringContaining("14:00") }] } } });
     const { seen: token } = shown.body as { seen: string };
-    // Another file than the one that was shown.
-    expect((await call(client, "switch_import", { import_id, text, seen: token })).body).toMatchObject({ switched: false, differences: { new_in_the_old_calendar: { count: 0 } } });
+    // Another table than the one that was shown.
+    expect((await call(client, "switch_import", { import_id, ...table, seen: token })).body).toMatchObject({ switched: false, differences: { new_in_the_old_calendar: { count: 0 } } });
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: false }] });
-    expect((await call(client, "switch_import", { import_id, text: newer, seen: token })).body).toMatchObject({ switched: true, import: { open: true } });
+    expect((await call(client, "switch_import", { import_id, ...newer, seen: token })).body).toMatchObject({ switched: true, import: { open: true } });
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
   });
 
-  test("what was not understood is in the answer with its row and why", async () => {
+  test("every row the assistant left out is in the answer with its number and why", async () => {
     const client = await connect(endpoint().deps, "stranger");
-    const seen = await call(client, "import_calendar", { text: [text, `77,${day(4)} 16:00,later,Broken Row,Court 1`].join("\n"), timezone: "Europe/Berlin" });
+    const seen = await call(client, "import_calendar", { rows, not_copied: [{ row: 11, text: "Broken Row, 16:00, 2", why: "has a length without a unit" }], rows_in_old_table: 11, timezone: "Europe/Berlin" });
     expect(seen.body).toMatchObject({
       understood: {
-        not_surely_understood: { count: 1, which: [{ what: `row 12: ${day(4)} 16:00, Broken Row`, in: "Court 1", why: "has an end we cannot read", note: "“later”", copied: false }] },
-        not_surely_understood_in_short: { not_copied: 1, by_reason: [{ why: "has an end we cannot read", count: 1, where: [{ in: "Court 1", count: 1 }] }] },
+        not_surely_understood: { count: 1, which: [{ what: "Row 11: Broken Row, 16:00, 2", why: "has a length without a unit", copied: false }] },
+        not_surely_understood_in_short: { not_copied: 1, by_reason: [{ why: "has a length without a unit", count: 1 }] },
       },
     });
   });
 
+  test("rows that don't add up, a table as text and half of the three are refused with what to do", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const said = async (args: Record<string, unknown>) => (await call(client, "import_calendar", { ...args, timezone: "Europe/Berlin", create: true })).body;
+    expect(await said({ rows, rows_in_old_table: 13 })).toMatchObject({ error: "REFUSED", message: expect.stringContaining("3 missing") });
+    expect(await said({ rows })).toMatchObject({ error: "REFUSED", message: expect.stringContaining("rows_in_old_table") });
+    expect(await said({ rows_in_old_table: 3 })).toMatchObject({ error: "REFUSED", message: expect.stringContaining("go with rows") });
+    expect(await said({ text: "Start,End,Name\n1,2,3" })).toMatchObject({ error: "REFUSED", message: expect.stringContaining("as rows") });
+    expect(await said({ rows: [{ ...rows[0], end: "60 min" }], rows_in_old_table: 1 })).toMatchObject({ error: "REFUSED", message: expect.stringContaining("“60 min”") });
+    expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [] });
+  });
+
+  test("lessons of two minutes stand out before anything is made", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const short = { start: `${day(2)} 16:00`, end: `${day(2)} 16:02`, name: "Ben", room: "Court 1" };
+    const seen = await call(client, "import_calendar", { rows: [...rows, short], rows_in_old_table: 11, timezone: "Europe/Berlin" });
+    expect(seen.body).toMatchObject({ understood: { stands_out_shorter_than_10_minutes: { count: 1, which: [{ what: "Ben", in: "Court 1", note: "2 minutes" }] }, first_two_weeks: { count: 11 } } });
+  });
+
   test("what is not copied is told in full, read page by page, and has to be said before it opens", async () => {
     const client = await connect(endpoint().deps, "stranger");
-    const broken = Array.from({ length: 260 }, (_, n) => `x${n},${day(20)} 09:00,later,Broken ${n},Court 1`);
-    const long = { text: [text, ...broken].join("\n"), timezone: "Europe/Berlin" };
+    const broken = Array.from({ length: 260 }, (_, n) => ({ row: 11 + n, text: `Broken ${n}, later`, why: "has no end" }));
+    const long = { rows, not_copied: broken, rows_in_old_table: 270, timezone: "Europe/Berlin" };
     const made = (await call(client, "import_calendar", { ...long, create: true })).body as { import: { import_id: string }; understood: { not_surely_understood: { count: number; which: unknown[]; next_from: number } } };
     expect(made.understood.not_surely_understood).toMatchObject({ count: 260, next_from: 50 });
 
@@ -230,15 +249,7 @@ describe("bringing an old calendar over through MCP", () => {
 
     const { seen } = (await call(client, "switch_import", again)).body as { seen: string };
     expect((await call(client, "switch_import", { ...again, seen })).body).toMatchObject({ error: "REFUSED", message: expect.stringContaining("260 entries") });
-    expect((await call(client, "switch_import", { ...again, seen, not_copied: 260 })).body).toMatchObject({ switched: true });
-  });
-
-  test("a column nobody has a use for is named before anything is made", async () => {
-    const client = await connect(endpoint().deps, "stranger");
-    const more = text.split("\n").map((line, n) => `${line},${n === 0 ? "Paid by" : "card"}`).join("\n");
-    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin", create: true })).isError).toBe(true);
-    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin" })).body).toMatchObject({ created: false, questions: [{ ask: "unused", columns: [{ heading: "Paid by", example: "card" }] }] });
-    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin", other_columns: { "Paid by": "ignore" }, create: true })).body).toMatchObject({ created: true, understood: { in_the_file_and_not_used: [{ what: "The column “Paid by”" }] } });
+    expect((await call(client, "switch_import", { ...again, seen, accept_not_copied: 260 })).body).toMatchObject({ switched: true });
   });
 });
 

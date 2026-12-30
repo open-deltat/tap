@@ -86,7 +86,8 @@ export function DayField({ label, value, earliest, latest, onChange }: { label: 
 
 export function Refusal({ children }: { children: ReactNode }) {
   return (
-    <p role="alert" className="rounded-2xl border border-dt-held/40 bg-dt-held-soft px-4 py-3 text-[14.5px] leading-relaxed text-dt-held-ink">
+    // A table can have many bad rows, a line for each reason.
+    <p role="alert" className="max-h-96 overflow-y-auto whitespace-pre-line rounded-2xl border border-dt-held/40 bg-dt-held-soft px-4 py-3 text-[14.5px] leading-relaxed text-dt-held-ink [overflow-wrap:anywhere]">
       {children}
     </p>
   );

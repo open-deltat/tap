@@ -9,15 +9,17 @@ import { deleteOwnedCalendar, openOwnedCalendar } from "../owned-calendar-servic
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../public-bookables";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
-import { applyChanges, compare, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
+import { applyChanges, beforeOn, compare, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
 import { calendarUrl, fetchLink } from "./fetch-link";
+import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
 import type { ImportRecord, Imports } from "./imports";
-import { readSource, type SourceReading } from "./read-source";
+import { readGivenTable, readSource, type SourceReading } from "./read-source";
 import { sameName, tellRooms } from "./rooms";
-import { Temporal, nameOf, sayDay, sayWhen, type Read, type SourceEntry, type Unsure, type Window } from "./source";
+import { FURTHEST_MS, FURTHEST_YEARS, Temporal, nameOf, sayDay, sayWhen, type Read, type SourceEntry, type Unsure, type Window } from "./source";
+import type { GivenTable } from "./strict-table";
 import { TooMuchWork } from "./turns";
-import { MAX_BOOKINGS, byTime, entryLine, isClock, isWrittenLoosely, listed, onlyUntil, planOf, repeatsAhead, understand, unsureLines, untilOf, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
+import { MAX_BOOKINGS, byTime, entryLine, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, takenBy, understand, unsureLines, untilOf, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
 import { notCopied, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over: read it, show what was understood, make the calendars with their
@@ -35,12 +37,14 @@ const LOOK_AHEAD_MS = 365 * DAY;
 /** A copy this fresh is compared over the same period. An older one is written out for a full year again, unless its owner chose the day. */
 const AHEAD_ENOUGH_MS = 330 * DAY;
 const dateOf = (at: number): string => Temporal.Instant.fromEpochMilliseconds(at).toString().slice(0, 10);
-/** A single entry further off than this is a typing mistake. */
-const FURTHEST_YEARS = 5;
 /** An assistant that lost the answer asks again within minutes. A person who wants it twice waits longer or deletes the first. */
 const SAME_AGAIN_MS = 10 * 60_000;
 
-export type Source = { readonly kind: "file"; readonly bytes: Uint8Array } | { readonly kind: "link"; readonly url: string };
+export type Source =
+  | { readonly kind: "file"; readonly bytes: Uint8Array }
+  | { readonly kind: "link"; readonly url: string }
+  /** A table that its owner's assistant has read. */
+  | { readonly kind: "given"; readonly table: GivenTable };
 
 export interface ImportView {
   readonly id: string;
@@ -60,7 +64,7 @@ export interface ImportView {
 /** What the old calendar says now against what was copied from it. */
 export interface Difference {
   /** `copy`: nothing newer was read, because its owner says nothing changed. */
-  readonly from: "link" | "file" | "copy";
+  readonly from: Source["kind"] | "copy";
   readonly readAt: number;
   readonly unchanged: number;
   readonly added: Listed;
@@ -75,6 +79,10 @@ export interface Difference {
   /** At a time that something else in the old calendar has already. */
   readonly overlaps: Listed;
   readonly unsure: Listed<UnsureLine>;
+  /** Rows of a table that are over already. */
+  readonly over: Listed;
+  /** What was brought over, as it would be once this is carried out. */
+  readonly firstWeeks: FirstWeeks;
   /** Rooms the old calendar didn't have at the copy, or calls differently now. `goesTo` is what the owner said about it, `maybe` what "Courts 1-3" looks like. */
   readonly rooms: readonly { readonly name: string; readonly bookings: Listed; readonly goesTo: readonly string[] | null; readonly maybe: readonly string[] | null }[];
   /** Rooms of the copy that the old calendar no longer names. */
@@ -179,12 +187,14 @@ export function createImportService(deps: ImportDeps): ImportService {
   /** Two days more than that, because which zone the day is in is only known once the calendar is read. */
   const windowUntil = (until: string): Window => ({ from: now() - LOOK_BACK_MS, now: now(), until: Date.parse(until) + 2 * DAY });
 
-  async function readFrom(source: Source, window: Window, { zone, zones, csv }: Pick<Choices, "zone" | "zones" | "csv">, browserZone: string | null, again = false): Promise<Read<SourceReading>> {
+  async function readFrom(source: Source, window: Window, { zone, zones }: Pick<Choices, "zone" | "zones">, browserZone: string | null): Promise<Read<SourceReading>> {
+    const options = { window, zone: zone ?? null, fallback: browserZone ?? "UTC", zoneNames: zones };
+    if (source.kind === "given") return readGivenTable(source.table, options);
     const bytes = source.kind === "file" ? ok(source.bytes) : await (deps.fetchLink ?? fetchLink)(source.url);
     if (!bytes.ok) return bytes;
-    const read = await readSource(bytes.value, { window, zone: zone ?? null, fallback: browserZone ?? "UTC", zoneNames: zones, csv, again });
+    const read = await readSource(bytes.value, options);
     if (!read.ok) return read;
-    const isFar = (e: SourceEntry) => e.end > now() + FURTHEST_YEARS * 365 * DAY;
+    const isFar = (e: SourceEntry) => e.end > now() + FURTHEST_MS;
     const far = read.value.entries.filter(isFar).map((e): Unsure => ({ what: nameOf(e), at: e, problem: `is more than ${FURTHEST_YEARS} years ahead`, said: null, copied: false, room: e.labels.room?.join(", ") ?? null }));
     return far.length === 0 ? read : ok({ ...read.value, entries: read.value.entries.filter((e) => !isFar(e)), unsure: [...read.value.unsure, ...far] });
   }
@@ -207,15 +217,14 @@ export function createImportService(deps: ImportDeps): ImportService {
   const limited = async <T>(owner: string, broken: string, work: () => Promise<Outcome<T>>): Promise<Outcome<T>> =>
     deps.limiter.check(owner).allowed ? guarded(work, broken) : fail("That was a lot of calendars in one hour. Try again later.");
 
-  async function preview(owner: string, { source, choices, browserZone }: PreviewInput): Promise<Outcome<{ reading: SourceReading; understanding: Understanding }>> {
+  async function preview(owner: string, { source, choices, browserZone }: PreviewInput): Promise<Outcome<Understanding>> {
     if (![choices.zone ?? "UTC", ...Object.values(choices.zones ?? {})].every(isClock)) return fail(BAD_ZONE);
     if (choices.until !== undefined && !isPossible(choices.until)) return fail(BAD_UNTIL);
     const until = choices.until ?? yearAhead();
     const window = windowUntil(until);
     const reading = await readFrom(source, window, choices, browserZone);
     if (!reading.ok) return reading;
-    const understanding = await understand(reading.value, choices, { now: window.now, until, browserZone, calendarsLeft: MAX_CALENDARS_PER_OWNER - deps.registry.listOwned(owner).length });
-    return understanding.ok ? ok({ reading: reading.value, understanding: understanding.value }) : understanding;
+    return understand(reading.value, choices, { now: window.now, until, browserZone, calendarsLeft: MAX_CALENDARS_PER_OWNER - deps.registry.listOwned(owner).length });
   }
 
   const calendarsOf = (record: ImportRecord): BookableRecord[] => record.calendarIds.flatMap((id) => deps.registry.authorizeOwner(id, record.owner) ?? []);
@@ -307,15 +316,14 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   async function create(owner: string, input: PreviewInput): Promise<Outcome<{ import: ImportView; summary: Summary }>> {
-    const previewed = await preview(owner, input);
-    if (!previewed.ok) return previewed;
-    const { reading, understanding } = previewed.value;
-    if (understanding.state === "asks") return fail("Something in that calendar still has to be answered first. Look at it once more.");
-    const { layout, summary } = understanding;
+    const understood = await preview(owner, input);
+    if (!understood.ok) return understood;
+    if (understood.value.state === "asks") return fail("Something in that calendar still has to be answered first. Look at it once more.");
+    const { layout, summary } = understood.value;
     const link = input.source.kind === "link" ? input.source.url : null;
 
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([input.choices, link]))
+      .update(JSON.stringify([input.choices, link, input.source.kind === "given" ? input.source.table : null]))
       .update(input.source.kind === "file" ? input.source.bytes : "")
       .digest("hex");
     const same = alive().find((r) => r.owner === owner && r.fingerprint === fingerprint && r.createdAt > now() - SAME_AGAIN_MS);
@@ -348,7 +356,6 @@ export function createImportService(deps: ImportDeps): ImportService {
       wholeDays: input.choices.wholeDays ?? "close",
       zones: input.choices.zones,
       together: input.choices.together,
-      csv: reading.kind === "table" ? reading.readWith : undefined,
       link,
       fingerprint,
       until: layout.until,
@@ -367,9 +374,12 @@ export function createImportService(deps: ImportDeps): ImportService {
   async function readAgain(record: ImportRecord, { source, nothingChanged }: Look, until: string): Promise<Outcome<{ from: Difference["from"]; reading: SourceReading | null }>> {
     const from: Source | null = source ?? (record.link === null ? null : { kind: "link", url: record.link });
     if (from === null) return nothingChanged ? ok({ from: "copy", reading: null }) : fail(NOTHING_NEWER);
-    const read = await readFrom(from, windowUntil(until), record, null, true);
+    const read = await readFrom(from, windowUntil(until), record, null);
     if (!read.ok) return source === null && nothingChanged ? ok({ from: "copy", reading: null }) : read;
-    if (read.value.kind === "table" && read.value.asks.length > 0) return fail("That table is built differently from the one you gave us first. Export it the same way again.");
+    if (read.value.kind === "table" && record.by !== null) {
+      if (record.by !== "room") return fail("This was brought over from a calendar file, so it can only be compared with a newer export of that, or with its link.");
+      if (read.value.entries.some((e) => e.labels.room === undefined)) return fail("That table doesn’t say which room each booking is for, and your bookings here are told apart by room. Fill in the column room.");
+    }
     return ok({ from: from.kind, reading: read.value });
   }
 
@@ -405,8 +415,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     const labels = new Map(record.parts.map((p) => [sameName(p.label ?? ""), p]));
     const repeats = reading === null ? record.repeats : repeatsAhead(reading.entries, now());
     const current = onlyUntil(reading?.entries ?? [], until, record.zone).filter((e) => e.end > now() && (record.wholeDays === "close" || !e.wholeDay));
-    const kind = record.by ?? "room";
-    const told = tellRooms(current, kind, { together: record.together ?? {}, loose: reading?.kind === "table" && isWrittenLoosely(kind), known: record.parts.flatMap((p) => p.label ?? []) });
+    const told = reading?.kind === "table" ? { entries: current, unclear: [] } : tellRooms(current, record.by ?? "room", { together: record.together ?? {}, known: record.parts.flatMap((p) => p.label ?? []) });
     const split = record.by === null ? { parts: [{ name: "", entries: told.entries }], without: [] } : splitBy(told.entries, record.by);
     const answered = new Map(Object.entries(look.rooms).map(([name, ids]) => [sameName(name), [...ids]]));
     const takes = (name: string): readonly string[] | null => labels.get(sameName(name))?.resourceIds ?? answered.get(sameName(name)) ?? null;
@@ -429,6 +438,12 @@ export function createImportService(deps: ImportDeps): ImportService {
     );
 
     const { zone } = record;
+    const afterwards = present.map((p, i) => {
+      const target = targets[i];
+      const stays = target ? p.imported.filter((b) => target.keep.has(b.id)) : p.imported;
+      const taken = [...(target?.entries ?? []).map(takenBy), ...beforeOn({ ...p, imported: stays }).map(({ start, end, name }) => ({ start, end, what: name }))];
+      return { name: places.length > 1 ? (nameHere.get(p.resourceId) ?? null) : null, taken };
+    });
     const inHere = (resourceId: string): string | null => (places.length > 1 ? (nameHere.get(resourceId) ?? null) : null);
     const spot = (entry: SourceEntry, resourceId: string) => `${resourceId} ${entry.uid} ${entry.start} ${entry.end}`;
     const placed = new Set(changes.flatMap((c) => c.wanted.map((b) => spot(b.entry, c.resourceId))));
@@ -517,6 +532,8 @@ export function createImportService(deps: ImportDeps): ImportService {
       clashes: listed(lines.clashes),
       overlaps: listed(lines.overlaps),
       unsure: { count: lines.unsure.length, lines: lines.unsure },
+      over: listed((reading?.leftOut.over ?? []).map((m) => mentionLine(m, zone))),
+      firstWeeks: firstWeeks(afterwards, zone, now()),
       rooms,
       roomsGone,
       places,
@@ -565,11 +582,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   return {
-    preview: (owner, input) =>
-      limited(owner, NOT_READ, async () => {
-        const previewed = await preview(owner, input);
-        return previewed.ok ? ok(previewed.value.understanding) : previewed;
-      }),
+    preview: (owner, input) => limited(owner, NOT_READ, () => preview(owner, input)),
     create: (owner, input) => limited(owner, NOT_MADE, () => oneAtATime(owner, () => create(owner, input))),
     look: (owner, importId, look) =>
       limited(owner, NOT_READ, async () => {

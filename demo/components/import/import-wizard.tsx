@@ -14,7 +14,7 @@ import { browserZone, send, type OldCalendar as From } from "./send";
 
 type Step =
   | { readonly at: "source" }
-  | { readonly at: "questions"; readonly from: From; readonly asks: readonly Ask[]; readonly table: Summary["table"] }
+  | { readonly at: "questions"; readonly from: From; readonly asks: readonly Ask[] }
   | { readonly at: "check"; readonly from: From; readonly summary: Summary }
   | { readonly at: "done"; readonly made: ImportView; readonly bookings: number };
 
@@ -39,9 +39,11 @@ export function ImportWizard() {
       // What is on screen still belongs to the choices from before.
       setChoices(before);
       setError(answer.error);
+      // The reason stands above the link and the file, and a phone may be scrolled past it.
+      if (first) window.scrollTo({ top: 0 });
       return;
     }
-    setStep(answer.value.state === "asks" ? { at: "questions", from, asks: answer.value.asks, table: answer.value.table } : { at: "check", from, summary: answer.value.summary });
+    setStep(answer.value.state === "asks" ? { at: "questions", from, asks: answer.value.asks } : { at: "check", from, summary: answer.value.summary });
     if (first) window.scrollTo({ top: 0 });
   };
 
@@ -72,7 +74,6 @@ export function ImportWizard() {
           // One answer can lead to the next question, which starts empty.
           key={JSON.stringify(step.asks)}
           asks={step.asks}
-          table={step.table}
           choices={choices}
           busy={busy !== null}
           error={error}

@@ -181,7 +181,7 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
         </div>
       ) : asking === "newer" ? (
         <div className="flex flex-col gap-3">
-          <p className="text-[14.5px] leading-relaxed text-dt-ink">Was anything booked, moved or cancelled in your old calendar since {readAt}? Then export it again, or that is missing here.</p>
+          <p className="text-[14.5px] leading-relaxed text-dt-ink">Was anything booked, moved or cancelled in your old calendar since {readAt}? Then export it again, or that is missing here. If your assistant read a table for you, give it the newer table and ask it to switch over.</p>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
             {newerFile}
             <QuietButton disabled={busy} onClick={() => void look({ from: null, nothingChanged: true }, AS_FOUND)}>

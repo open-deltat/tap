@@ -4,10 +4,9 @@ import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../f
 import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
 import { placesOf } from "./copy-bookings";
+import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
 import { MAX_PARTS, NOTHING_KNOWN, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
-import { CSV_FIELDS, END_DATE_ANSWERS, OTHER_USES, type CsvAsk, type CsvColumns } from "./read-csv";
 import type { SourceReading } from "./read-source";
-import { PATTERNS } from "./repeats";
 import { sameName, tellRooms, type SharedCell } from "./rooms";
 import { LABEL_KINDS, Temporal, isPlace, nameOf, sayDay, sayWhen, type LabelKind, type Mention, type NotUsed, type Read, type SourceEntry, type Unsure } from "./source";
 import { placeEntries } from "./timeline";
@@ -42,19 +41,6 @@ export const ChoicesSchema = z.strictObject({
   as: z.enum(["calendars", "tables"]).optional(),
   /** Whether entries over whole days, such as holidays, close the calendar. */
   wholeDays: z.enum(["close", "leave out"]).optional(),
-  csv: z
-    .strictObject({
-      columns: z.partialRecord(z.enum(CSV_FIELDS), z.string().max(200)).optional(),
-      startColumn: z.string().max(200).optional(),
-      dayFirst: z.boolean().optional(),
-      lengthMinutes: z.number().int().min(5).max(24 * 60).optional(),
-      lengthUnit: z.enum(["minutes", "hours"]).optional(),
-      others: z.record(z.string().max(500), z.enum(["ignore", "leave out", ...OTHER_USES])).optional(),
-      words: z.record(z.string().max(2_000), z.enum(["taken", "gone"])).optional(),
-      repeats: z.record(z.string().max(2_000), z.enum([...PATTERNS, "once", "leave out"])).optional(),
-      endDate: z.enum(END_DATE_ANSWERS).optional(),
-    })
-    .optional(),
 });
 export type Choices = z.infer<typeof ChoicesSchema>;
 
@@ -117,7 +103,8 @@ export const entryLine = (entry: SourceEntry, zone: string, more: Partial<Pick<L
   note: null,
   ...more,
 });
-const mentionLine = ({ what, at }: Mention, zone: string): Line => ({ when: at && sayWhen(at, zone), what, in: null, note: null });
+export const takenBy = (entry: SourceEntry): Taken => ({ start: entry.start, end: entry.end, what: nameOf(entry) });
+export const mentionLine = ({ what, at }: Mention, zone: string): Line => ({ when: at && sayWhen(at, zone), what, in: null, note: null });
 /** Those whose time is free here come first: that is where something can be sold twice. */
 export const unsureLines = (unsure: readonly Unsure[], zone: string): UnsureLine[] =>
   [...unsure]
@@ -181,16 +168,17 @@ export interface Summary {
   readonly unsure: Listed<UnsureLine>;
   readonly cancelled: Listed;
   readonly markedFree: Listed;
+  /** Rows of a table that are over already. */
+  readonly over: Listed;
+  readonly firstWeeks: FirstWeeks;
   /** What else is in the file and is not copied. */
   readonly notUsed: readonly NotUsed[];
   /** How many of the bookings are dates of something that repeats, and the last day those are copied for. Null where nothing does. */
   readonly repeating: number;
   readonly until: Until | null;
-  readonly table: { readonly headings: readonly string[]; readonly columns: CsvColumns } | null;
 }
 
 export type Ask =
-  | CsvAsk
   | { readonly ask: "zone" }
   /** Names of time zones in the file that nobody but its owner can place. */
   | { readonly ask: "zones"; readonly names: readonly string[] }
@@ -198,7 +186,7 @@ export type Ask =
   /** With every date of the repeating ones there are too many bookings. `latest` is the last day that fits. */
   | { readonly ask: "until"; readonly bookings: number; readonly most: number; readonly latest: Until };
 export type Understanding =
-  | { readonly state: "asks"; readonly asks: readonly Ask[]; readonly table: Summary["table"] }
+  | { readonly state: "asks"; readonly asks: readonly Ask[] }
   | { readonly state: "ready"; readonly summary: Summary; readonly layout: Layout };
 
 const FALLBACK_NAME = "Bookings";
@@ -232,30 +220,26 @@ export interface About {
 
 const ahead = (entries: readonly SourceEntry[], now: number) => entries.filter((e) => e.end > now);
 
-/** A table's cells for rooms and people are typed by hand. A place can be an address, commas and all. */
-export const isWrittenLoosely = (kind: LabelKind): boolean => kind === "room" || kind === "staff";
-
 export async function understand(reading: SourceReading, choices: Choices, about: About): Promise<Read<Understanding>> {
   const isTable = reading.kind === "table";
-  const table = isTable ? { headings: reading.headings, columns: reading.columns } : null;
   const zone = choices.zone ?? reading.zone ?? about.browserZone;
   const asks: Ask[] = [
-    ...(isTable ? reading.asks : []),
     ...(zone === null ? [{ ask: "zone" } as const] : []),
     ...(reading.unknownZones.length > 0 ? [{ ask: "zones", names: reading.unknownZones } as const] : []),
   ];
-  if (asks.length > 0 || zone === null) return { ok: true, value: { state: "asks", asks, table } };
+  if (asks.length > 0 || zone === null) return { ok: true, value: { state: "asks", asks } };
   const most = MAX_BOOKINGS.toLocaleString("en");
   if (notCopied(unsureLines(reading.unsure, zone)) > MAX_BOOKINGS) {
-    return { ok: false, error: `More than ${most} entries in that file cannot be read. ${isTable ? "One of the columns is probably not what we take it for, so say which column holds what." : "Export it again, or export a shorter period."}` };
+    return { ok: false, error: `More than ${most} entries in that file cannot be read. Export it again, or export a shorter period.` };
   }
 
   const closes = choices.wholeDays !== "leave out";
   const until = choices.until ?? about.until;
   const read: readonly SourceEntry[] = onlyUntil(reading.entries, until, zone).filter((e) => closes || !e.wholeDay);
   const unclear = new Map<LabelKind, readonly SharedCell[]>();
-  const entries = LABEL_KINDS.reduce((before, kind) => {
-    const told = tellRooms(before, kind, { together: choices.together ?? {}, loose: isTable && isWrittenLoosely(kind) });
+  // In a table every room is one room by its form.
+  const entries = (isTable ? [] : LABEL_KINDS).reduce((before, kind) => {
+    const told = tellRooms(before, kind, { together: choices.together ?? {} });
     unclear.set(kind, told.unclear);
     return told.entries;
   }, read);
@@ -264,17 +248,17 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const askUntil = (bookings: number, error: string): Read<Understanding> => {
     // Each entry makes about as many bookings as the others.
     const latest = latestFor(next, Math.floor((MAX_BOOKINGS * next.length) / bookings), zone, about.now);
-    return latest === null ? { ok: false, error } : { ok: true, value: { state: "asks", asks: [{ ask: "until", bookings, most: MAX_BOOKINGS, latest: untilOf(latest, zone) }], table } };
+    return latest === null ? { ok: false, error } : { ok: true, value: { state: "asks", asks: [{ ask: "until", bookings, most: MAX_BOOKINGS, latest: untilOf(latest, zone) }] } };
   };
   if (next.length > MAX_BOOKINGS) return askUntil(next.length, `That is ${next.length.toLocaleString("en")} bookings still to come. ${most} is the most one account can bring over.`);
 
-  const { possible, guess } = guessSplit(entries, isTable && reading.hasRooms);
+  const { possible, guess } = guessSplit(entries, isTable);
   const by = choices.splitBy === undefined ? (guess?.by ?? null) : choices.splitBy;
   const split = by === null ? null : splitBy(entries, by);
   if (split && split.parts.length === 0) return { ok: false, error: "No booking in that file says that, so it cannot tell your rooms apart." };
   // Several rooms in one calendar only count where it has more than one place.
   const cells = unclear.get(by ?? "room") ?? [];
-  if (cells.length > 0 && (split !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", by: by ?? "room", cells }], table } };
+  if (cells.length > 0 && (split !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", by: by ?? "room", cells }] } };
   if (split && split.parts.length > MAX_PARTS) return { ok: false, error: `That would be ${split.parts.length} calendars. ${MAX_PARTS} is the most.` };
 
   const count = split?.parts.length ?? 1;
@@ -336,10 +320,11 @@ export async function understand(reading: SourceReading, choices: Choices, about
     unsure: { count: unsure.length, lines: unsure },
     cancelled: listed(reading.leftOut.cancelled.map((m) => mentionLine(m, zone))),
     markedFree: listed(reading.leftOut.free.map((m) => mentionLine(m, zone))),
+    over: listed(reading.leftOut.over.map((m) => mentionLine(m, zone))),
+    firstWeeks: firstWeeks(parts.map((p) => ({ name: split ? p.name : null, taken: p.entries.map(takenBy) })), zone, about.now),
     notUsed: reading.notUsed,
     repeating: next.filter((e) => e.series).length,
     until: repeatsAhead(reading.entries, about.now) ? untilOf(until, zone) : null,
-    table,
   };
   return { ok: true, value: { state: "ready", summary, layout } };
 }

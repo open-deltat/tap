@@ -1,7 +1,7 @@
 import { ZONE_AREAS } from "../my-calendars";
 import type { Temporal as TemporalTypes } from "temporal-spec";
 
-// What every reader (read-ics.ts, read-csv.ts) turns an old calendar into: one flat list of times
+// What every reader (read-ics.ts, strict-table.ts) turns an old calendar into: one flat list of times
 // that were taken, with whatever the file says about each. Nothing here is stored.
 //
 // The rule for all of them: nothing in the file is passed over without a word. What is not surely
@@ -73,6 +73,8 @@ export interface LeftOut {
   readonly cancelled: readonly Mention[];
   /** Marked as "free" in the old calendar. */
   readonly free: readonly Mention[];
+  /** Rows of a table for a time that is over. A wrong year ends up here. */
+  readonly over: readonly Mention[];
 }
 
 export interface Reading {
@@ -100,6 +102,9 @@ export type Read<T> = { readonly ok: true; readonly value: T } | { readonly ok: 
 /** A year holds a yearly booking once. Longer is a mistake in the file far more often than a booking. */
 export const MAX_ENTRY_MS = 366 * 86_400_000;
 export const MAX_ENTRIES = 50_000;
+/** A single entry further off than this is a typing mistake. */
+export const FURTHEST_YEARS = 5;
+export const FURTHEST_MS = FURTHEST_YEARS * 365 * 86_400_000;
 
 export const TOO_MANY = `That calendar has more than ${MAX_ENTRIES.toLocaleString("en")} entries in this period. Export a shorter one.`;
 
@@ -132,6 +137,8 @@ const say = (at: number, zone: string, as: "day" | "time"): string => {
 
 /** "Tue, 5 Jan 2027" */
 export const sayDay = (at: number, zone: string): string => say(at, zone, "day");
+/** "09:00" */
+export const sayTime = (at: number, zone: string): string => say(at, zone, "time");
 
 /** "Tue, 5 Jan 2027, 09:00 to 10:00", with the day of the end where that is another, or the days alone for whole days. */
 export function sayWhen({ start, end, wholeDay }: When, zone: string): string {

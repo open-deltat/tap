@@ -105,18 +105,18 @@ export interface Splits {
 }
 
 /**
- * One calendar or several. A table with a column of rooms (`hasRooms`) means several. Anything else
- * does only when it explains why so many bookings are at the same time: somebody's calendars for work
- * and for home, or the three addresses they meet at, are one person. Apart, each would sell the
+ * One calendar or several. A table (`isTable`) with several rooms means several. Anything else does
+ * only when it explains why so many bookings are at the same time: somebody's calendars for work and
+ * for home, or the three addresses they meet at, are one person. Apart, each would sell the
  * times the others have taken; together, too little is on offer at worst.
  */
-export function guessSplit(entries: readonly SourceEntry[], hasRooms: boolean): Splits {
+export function guessSplit(entries: readonly SourceEntry[], isTable: boolean): Splits {
   const possible = LABEL_KINDS.map((by) => splitBy(entries, by)).filter(({ parts }) => parts.length >= 2 && parts.length <= MAX_PARTS);
   const all = together(entries);
   const guess = possible.find((split) => {
     const mostlyNamed = split.without.length <= entries.length * 0.3;
     const explains = all.usual && split.overlapping < all.overlapping / 2;
-    return (split.by === "room" && hasRooms) || (mostlyNamed && explains);
+    return isTable || (mostlyNamed && explains);
   });
   return { possible, guess: guess ?? null };
 }

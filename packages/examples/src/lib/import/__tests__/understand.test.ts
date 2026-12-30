@@ -20,8 +20,8 @@ const entry = (uid: string, start: number, hours = 1, more: Partial<SourceEntry>
 /** Four weeks, Monday to Friday, at these hours. */
 const weeks = (hours: readonly number[], more: (day: number, hour: number) => Partial<SourceEntry> = () => ({}), name = "e") =>
   Array.from({ length: 28 }, (_, day) => day).filter((day) => day % 7 < 5).flatMap((day) => hours.map((hour) => entry(`${name}-${day}-${hour}`, MONDAY + day * DAY + hour * HOUR, 1, more(day, hour))));
-const calendar = (entries: readonly SourceEntry[]): SourceReading => ({ kind: "calendar", entries, leftOut: { cancelled: [], free: [] }, unsure: [], notUsed: [], unknownZones: [], zone: "UTC", name: "Studio" });
-const list = (entries: readonly SourceEntry[]): SourceReading => ({ ...calendar(entries), kind: "table", headings: [], columns: { start: "Start", room: "Room" }, asks: [], readWith: {}, hasRooms: true });
+const calendar = (entries: readonly SourceEntry[]): SourceReading => ({ kind: "calendar", entries, leftOut: { cancelled: [], free: [], over: [] }, unsure: [], notUsed: [], unknownZones: [], zone: "UTC", name: "Studio" });
+const list = (entries: readonly SourceEntry[]): SourceReading => ({ ...calendar(entries), kind: "table" });
 const ready = async (reading: SourceReading, choices: Choices = {}, about = ABOUT) => {
   const u = await understand(reading, choices, about);
   if (!u.ok) throw new Error(u.error);
@@ -91,9 +91,9 @@ describe("bookings at the same time", () => {
 });
 
 describe("one booking of several rooms", () => {
-  const courts = (cell: string) => list([...weeks([9], () => label("room", "Court 1"), "a"), ...weeks([11], () => label("room", "Court 2"), "b"), entry("both", MONDAY + 15 * HOUR, 1, { name: "Match", ...label("room", cell) })]);
+  const courts = (cell: string) => calendar([...weeks([9], () => label("room", "Court 1"), "a"), ...weeks([11], () => label("room", "Court 2"), "b"), entry("both", MONDAY + 15 * HOUR, 1, { name: "Match", ...label("room", cell) })]);
   const has = async (reading: SourceReading, choices?: Choices) => {
-    const { layout } = await ready(reading, choices);
+    const { layout } = await ready(reading, { splitBy: "room", ...choices });
     return layout.parts.filter((p) => p.entries.some((e) => e.uid === "both")).map((p) => p.name);
   };
 
@@ -103,13 +103,13 @@ describe("one booking of several rooms", () => {
 
   test("a cell that could also be one room's name is asked about, and either answer is used", async () => {
     const cell = "Court 1, upstairs";
-    expect(await understand(courts(cell), {}, ABOUT)).toMatchObject({ ok: true, value: { state: "asks", asks: [{ ask: "rooms", cells: [{ cell, offers: [["Court 1", "upstairs"]] }] }] } });
+    expect(await understand(courts(cell), { splitBy: "room" }, ABOUT)).toMatchObject({ ok: true, value: { state: "asks", asks: [{ ask: "rooms", cells: [{ cell, offers: [["Court 1", "upstairs"]] }] }] } });
     expect(await has(courts(cell), { together: { [cell]: "one" } })).toEqual([cell]);
     expect(await has(courts(cell), { together: { [cell]: ["Court 1"] } })).toEqual(["Court 1"]);
   });
 
   const four = (cell: string) => [...["Court 1", "Court 2", "Court 3", "Court 4 (indoor)"].map((c) => entry(c, MONDAY + 9 * HOUR, 1, label("room", c))), entry("x", MONDAY + 15 * HOUR, 1, label("room", cell))];
-  const told = (cell: string, together = {}) => tellRooms(four(cell), "room", { together, loose: true });
+  const told = (cell: string, together = {}) => tellRooms(four(cell), "room", { together });
   test.each([
     ["Courts 1-3", ["Court 1", "Court 2", "Court 3"]],
     ["Court 1 - Court 3", ["Court 1", "Court 2", "Court 3"]],
@@ -131,19 +131,19 @@ describe("one booking of several rooms", () => {
 
   test("the whole building in a calendar file is every hall, and is asked about", () => {
     const halls = ["Main Hall", "Kitchen", "Whole building"].map((place) => entry(place, MONDAY, 1, label("place", place)));
-    expect(tellRooms(halls, "place", { together: {}, loose: false }).unclear).toEqual([{ cell: "Whole building", offers: [["Kitchen", "Main Hall"]] }]);
+    expect(tellRooms(halls, "place", { together: {} }).unclear).toEqual([{ cell: "Whole building", offers: [["Kitchen", "Main Hall"]] }]);
   });
 
   test("all rooms are asked about last, and then have those that are only named beside another", () => {
     const halls = ["Main Hall", "Main Hall, Kitchen", "Whole building"].map((place) => entry(place, MONDAY, 1, label("place", place)));
-    const cellsOf = (together: Record<string, string[]>) => tellRooms(halls, "place", { together, loose: false }).unclear;
+    const cellsOf = (together: Record<string, string[]>) => tellRooms(halls, "place", { together }).unclear;
     expect(cellsOf({}).map((c) => c.cell)).toEqual(["Main Hall, Kitchen"]);
     expect(cellsOf({ "Main Hall, Kitchen": ["Main Hall", "Kitchen"] })).toEqual([{ cell: "Whole building", offers: [["Kitchen", "Main Hall"]] }]);
   });
 
   test("Room 1-02 is a room, and nothing is asked about the names of rooms", () => {
     const names = ["Room 1-02", "Room 1-03", "Meeting room", "Pilates 1", "Studio B"];
-    expect(tellRooms(names.map((n) => entry(n, MONDAY, 1, label("room", n))), "room", { together: {}, loose: true }).unclear).toEqual([]);
+    expect(tellRooms(names.map((n) => entry(n, MONDAY, 1, label("room", n))), "room", { together: {} }).unclear).toEqual([]);
   });
 });
 

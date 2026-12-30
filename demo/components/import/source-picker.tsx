@@ -4,6 +4,7 @@ import { useId, useState, type DragEvent } from "react";
 import { FileUp } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { FIELD, MainButton, PANEL, Refusal } from "./controls";
+import { OtherTable } from "./other-table";
 import { FILE_TYPES, type OldCalendar } from "./send";
 
 // Where each system keeps its export, for whoever hasn't found it. The menus are the vendors' own and
@@ -12,7 +13,7 @@ const WHERE = [
   { from: "Google Calendar", how: "On a computer: Settings, choose the calendar on the left, then “Secret address in iCal format”. That is the link." },
   { from: "Outlook", how: "On the web: Settings, Calendar, Shared calendars, Publish a calendar. Choose “Can view all details” and take the ICS link." },
   { from: "Apple Calendar", how: "On a Mac: choose the calendar, then File, Export. That makes a file." },
-  { from: "A booking system", how: "Look for Export, Reports or Calendar feed. A list of bookings as CSV works, and so does an iCal link." },
+  { from: "A booking system", how: "Look for Calendar feed, Sync or iCal. That link is the best way. If it only exports a table, see “I only have a table”." },
 ] as const;
 
 export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: string | null; onPick: (from: OldCalendar) => void }) {
@@ -51,7 +52,7 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
-              className={cn(FIELD, "h-12 flex-1")}
+              className={cn(FIELD, "h-12 shrink-0 sm:min-w-0 sm:flex-1 sm:shrink")}
             />
             <MainButton type="submit" busy={busy} className="shrink-0">
               {busy ? "Reading your calendar" : "Read my calendar"}
@@ -74,7 +75,7 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
           >
             <FileUp className="size-5 text-dt-ink-2" />
             <span className="text-[15px] font-medium text-dt-ink">Choose a file</span>
-            <span className="text-[13px] text-dt-ink-3">.ics, .csv or the .zip from Google</span>
+            <span className="text-[13px] text-dt-ink-3">.ics, the .zip from Google, or our own table filled in</span>
             <input
               id={fileId}
               type="file"
@@ -100,6 +101,12 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
               </div>
             ))}
           </dl>
+        </details>
+        <details className="border-t border-dt-line">
+          <summary className="flex min-h-12 cursor-pointer items-center px-5 text-[14px] font-medium text-dt-ink-2 hover:text-dt-ink sm:px-6">I only have a table</summary>
+          <div className="px-5 pt-1 pb-5 sm:px-6">
+            <OtherTable />
+          </div>
         </details>
       </section>
       <p className="px-1 text-[13.5px] leading-relaxed text-dt-ink-3">Names and emails in it are shown to you only. Nothing is written to your old calendar.</p>

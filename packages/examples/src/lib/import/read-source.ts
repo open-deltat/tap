@@ -1,11 +1,11 @@
 import { unzipSync } from "fflate";
-import { readCsv, type CsvChoices, type CsvFile, type CsvReading } from "./read-csv";
 import { readIcs } from "./read-ics";
-import { mayBeGone } from "./status-words";
 import { MAX_ENTRIES, TOO_MANY, nameOf, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
+import { readGiven, readTable, type GivenTable } from "./strict-table";
 
-// Whatever the owner has: an .ics file, a table, or a .zip with several of either, as Google Calendar
-// hands out one .ics for each calendar. What a file is comes from its content. Names are often wrong.
+// Whatever the owner has: an .ics file, a .zip with several, as Google Calendar hands out one for each
+// calendar, or a table in the one form there is. What a file is comes from its content. Names are
+// often wrong.
 
 /** Eight thousand bookings with everything about them are about 4 MB. */
 export const MAX_SOURCE_BYTES = 8_000_000;
@@ -14,12 +14,11 @@ const MAX_FILES = 100;
 
 export const TOO_BIG = `That file is larger than ${MAX_SOURCE_BYTES / 1_000_000} MB. Export a shorter period, or one calendar at a time.`;
 const WEB_PAGE = "That is a web page and not a calendar. In Google Calendar, copy the “Secret address in iCal format” from the calendar's settings. In Outlook, publish the calendar and copy the ICS link.";
-const EXCEL = "That is an Excel file. Open it, save it as CSV, and give us that.";
+const EXCEL = "We can’t read an Excel file. Give it to your assistant as it is, or copy your bookings into the empty table and save that as CSV.";
 const DAMAGED = "That .zip file is damaged. Export it again.";
-const EMPTY_ZIP = "There is no calendar (.ics) or table (.csv) in that .zip file.";
-const BOTH_KINDS = "That .zip file has calendars (.ics) and tables (.csv) in it. Give us them one at a time, so that no booking is there twice.";
+const EMPTY_ZIP = "There is no calendar (.ics) in that .zip file.";
 
-export type SourceReading = ({ readonly kind: "calendar" } & Reading) | ({ readonly kind: "table" } & CsvReading);
+export type SourceReading = Reading & { readonly kind: "calendar" | "table" };
 
 const starts = (bytes: Uint8Array, ...signature: number[]) => signature.every((b, i) => bytes[i] === b);
 
@@ -34,9 +33,11 @@ function decode(bytes: Uint8Array): string {
   }
 }
 
+export const isCalendarFile = (text: string): boolean => text.trimStart().slice(0, 15).toUpperCase() === "BEGIN:VCALENDAR";
+
 interface Files {
   /** Named without folder and ending. */
-  readonly files: readonly CsvFile[];
+  readonly calendars: readonly { readonly name: string | null; readonly text: string }[];
   /** What else is in the .zip. */
   readonly others: readonly string[];
 }
@@ -45,7 +46,6 @@ const baseName = (path: string): string => path.split("/").at(-1) ?? path;
 
 function unpack(bytes: Uint8Array): Read<Files> {
   const seen = { bytes: 0, files: 0, excel: false, others: [] as string[] };
-  const isWanted = (name: string) => [".ics", ".csv"].some((ending) => name.toLowerCase().endsWith(ending));
   // What a computer puts in by itself.
   const isNothing = (name: string) => name.endsWith("/") || name.startsWith("__MACOSX/") || baseName(name).startsWith(".");
   try {
@@ -53,7 +53,7 @@ function unpack(bytes: Uint8Array): Read<Files> {
       filter: ({ name, originalSize }) => {
         if (name === "xl/workbook.xml") seen.excel = true;
         if (isNothing(name)) return false;
-        if (!isWanted(name)) {
+        if (!name.toLowerCase().endsWith(".ics")) {
           if (seen.others.length < MAX_FILES) seen.others.push(baseName(name));
           return false;
         }
@@ -64,11 +64,10 @@ function unpack(bytes: Uint8Array): Read<Files> {
       },
     });
     if (seen.excel) return { ok: false, error: EXCEL };
-    const read = Object.entries(files).map(([path, content]) => {
-      const name = baseName(path);
-      return { name: name.slice(0, name.lastIndexOf(".")), text: decode(content) };
-    });
-    return read.length > 0 ? { ok: true, value: { files: read, others: seen.others } } : { ok: false, error: EMPTY_ZIP };
+    const read = Object.entries(files).map(([path, content]) => ({ name: baseName(path), text: decode(content) }));
+    const calendars = read.filter((f) => isCalendarFile(f.text)).map(({ name, text }) => ({ name: name.slice(0, name.lastIndexOf(".")), text }));
+    const others = [...seen.others, ...read.filter((f) => !isCalendarFile(f.text)).map((f) => f.name)];
+    return calendars.length > 0 ? { ok: true, value: { calendars, others } } : { ok: false, error: EMPTY_ZIP };
   } catch (err) {
     return { ok: false, error: err instanceof RangeError ? TOO_BIG : DAMAGED };
   }
@@ -82,62 +81,67 @@ export interface ReadOptions {
   readonly fallback: string;
   /** What the file's own names of time zones mean, as the owner said. */
   readonly zoneNames?: Readonly<Record<string, string>>;
-  readonly csv?: CsvChoices;
-  /** A newer export of what was read before with these answers. */
-  readonly again?: boolean;
 }
+
+/** What says that a booking is off, or may be. */
+const MAYBE_OFF = ["cancel", "stornier", "abgesagt", "annul", "declin", "abgelehnt", "delet", "gelöscht", "reject", "void", "verschoben", "postponed", "rescheduled", "warteliste", "waitlist", "waiting list"];
+/** At the start of a word: "avoid" has nothing to do with "void". */
+const mayBeOff = (text: string): boolean => {
+  const small = [...text.toLowerCase()].map((c) => (c.toUpperCase() === c && (c < "0" || c > "9") ? " " : c)).join("");
+  return MAYBE_OFF.some((word) => ` ${small}`.includes(` ${word}`));
+};
 
 /** Many people cancel a booking by writing it into its title. Its time stays taken, and its owner is told. */
 function offByTitle(entries: readonly SourceEntry[], now: number): Unsure[] {
   const next = new Map<string, SourceEntry>();
   for (const e of entries) {
     const known = next.get(e.uid);
-    if (e.end > now && mayBeGone(e.title ?? "") && (!known || e.start < known.start)) next.set(e.uid, e);
+    if (e.end > now && mayBeOff(`${e.title ?? ""} ${e.name ?? ""}`) && (!known || e.start < known.start)) next.set(e.uid, e);
   }
   return [...next.values()].map((e) => ({
-    what: e.title ?? "",
+    what: nameOf(e),
     at: { start: e.start, end: e.end, wholeDay: e.wholeDay },
-    problem: "says in its title that it may be off, and its time stays taken",
-    said: null,
+    problem: "says that it may be off, and its time stays taken",
+    said: e.title === nameOf(e) ? null : e.title,
     copied: true,
     room: (e.labels.room ?? e.labels.place)?.join(", ") ?? null,
   }));
 }
 
+const asTable = (read: Read<Reading>, now: number): Read<SourceReading> =>
+  read.ok ? { ok: true, value: { kind: "table", ...read.value, unsure: [...read.value.unsure, ...offByTitle(read.value.entries, now)] } } : read;
+
+/** A table that an assistant has written out. */
+export const readGivenTable = (given: GivenTable, { window: { now }, zone, fallback }: ReadOptions): Read<SourceReading> => asTable(readGiven(given, { zone: zone ?? fallback, now }), now);
+
 export async function readSource(bytes: Uint8Array, options: ReadOptions): Promise<Read<SourceReading>> {
   if (bytes.length > MAX_SOURCE_BYTES) return { ok: false, error: TOO_BIG };
-  const unpacked: Read<Files> = starts(bytes, 0x50, 0x4b) ? unpack(bytes) : { ok: true, value: { files: [{ name: null, text: decode(bytes) }], others: [] } };
-  if (!unpacked.ok) return unpacked;
-  const files = unpacked.value.files.filter((f) => f.text.trim() !== "");
-  const unread = (name: string, problem: string): Unsure => ({ what: `The file “${name.slice(0, 60)}”`, at: null, problem, said: null, copied: false, room: null });
-  const others = [
-    ...unpacked.value.others.map((name) => unread(name, "is no calendar and no table")),
-    ...unpacked.value.files.flatMap(({ name, text }) => (name !== null && text.trim() === "" ? [unread(name, "is empty")] : [])),
-  ];
-  const calendars = files.filter((f) => f.text.trimStart().slice(0, 15).toUpperCase() === "BEGIN:VCALENDAR");
-  if (calendars.length === 0) {
-    if (files.length === 0) return { ok: false, error: "That file is empty." };
-    if (files.some((f) => f.text.trimStart().startsWith("<"))) return { ok: false, error: WEB_PAGE };
-    const read = await readCsv(files, { window: options.window, zone: options.zone ?? options.fallback, choices: options.csv, again: options.again });
-    return read.ok ? { ok: true, value: { kind: "table", ...read.value, unsure: [...read.value.unsure, ...offByTitle(read.value.entries, options.window.now), ...others] } } : read;
+  const { now } = options.window;
+  const text = starts(bytes, 0x50, 0x4b) ? null : decode(bytes);
+  if (text !== null && !isCalendarFile(text)) {
+    if (text.trim() === "") return { ok: false, error: "That file is empty." };
+    if (text.trimStart().startsWith("<")) return { ok: false, error: WEB_PAGE };
+    return asTable(readTable(text, { zone: options.zone ?? options.fallback, now }), now);
   }
-  if (calendars.length < files.length) return { ok: false, error: BOTH_KINDS };
+  const unpacked: Read<Files> = text === null ? unpack(bytes) : { ok: true, value: { calendars: [{ name: null, text }], others: [] } };
+  if (!unpacked.ok) return unpacked;
 
   const readings: Reading[] = [];
-  for (const { name, text } of calendars) {
-    const read = await readIcs(text, { window: options.window, zone: options.zone, fallback: options.fallback, zoneNames: options.zoneNames, calendarName: name });
+  for (const calendar of unpacked.value.calendars) {
+    const read = await readIcs(calendar.text, { ...options, calendarName: calendar.name });
     if (!read.ok) return read;
     readings.push(read.value);
   }
   const entries = readings.flatMap((r) => r.entries);
   if (entries.length > MAX_ENTRIES) return { ok: false, error: TOO_MANY };
+  const others = unpacked.value.others.map((name): Unsure => ({ what: `The file “${name.slice(0, 60)}”`, at: null, problem: "is no calendar", said: null, copied: false, room: null }));
   return {
     ok: true,
     value: {
       kind: "calendar",
       entries: toldApart(entries),
-      leftOut: { cancelled: readings.flatMap((r) => r.leftOut.cancelled), free: readings.flatMap((r) => r.leftOut.free) },
-      unsure: [...readings.flatMap((r) => r.unsure), ...offByTitle(entries, options.window.now), ...others],
+      leftOut: { cancelled: readings.flatMap((r) => r.leftOut.cancelled), free: readings.flatMap((r) => r.leftOut.free), over: [] },
+      unsure: [...readings.flatMap((r) => r.unsure), ...offByTitle(entries, now), ...others],
       notUsed: readings.flatMap((r) => r.notUsed),
       unknownZones: [...new Set(readings.flatMap((r) => r.unknownZones))],
       zone: readings.map((r) => r.zone).find((z) => z !== null) ?? null,

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { ImportAsk } from "@open-deltat/examples/lib/import/import-request";
 import type { Difference } from "@open-deltat/examples/lib/import/import-service";
 import { DayField, QuietButton, count } from "./controls";
+import { FirstWeeks } from "./first-weeks";
 import { Lines } from "./lines";
 import { UnsureEntries } from "./unsure-entries";
 
@@ -129,6 +130,11 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
           )}
         </Part>
       ) : null}
+      {d.firstWeeks.from === null ? null : (
+        <Part title={d.opens ? "What will be taken here when it opens" : "What will be taken here"}>
+          <FirstWeeks weeks={d.firstWeeks} />
+        </Part>
+      )}
     </div>
   );
 }

@@ -85,10 +85,11 @@ const ics = (events: readonly Old[]) =>
       "",
     ].join("\r\n")
   );
-const csv = (lines: readonly string[]) => new TextEncoder().encode(lines.join("\n"));
 const wall = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+/** One hour, in the one form a table can have. */
+const row = (start: number, name: string, room = "") => `${wall(start)},${wall(start + HOUR)},${room},${name}`;
 const fromIcs = (events: readonly Old[]): Source => ({ kind: "file", bytes: ics(events) });
-const fromCsv = (lines: readonly string[]): Source => ({ kind: "file", bytes: csv(lines) });
+const fromTable = (rows: readonly string[]): Source => ({ kind: "file", bytes: new TextEncoder().encode(["start,end,room,name", ...rows].join("\n")) });
 const whatIn = (list: Listed) => list.lines.map((l) => l.what);
 
 const open: { clients: DeltaT[] } = { clients: [] };
@@ -203,8 +204,8 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
 
   test("three places one person took in a class are three places", async () => {
     const s = site();
-    const row = `${wall(at(0, 9))},${wall(at(0, 10))},Anna,Yoga`;
-    const made = must(await s.bringFrom(fromCsv(["Start,End,Name,Class", row, row, row]), { week: EVERY_DAY, capacity: 4 })).import;
+    const three = [row(at(0, 9), "Anna"), row(at(0, 9), "Anna"), row(at(0, 9), "Anna")];
+    const made = must(await s.bringFrom(fromTable(three),{ week: EVERY_DAY, capacity: 4 })).import;
     const id = the(made.calendars[0]).id;
     expect(await s.booked(id)).toHaveLength(3);
     must(await s.book(id, at(0, 9), at(0, 10)));
@@ -213,14 +214,11 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
 });
 
 describe.skipIf(!enabled)("several rooms in one export", () => {
-  const rooms = (count: number, word: string) => [
-    "Booking ID,Start,End,Name,Resource",
-    ...Array.from({ length: count * 4 }, (_, i) => `${i},${wall(at(i % 4, 10))},${wall(at(i % 4, 11))},Guest ${i},${word} ${Math.floor(i / 4) + 1}`),
-  ];
+  const rooms = (count: number, word: string) => Array.from({ length: count * 4 }, (_, i) => row(at(i % 4, 10), `Guest ${i}`, `${word} ${Math.floor(i / 4) + 1}`));
 
   test("courts become calendars, each with its own bookings", async () => {
     const s = site();
-    const made = must(await s.bringFrom(fromCsv(rooms(3, "Court")), { week: EVERY_DAY })).import;
+    const made = must(await s.bringFrom(fromTable(rooms(3, "Court")), { week: EVERY_DAY })).import;
     expect(made.calendars.map((c) => c.name)).toEqual(["Court 1", "Court 2", "Court 3"]);
     for (const { id } of made.calendars) expect(await s.booked(id)).toHaveLength(4);
   });
@@ -228,32 +226,31 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
   test("tables become a plan, and one that is taken doesn't take the others", async () => {
     const s = site();
     const lines = rooms(12, "Table").slice(0, -1);
-    const made = must(await s.bringFrom(fromCsv(lines), { week: EVERY_DAY })).import;
+    const made = must(await s.bringFrom(fromTable(lines), { week: EVERY_DAY })).import;
     expect([made.calendars.length, made.tables]).toEqual([1, 12]);
     const floor = the(s.registry.get(the(made.calendars[0]).id)?.floor);
     const table = (name: string) => the(floor.items.find((i) => i.name === name)).id;
     expect(refusal(await s.hold(table("Table 12"), at(2, 10), at(2, 11)))).not.toBeNull();
     must(await s.hold(table("Table 12"), at(3, 10), at(3, 11)));
 
-    const newer = [...lines, `99,${wall(at(9, 21))},${wall(at(9, 22))},Late,Table 12`];
-    const change = await s.again(made.id, fromCsv(newer), "keep");
+    const change = await s.again(made.id, fromTable([...lines, row(at(9, 21), "Late", "Table 12")]), "keep");
     expect([change.unchanged, change.added.lines]).toMatchObject([47, [{ what: "Late", in: "Table 12" }]]);
     expect(await s.booked(table("Table 12"))).toHaveLength(4);
   });
 
   test("a booking without a room keeps the one it was given, and is named", async () => {
     const s = site();
-    const lines = [...rooms(3, "Court"), `90,${wall(at(0, 10))},${wall(at(0, 11))},Nobody,`, `91,${wall(at(0, 14))},${wall(at(0, 15))},Somebody,`];
-    const { import: made, summary } = must(await s.bringFrom(fromCsv(lines), { week: EVERY_DAY }));
+    const meeting = (uid: string, day: number, hour: number, title: string, ...invited: string[]): Old => ({ uid, start: at(day, hour), end: at(day, hour + 1), title, rooms: invited });
+    const events = [...Array.from({ length: 12 }, (_, i) => meeting(`m${i}`, i % 4, 10, `Meeting ${i}`, `Room ${Math.floor(i / 4) + 1}`)), meeting("n", 0, 10, "Nobody"), meeting("s", 0, 14, "Somebody")];
+    const { import: made, summary } = must(await s.bring(events, { week: EVERY_DAY, splitBy: "room" }));
     expect(whatIn(summary.withoutPart).sort()).toEqual(["Nobody", "Somebody"]);
-    const newer = [...lines, `92,${wall(at(0, 14))},${wall(at(0, 15))},First come,Court 1`];
-    const change = await s.again(made.id, fromCsv(newer));
+    const change = await s.again(made.id, fromIcs([...events, meeting("f", 0, 14, "First come", "Room 1")]));
     expect([change.moved.count, change.gone.count, change.unchanged]).toEqual([0, 0, 13]);
   });
 
-  test("one booking of two rooms takes both, from a cell or from two rooms invited", async () => {
+  test("one booking of two rooms takes both, from a row for each or from two rooms invited", async () => {
     const s = site();
-    const table = must(await s.bringFrom(fromCsv([...rooms(2, "Court"), `50,${wall(at(6, 10))},${wall(at(6, 11))},Match,"Court 1, Court 2"`]), { week: EVERY_DAY })).import;
+    const table = must(await s.bringFrom(fromTable([...rooms(2, "Court"), row(at(6, 10), "Match", "Court 1"), row(at(6, 10), "Match", "Court 2")]), { week: EVERY_DAY })).import;
     const invited = must(await s.bring([{ uid: "both", start: at(6, 10), end: at(6, 11), title: "Board", rooms: ["Room A", "Room B"] }], { week: EVERY_DAY, splitBy: "room" })).import;
     for (const made of [table, invited]) {
       expect(made.calendars).toHaveLength(2);
@@ -263,7 +260,7 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
 
   test("in one calendar with places, it takes as many places as it has rooms", async () => {
     const s = site();
-    const made = must(await s.bringFrom(fromCsv([...rooms(2, "Court"), `50,${wall(at(6, 10))},${wall(at(6, 11))},Match,"Court 1, Court 2"`]), { week: EVERY_DAY, splitBy: null, capacity: 2 })).import;
+    const made = must(await s.bring([...tenDays(), { uid: "both", start: at(6, 10), end: at(6, 11), title: "Match", rooms: ["Court 1", "Court 2"] }], { week: EVERY_DAY, splitBy: null, capacity: 2 })).import;
     const id = the(made.calendars[0]).id;
     expect(refusal(await s.hold(id, at(6, 10), at(6, 11)))).not.toBeNull();
     must(await s.hold(id, at(6, 11), at(6, 12)));
@@ -271,11 +268,11 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
 
   test("a room called differently now is shown, and nothing opens until its owner says which it is", async () => {
     const s = site();
-    const made = must(await s.copyOf(fromCsv(rooms(2, "Court")), { week: EVERY_DAY })).import;
+    const made = must(await s.copyOf(fromTable(rooms(2, "Court")), { week: EVERY_DAY })).import;
     const [one, two] = made.calendars.map((c) => c.id);
     // The new one is last in the file and first in time.
-    const renamed = [...rooms(2, "Court").map((l) => l.replace("Court 1", "Centre Court")), `60,${wall(at(0, 8))},${wall(at(0, 9))},New,Centre Court`];
-    const look: Look = { source: fromCsv(renamed), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const renamed = [...rooms(2, "Court").map((l) => l.replace("Court 1", "Centre Court")), row(at(0, 8), "New", "Centre Court")];
+    const look: Look = { source: fromTable(renamed), nothingChanged: false, gone: "keep", rooms: {}, until: null };
     const before = must(await s.service.look(OWNER, made.id, look));
     expect(before).toMatchObject({ rooms: [{ name: "Centre Court", bookings: { count: 5 }, goesTo: null }], roomsGone: ["Court 1"] });
     expect(before.rooms[0]?.bookings.lines[0]?.what).toBe("New");
@@ -287,15 +284,53 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     expect(refusal(await s.hold(the(one), at(0, 8), at(0, 9)))).not.toBeNull();
     must(await s.hold(the(two), at(0, 8), at(0, 9)));
     // The answer is remembered.
-    expect((await s.again(made.id, fromCsv(renamed))).rooms).toEqual([]);
+    expect((await s.again(made.id, fromTable(renamed))).rooms).toEqual([]);
   });
 
   test("a room can only go to a calendar of the same import", async () => {
     const s = site();
     const other = must(await s.service.create(OTHER, { source: fromIcs(tenDays()), choices: {}, browserZone: UTC })).import;
-    const made = must(await s.copyOf(fromCsv(rooms(2, "Court")))).import;
-    const look = { source: fromCsv(rooms(3, "Court")), nothingChanged: false, gone: "keep", rooms: { "Court 3": [the(other.calendars[0]).id] }, until: null } as const;
+    const made = must(await s.copyOf(fromTable(rooms(2, "Court")))).import;
+    const look = { source: fromTable(rooms(3, "Court")), nothingChanged: false, gone: "keep", rooms: { "Court 3": [the(other.calendars[0]).id] }, until: null } as const;
     expect(refusal(await s.service.look(OWNER, made.id, look))).toContain("Only the calendars");
+  });
+});
+
+describe.skipIf(!enabled)("a table that an assistant has read", () => {
+  const time = (start: number, name: string, room: string, fromRows?: number[]) => ({ start: wall(start), end: wall(start + HOUR), name, room, fromRows });
+  const lessons = [0, 7, 14].map((day) => time(at(day, 9), "Anna", "Mia", [1]));
+
+  test("one weekly row takes every date it stands for, and what was left out holds up the switch", async () => {
+    const s = site();
+    const source: Source = { kind: "given", table: { rows: [...lessons, time(at(1, 9), "Ben", "Tom")], notCopied: [{ row: 3, text: "Cem, 2", why: "has a length without a unit" }], total: 3 } };
+    const made = must(await s.copyOf(source, { week: EVERY_DAY })).import;
+    const mia = the(made.calendars.find((c) => c.name === "Mia")).id;
+    const { seen } = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED));
+    expect(refusal(await s.service.switchOver(OWNER, made.id, { ...NOTHING_CHANGED, seen, notCopied: 0 }))).toContain("not copied");
+    expect(must(await s.service.switchOver(OWNER, made.id, { ...NOTHING_CHANGED, seen, notCopied: 1 })).switched).toBe(true);
+    for (const day of [0, 7, 14]) expect(refusal(await s.hold(mia, at(day, 9), at(day, 10)))).not.toBeNull();
+    must(await s.hold(mia, at(1, 9), at(1, 10)));
+  });
+
+  test("the two weeks at the switch have what stays, what is new and what stands out", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromTable([row(at(0, 9), "Anna"), row(at(1, 9), "Ben")]), { week: EVERY_DAY })).import;
+    const newer = fromTable([row(at(0, 9), "Anna"), `${wall(at(0, 14))},${wall(at(0, 14, 2))},,Cem`]);
+    const { firstWeeks } = must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "keep", rooms: {}, until: null }));
+    expect(firstWeeks.rooms[0]?.days.slice(0, 3)).toMatchObject([{ hours: "09:00 to 14:02", bookings: 2 }, { hours: "09:00 to 10:00", bookings: 1 }, { hours: null, bookings: 0 }]);
+    expect(whatIn(firstWeeks.short)).toEqual(["Cem"]);
+    const same = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED)).firstWeeks;
+    expect(same.rooms[0]?.days.slice(0, 2)).toMatchObject([{ bookings: 1 }, { bookings: 1 }]);
+  });
+
+  test("is no newer version of a calendar file that is told apart by something else, nor one without rooms", async () => {
+    const s = site();
+    const look = (source: Source): Look => ({ source, nothingChanged: false, gone: "keep", rooms: {}, until: null });
+    const events = tenDays().map((e, i): Old => ({ ...e, lines: [`LOCATION:Hall ${i % 2}`] }));
+    const halls = must(await s.copyOf(fromIcs(events), { splitBy: "place" })).import;
+    expect(refusal(await s.service.look(OWNER, halls.id, look(fromTable([row(at(0, 9), "Anna", "Hall 1")]))))).toContain("calendar file");
+    const courts = must(await s.copyOf(fromTable([row(at(0, 9), "Anna", "Court 1"), row(at(0, 9), "Ben", "Court 2")]))).import;
+    expect(refusal(await s.service.look(OWNER, courts.id, look(fromTable([row(at(0, 9), "Anna")]))))).toContain("which room");
   });
 });
 
@@ -560,11 +595,11 @@ describe.skipIf(!enabled)("until the owner switches", () => {
 
   test("“Courts 1-3” in a newer export is no fourth court: the three it names are offered", async () => {
     const s = site();
-    const row = (n: number, court: string) => `${n},${wall(at(n, 10))},${wall(at(n, 11))},Guest ${n},${court}`;
-    const lines = ["Booking ID,Start,End,Name,Court", row(0, "Court 1"), row(1, "Court 2"), row(2, "Court 3")];
-    const made = must(await s.copyOf(fromCsv(lines), { week: EVERY_DAY })).import;
+    const game = (n: number, court: string): Old => ({ uid: `g${n}`, start: at(n, 10), end: at(n, 11), title: `Game ${n}`, rooms: [court] });
+    const games = [game(0, "Court 1"), game(1, "Court 2"), game(2, "Court 3")];
+    const made = must(await s.copyOf(fromIcs(games), { week: EVERY_DAY, splitBy: "room" })).import;
     const ids = made.calendars.map((c) => c.id);
-    const look: Look = { source: fromCsv([...lines, row(5, "Courts 1-3")]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const look: Look = { source: fromIcs([...games, game(5, "Courts 1-3")]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
     expect(must(await s.service.look(OWNER, made.id, look)).rooms).toMatchObject([{ name: "Courts 1-3", goesTo: null, maybe: ids }]);
     await s.agree(made.id, { ...look, rooms: { "Courts 1-3": ids } });
     for (const id of ids) expect(refusal(await s.hold(id, at(5, 10), at(5, 11)))).not.toBeNull();

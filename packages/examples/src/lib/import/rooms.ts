@@ -100,18 +100,20 @@ export interface Told {
 
 export interface TellOptions {
   readonly together: Together;
-  /** Whether a list in a cell is asked about even if none of its parts is a room elsewhere. Only a table's columns are written that loosely. */
-  readonly loose: boolean;
   /** Rooms known from before. */
   readonly known?: readonly string[];
 }
 
-export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { together, loose, known = [] }: TellOptions): Told {
+const saysAll = (cell: string): boolean => wordsOf(cell).some((w) => ALL.includes(w));
+const saysNone = (cell: string): boolean => ANY.includes(wordsOf(cell).join(" ")) || wordsOf(cell).length === 0 || ["n/a", "n.a."].includes(sameName(cell));
+const isSeveral = (cell: string): boolean => saysAll(cell) || splitAt(cell, LISTS).length > 1 || rangeOf(cell) !== null;
+
+/** Whether it can only be the name of one room, whichever others there are. */
+export const namesOneRoom = (cell: string): boolean => !isSeveral(cell) && !saysNone(cell);
+
+export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { together, known = [] }: TellOptions): Told {
   const cells = [...new Set(entries.flatMap((e) => e.labels[kind] ?? []))];
   const from = new Set(known.map(sameName));
-  const saysAll = (cell: string) => wordsOf(cell).some((w) => ALL.includes(w));
-  const saysNone = (cell: string) => ANY.includes(wordsOf(cell).join(" ")) || wordsOf(cell).length === 0 || ["n/a", "n.a."].includes(sameName(cell));
-  const isSeveral = (cell: string) => saysAll(cell) || splitAt(cell, LISTS).length > 1 || rangeOf(cell) !== null;
   /** Beside Court 1 and Court 2, a cell that says 2 is one of them. */
   const marks = new Set(cells.flatMap((c) => (isMark(c) || isSeveral(c) ? [] : (counted(c)?.mark ?? []))));
   const isShared = (cell: string) => isSeveral(cell) || saysNone(cell) || (isMark(cell) && marks.has(cell));
@@ -170,13 +172,13 @@ export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { to
     const isKnown = (part: string) => elsewhere(part) !== undefined;
     if (ranges.some((r) => r !== null)) {
       const ends = pieces.length === 1 ? ranges[0]?.ends : null;
-      return loose || parts.some(isKnown) ? ask(parts, ...(ends ? [asWritten(ends)] : [])) : { rooms: [cell], asks: null };
+      return parts.some(isKnown) ? ask(parts, ...(ends ? [asWritten(ends)] : [])) : { rooms: [cell], asks: null };
     }
     if (pieces.length > 1) {
       if (pieces.every(isKnown)) return { rooms: parts, asks: null };
       if (pieces.some(isKnown)) return ask(parts);
       const named = within(cell);
-      return loose || named.length > 0 ? ask(parts, named) : { rooms: [cell], asks: null };
+      return named.length > 0 ? ask(parts, named) : { rooms: [cell], asks: null };
     }
     const dashed = withNames(splitAt(cell, DASHES));
     const named = kind === "calendar" ? [] : within(cell);
@@ -190,8 +192,7 @@ export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { to
   const single = cells.filter((cell) => !isForAll(cell)).map((cell) => [cell, read(cell)] as const);
   /** Also those that are only ever named beside another one. */
   const every = [...new Set([...rooms, ...single.flatMap(([, r]) => (r.asks ? [] : r.rooms))])].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  const isAsked = loose || every.length > 0;
-  const forAll = cells.filter(isForAll).map((cell) => [cell, { rooms: [cell], asks: isAsked ? { cell, offers: every.length > 0 ? [every] : [] } : null }] as const);
+  const forAll = cells.filter(isForAll).map((cell) => [cell, { rooms: [cell], asks: every.length > 0 ? { cell, offers: [every] } : null }] as const);
   const readings = new Map([...single, ...forAll]);
   const first = single.flatMap(([, r]) => r.asks ?? []);
   // Which rooms there are can depend on the other answers, so "all of them" is asked after those.

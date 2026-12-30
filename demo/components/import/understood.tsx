@@ -8,8 +8,8 @@ import type { Choices, Listed, Summary } from "@open-deltat/examples/lib/import/
 import type { LabelKind } from "@open-deltat/examples/lib/import/source";
 import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
 import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
+import { FirstWeeks } from "./first-weeks";
 import { Lines } from "./lines";
-import { TableColumns } from "./table-columns";
 import { UnsureEntries } from "./unsure-entries";
 import { ZoneSelect } from "./zone-select";
 
@@ -140,15 +140,6 @@ export function Understood({
         <Row label="Time zone" from={s.zoneFrom === "this browser" ? "Your old calendar doesn’t name one, so this is the one of this device." : null}>
           <ZoneSelect label="Time zone" value={s.zone} onChange={(zone) => onReread({ ...choices, zone })} />
         </Row>
-
-        {s.table ? (
-          <details className="border-t border-dt-line">
-            <summary className="flex min-h-12 cursor-pointer items-center px-5 text-[14px] font-medium text-dt-ink-2 hover:text-dt-ink sm:px-6">Which column says what</summary>
-            <div className="px-5 pb-5 sm:px-6">
-              <TableColumns headings={s.table.headings} columns={s.table.columns} onChange={(columns) => onReread({ ...choices, csv: { ...choices.csv, columns } })} />
-            </div>
-          </details>
-        ) : null}
       </section>
 
       {notes.length > 0 ? (
@@ -161,6 +152,13 @@ export function Understood({
           </ul>
         </section>
       ) : null}
+
+      {s.firstWeeks.from === null ? null : (
+        <section className={cn(PANEL, "px-5 py-5 sm:px-6")}>
+          <h3 className="mb-1 text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">Is this your calendar?</h3>
+          <FirstWeeks weeks={s.firstWeeks} />
+        </section>
+      )}
     </div>
   );
 }
@@ -236,6 +234,7 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
     s.unconfirmed > 0 && { key: "unconfirmed", says: `${count(s.unconfirmed, "booking")} not confirmed yet. ${s.unconfirmed === 1 ? "It keeps its" : "They keep their"} time.` },
     s.cancelled.count > 0 && { key: "cancelled", says: <LeftOut list={s.cancelled} says="cancelled, so left out" /> },
     s.markedFree.count > 0 && { key: "free", says: <LeftOut list={s.markedFree} says="marked as free time, so left out" /> },
+    s.over.count > 0 && { key: "over", says: <LeftOut list={s.over} says={`${s.over.count === 1 ? "is" : "are"} over already, so left out`} /> },
     s.notUsed.length > 0 && {
       key: "not-used",
       says: (

@@ -1,14 +1,10 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import type { Ask, Choices, Summary } from "@open-deltat/examples/lib/import/understand";
-import type { CsvColumns } from "@open-deltat/examples/lib/import/read-csv";
-import { EndDate, RepeatTexts, StatusWords, UnusedColumns } from "./column-questions";
-import { Choice, DayField, FIELD, MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
-import { TableColumns } from "./table-columns";
+import type { Ask, Choices } from "@open-deltat/examples/lib/import/understand";
+import { Choice, DayField, MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
 import { ZoneSelect } from "./zone-select";
 
-const LENGTHS = [15, 30, 45, 60, 90, 120, 180] as const;
 const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
 const Question = ({ children }: { children: ReactNode }) => <legend className="float-left mb-3 w-full text-[15px] font-medium text-dt-ink [overflow-wrap:anywhere]">{children}</legend>;
@@ -16,7 +12,6 @@ const Question = ({ children }: { children: ReactNode }) => <legend className="f
 /** What the old calendar leaves open and nobody but its owner knows. */
 export function Questions({
   asks,
-  table,
   choices,
   busy,
   error,
@@ -24,44 +19,22 @@ export function Questions({
   onOther,
 }: {
   asks: readonly Ask[];
-  table: Summary["table"];
   choices: Choices;
   busy: boolean;
   error: string | null;
   onAnswer: (choices: Choices) => void;
   onOther: () => void;
 }) {
-  const [columns, setColumns] = useState<CsvColumns>(table?.columns ?? {});
-  const [csv, setCsv] = useState<Omit<NonNullable<Choices["csv"]>, "columns">>({});
   const [until, setUntil] = useState<string | null>(null);
   const [zone, setZone] = useState<string | null>(null);
   const [zones, setZones] = useState<Readonly<Record<string, string>>>({});
   const [together, setTogether] = useState<NonNullable<Choices["together"]>>({});
-  const [missing, setMissing] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
 
   const isAnswered = (a: Ask): boolean => {
     switch (a.ask) {
-      case "columns":
-        return columns.start !== undefined;
-      case "start_column":
-        return csv.startColumn !== undefined;
-      case "length":
-        // Or a column that nobody used says it.
-        return csv.lengthMinutes !== undefined || Object.values(csv.others ?? {}).some((use) => use === "end" || use === "duration");
-      case "unused":
-        return a.columns.every(({ heading }) => csv.others?.[heading] !== undefined);
-      case "words":
-        return a.words.every(({ word }) => csv.words?.[word] !== undefined);
-      case "repeats":
-        return a.texts.every(({ text }) => csv.repeats?.[text] !== undefined);
-      case "end_date":
-        return csv.endDate !== undefined;
       case "until":
         return true;
-      case "length_unit":
-        return csv.lengthUnit !== undefined;
-      case "day_first":
-        return csv.dayFirst !== undefined;
       case "zone":
         return zone !== null;
       case "zones":
@@ -72,9 +45,8 @@ export function Questions({
   };
 
   const answer = () => {
-    const open = asks.find((a) => !isAnswered(a));
-    if (open) return setMissing(open.ask === "columns" ? "Choose the column that says when a booking starts." : "Answer everything above first.");
-    setMissing(null);
+    if (!asks.every(isAnswered)) return setMissing(true);
+    setMissing(false);
     const tooMany = asks.find((a) => a.ask === "until");
     onAnswer({
       ...choices,
@@ -82,83 +54,11 @@ export function Questions({
       ...(tooMany && { until: until ?? tooMany.latest.date }),
       zones: { ...choices.zones, ...zones },
       together: { ...choices.together, ...together },
-      csv: {
-        ...choices.csv,
-        ...csv,
-        others: { ...choices.csv?.others, ...csv.others },
-        words: { ...choices.csv?.words, ...csv.words },
-        repeats: { ...choices.csv?.repeats, ...csv.repeats },
-        ...(asks.some((a) => a.ask === "columns") && { columns }),
-      },
     });
   };
 
   const body = (a: Ask): ReactNode => {
     switch (a.ask) {
-      case "columns":
-        return (
-          <>
-            <Question>Which column of your table says what?</Question>
-            <div className="clear-both">
-              <TableColumns headings={table?.headings ?? []} columns={columns} onChange={setColumns} />
-            </div>
-          </>
-        );
-      case "start_column":
-        return (
-          <>
-            <Question>Several columns hold a date. Which one is the day of the booking?</Question>
-            <div className="clear-both flex flex-col">
-              {a.options.map(({ heading, example }) => (
-                <Choice key={heading} name="start-column" checked={csv.startColumn === heading} onPick={() => setCsv({ ...csv, startColumn: heading })}>
-                  {heading} <span className="text-dt-ink-3">for example {example}</span>
-                </Choice>
-              ))}
-            </div>
-          </>
-        );
-      case "length":
-        return (
-          <>
-            <Question>How long is a booking? Your table only says when it starts.</Question>
-            <select aria-label="Length of a booking" value={csv.lengthMinutes ?? ""} onChange={(e) => setCsv({ ...csv, lengthMinutes: Number(e.target.value) || undefined })} className={`${FIELD} clear-both`}>
-              <option value="">Choose</option>
-              {LENGTHS.map((m) => (
-                <option key={m} value={m}>
-                  {m} minutes
-                </option>
-              ))}
-            </select>
-          </>
-        );
-      case "length_unit":
-        return (
-          <>
-            <Question>
-              Your column “{a.heading}” says “{a.example}”. What does that count?
-            </Question>
-            <div className="clear-both flex flex-col">
-              {(["minutes", "hours"] as const).map((unit) => (
-                <Choice key={unit} name="length-unit" checked={csv.lengthUnit === unit} onPick={() => setCsv({ ...csv, lengthUnit: unit })}>
-                  {unit === "minutes" ? "Minutes" : "Hours"}
-                </Choice>
-              ))}
-            </div>
-          </>
-        );
-      case "day_first":
-        return (
-          <>
-            <Question>Which day is {a.example}?</Question>
-            <div className="clear-both flex flex-col">
-              {([[true, a.dayFirst], [false, a.monthFirst]] as const).map(([first, says]) => (
-                <Choice key={says} name="day-first" checked={csv.dayFirst === first} onPick={() => setCsv({ ...csv, dayFirst: first })}>
-                  {says}
-                </Choice>
-              ))}
-            </div>
-          </>
-        );
       case "zone":
         return (
           <>
@@ -180,36 +80,6 @@ export function Questions({
                 </label>
               ))}
             </div>
-          </>
-        );
-      case "unused":
-        return (
-          <>
-            <Question>{a.columns.length === 1 ? "We don’t use one column of your table" : `We don’t use ${a.columns.length} columns of your table`}</Question>
-            <UnusedColumns ask={a} others={csv.others} onChange={(others) => setCsv({ ...csv, others })} />
-          </>
-        );
-      case "words":
-        return (
-          <>
-            <Question>Does a booking with {a.words.length === 1 ? "this word" : "these words"} still take its time?</Question>
-            <StatusWords ask={a} words={csv.words} onChange={(words) => setCsv({ ...csv, words })} />
-          </>
-        );
-      case "repeats":
-        return (
-          <>
-            <Question>Some bookings seem to happen more than once. What does each of these mean?</Question>
-            <RepeatTexts ask={a} repeats={csv.repeats} onChange={(repeats) => setCsv({ ...csv, repeats })} />
-          </>
-        );
-      case "end_date":
-        return (
-          <>
-            <Question>
-              {count(a.count, "booking")} {a.count === 1 ? "has" : "have"} a last day under “{a.heading}” long after the first. What happens in between?
-            </Question>
-            <EndDate ask={a} value={csv.endDate} onChange={(endDate) => setCsv({ ...csv, endDate })} />
           </>
         );
       case "until":
@@ -273,7 +143,7 @@ export function Questions({
           </fieldset>
         ))}
       </section>
-      {(missing ?? error) ? <Refusal>{missing ?? error}</Refusal> : null}
+      {missing || error ? <Refusal>{missing ? "Answer everything above first." : error}</Refusal> : null}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
         <MainButton busy={busy} onClick={answer}>
           Show what you understood

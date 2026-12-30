@@ -25,7 +25,7 @@ export type ImportAsk = z.input<typeof Ask>;
 
 export type ImportAnswer =
   | { readonly ok: false; readonly error: string }
-  | { readonly ok: true; readonly did: "preview"; readonly value: { readonly state: "asks"; readonly asks: Extract<Understanding, { state: "asks" }>["asks"]; readonly table: Summary["table"] } | { readonly state: "ready"; readonly summary: Summary } }
+  | { readonly ok: true; readonly did: "preview"; readonly value: { readonly state: "asks"; readonly asks: Extract<Understanding, { state: "asks" }>["asks"] } | { readonly state: "ready"; readonly summary: Summary } }
   | { readonly ok: true; readonly did: "create"; readonly value: ImportView }
   | { readonly ok: true; readonly did: "look"; readonly value: Difference }
   | { readonly ok: true; readonly did: "switch"; readonly value: Switched };

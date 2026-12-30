@@ -119,7 +119,7 @@ export interface Compared {
   readonly gone: readonly Before[];
 }
 
-function beforeOn({ resourceId, imported }: Present): Before[] {
+export function beforeOn({ resourceId, imported }: Pick<Present, "resourceId" | "imported">): Before[] {
   return [...Map.groupBy(imported, (b) => b.id.slice(0, KEY_LENGTH))].map(([key, parts]) => ({
     key,
     resourceId,

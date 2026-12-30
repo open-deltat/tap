@@ -28,7 +28,6 @@ const ImportRecord = z.object({
   /** The answers a newer reading is read with. */
   zones: ChoicesSchema.shape.zones,
   together: ChoicesSchema.shape.together,
-  csv: ChoicesSchema.shape.csv,
   link: z.string().nullable(),
   /** The same for the same source and choices, so that asking twice makes it once. */
   fingerprint: z.string(),
