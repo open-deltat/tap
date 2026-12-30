@@ -312,7 +312,7 @@ describe("a calendar that takes requests", () => {
   test("refuses a direct hold or commit on every path, so nothing books around the owner", async () => {
     const deps = setup();
     expect(await holdSlot(deps, "cal1", T, T + 30 * MIN, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY });
-    expect(await commitHold(deps, "cal1", "hold1", "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY });
+    expect(await commitHold(deps, "cal1", "hold1", "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY, isLost: true });
   });
 
   test("an older registry file without the field loads as instant booking", () => {
