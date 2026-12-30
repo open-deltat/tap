@@ -11,7 +11,7 @@ const LEFT_OUT: ImportRecord = {
   ...RECORD,
   notInTable: "Anna Beispiel, every Monday\nBen",
   unsure: [
-    { when: null, what: "Row 7: anna@example.org, 2", in: null, note: null, reason: "has a length without a unit", copied: false, day: null, row: 7 },
+    { when: null, what: "Row 7: anna@example.org, 2", in: null, note: null, reason: "anna beispiel said it is off", copied: false, day: null, row: 7 },
     { when: "Mon 4 Jan, 08:00", what: "Ben", in: "Room 1", note: "ben@example.org", reason: "has no end", copied: false, day: "4 Jan" },
   ],
   free: [{ id: "f1", wholeDay: true, choice: "close", line: { when: "Tue 5 Jan", what: "Anna Beispiel’s birthday", in: null, note: null } }],
@@ -21,7 +21,7 @@ test("somebody who wants to be forgotten goes, by address or by name, and what i
   const store = openImports(tmpPath(`imports_${crypto.randomUUID()}`));
   store.put(LEFT_OUT);
   expect(store.erase("ANNA@example.org")).toBe(1);
-  expect(store.list()[0]?.unsure[0]).toMatchObject({ what: "Row 7: text deleted", reason: "has a length without a unit", copied: false });
+  expect(store.list()[0]?.unsure[0]).toMatchObject({ what: "Row 7: text deleted", reason: "was left out by your assistant, and its reason is deleted", copied: false });
   expect(store.erase("anna beispiel")).toBe(1);
   expect(store.list()[0]?.unsure[1]).toEqual(LEFT_OUT.unsure[1]);
   expect(JSON.stringify(store.list()).toLowerCase()).not.toContain("anna");
@@ -29,10 +29,17 @@ test("somebody who wants to be forgotten goes, by address or by name, and what i
   expect(store.erase(" ")).toBe(0);
 });
 
-test("without its text an import keeps when, why and how many", () => {
+test("a name that only an assistant's reason has is found there too", () => {
+  const store = openImports(tmpPath(`imports_${crypto.randomUUID()}`));
+  store.put({ ...LEFT_OUT, unsure: LEFT_OUT.unsure.map((u) => ({ ...u, what: "?", in: null, note: null })), notInTable: undefined, free: [] });
+  expect(store.erase("Anna Beispiel")).toBe(1);
+  expect(JSON.stringify(store.list())).not.toContain("anna");
+});
+
+test("without its text an import keeps when, how many, and why where the reason is one of ours", () => {
   const without = forgetText(LEFT_OUT);
   expect(without.textDeleted).toBe(true);
-  expect(without.unsure.map((u) => [u.when, u.reason])).toEqual(LEFT_OUT.unsure.map((u) => [u.when, u.reason]));
+  expect(without.unsure.map((u) => [u.when, u.reason])).toEqual([[null, "was left out by your assistant, and its reason is deleted"], ["Mon 4 Jan, 08:00", "has no end"]]);
   for (const said of ["Anna", "Ben", "Room 1", "example.org"]) expect(JSON.stringify(without).toLowerCase()).not.toContain(said.toLowerCase());
 });
 
