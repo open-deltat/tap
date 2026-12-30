@@ -89,7 +89,10 @@ async function probeKits(): Promise<Probe> {
   }
 }
 
-/** Reading a hold or booking by its id, and naming the blocker in a refusal, came after 0.5.0. */
+/**
+ * Reading a hold or booking by its id. The release after 0.5.0 also refuses a commit the moment its
+ * hold runs out and names the blocker in a refusal, so this one probe stands for all three.
+ */
 async function probeFindById(): Promise<Probe> {
   try {
     await client().holds.find(ulid());

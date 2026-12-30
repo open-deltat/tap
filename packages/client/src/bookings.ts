@@ -12,7 +12,8 @@ export class Bookings {
    * are Unix ms over `[start, end)`.
    *
    * An item may carry its own `id` (a ULID you have stored). If the answer never arrives, send the
-   * same call again: SQLSTATE 23505 means the first one made the bookings.
+   * same call again: SQLSTATE 23505 means the first one arrived. Then `find` every id, because a
+   * server crash during that call can keep some of the bookings and lose the rest.
    */
   async create(
     items: {

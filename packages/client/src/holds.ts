@@ -23,7 +23,8 @@ export class Holds {
    * expires.
    *
    * Pass an `id` (a ULID) you have already stored if you need to survive a lost answer: send the same
-   * call again, and SQLSTATE 23505 means the first one placed the hold.
+   * call again, and SQLSTATE 23505 means the first one arrived. Whatever the second answer is, `find`
+   * the hold and check its `expiresAt`, since it may have run out while you were waiting.
    */
   async place(opts: NewHold): Promise<Hold> {
     const [hold] = await this.placeMany([opts]);
@@ -54,9 +55,9 @@ export class Holds {
    * Rejects if the hold is unknown, already released, or expired (place a new hold and retry).
    *
    * If the answer was lost, send the same call again with the same `bookingId` (a ULID you stored
-   * before the first one). When the first went through, the hold is gone and the second is refused
-   * like an expired hold; `bookings.find(bookingId)` then tells which of the two it was. Looking
-   * without sending again proves nothing: the first call may still be on its way.
+   * before the first one). SQLSTATE 42704 then means the hold is gone, because the first call booked
+   * it or because it ran out, and `bookings.find(bookingId)` tells which. No other refusal settles
+   * it, and neither does looking without sending again: the first call may still be on its way.
    */
   async commit(holdId: string, opts?: { label?: string; bookingId?: string }): Promise<{ bookingId: string }> {
     const bookingId = opts?.bookingId ?? ulid();
