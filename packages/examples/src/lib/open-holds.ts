@@ -53,12 +53,18 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
   const now = opts?.now ?? Date.now;
   const rows = new Map(load(path).map((h) => [h.holdId, h]));
 
-  // Sibling then rename, so a crash mid-write cannot truncate the file.
+  // Sibling then rename, so a crash mid-write cannot truncate the file. A write that fails (a full disk)
+  // is not the caller's problem: what counts is in memory, and the file only spares people a restart.
+  // Thrown from `close`, it would tell somebody whose booking went through that it had not.
   const flush = (): void => {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ rows: [...rows.values()] }));
-    renameSync(tmp, path);
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      const tmp = `${path}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ rows: [...rows.values()] }));
+      renameSync(tmp, path);
+    } catch (err) {
+      console.error("open holds could not be written:", err);
+    }
   };
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
 

@@ -12,7 +12,7 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { createHoldBudget } from "../lib/hold-budget";
+import { holdBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
@@ -24,8 +24,6 @@ import { slotReadStart } from "../lib/slots";
 const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments };
 
 const HOUR_MS = 3_600_000;
-
-const holdBudget = createHoldBudget();
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share

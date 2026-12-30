@@ -89,6 +89,11 @@ export interface Listing {
   readonly place: string;
   readonly lat: number;
   readonly lon: number;
+  /**
+   * The place's own website, as `https://<host>/`. Naming it is the owner's yes to being shown in
+   * other servers' searches too, which ask for a link from it (website-links.ts).
+   */
+  readonly website?: string;
 }
 
 export interface ListingInput {
@@ -96,6 +101,8 @@ export interface ListingInput {
   readonly place: string;
   readonly lat: number;
   readonly lon: number;
+  /** As typed: "tennisclub.de" will do. Blank or left out: found on this site only. */
+  readonly website?: string;
 }
 
 export const MAX_PLACE_LENGTH = 120;
@@ -118,8 +125,20 @@ export function isListing(value: unknown): value is Listing {
     typeof l.lat === "number" &&
     typeof l.lon === "number" &&
     isLatitude(l.lat) &&
-    isLongitude(l.lon)
+    isLongitude(l.lon) &&
+    (l.website === undefined || typeof l.website === "string")
   );
+}
+
+const WEBSITE_UNCLEAR = "A website is the address of its front page, for example tennisclub.de.";
+
+/** The front page of a typed website; undefined for none. */
+function websiteFrom(typed: string | undefined): Outcome<string | undefined> {
+  const text = typed?.trim() ?? "";
+  if (text === "") return { ok: true, value: undefined };
+  const address = text.includes("://") ? text : `https://${text}`;
+  const host = URL.canParse(address) ? new URL(address).hostname : "";
+  return host.includes(".") && host.length <= 253 ? { ok: true, value: `https://${host}/` } : { ok: false, error: WEBSITE_UNCLEAR };
 }
 
 export function checkListing(input: ListingInput): Outcome<Listing> {
@@ -127,10 +146,13 @@ export function checkListing(input: ListingInput): Outcome<Listing> {
   if (!isLatitude(input.lat) || !isLongitude(input.lon)) {
     return { ok: false, error: "A position is a latitude from -90 to 90 and a longitude from -180 to 180." };
   }
+  const website = websiteFrom(input.website);
+  if (!website.ok) return website;
   try {
     return {
       ok: true,
       value: {
+        ...(website.value && { website: website.value }),
         kind: input.kind,
         place: requireDisplayText(input.place, { field: "place", maxLength: MAX_PLACE_LENGTH }),
         lat: roundTo(input.lat, POSITION_DECIMALS),

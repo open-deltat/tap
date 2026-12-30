@@ -103,7 +103,7 @@ export interface SearchDeps {
 }
 
 /** The asked hours on the asked days, in a calendar's own time zone. */
-function windowsIn(timeZone: string, query: SearchQuery, now: number): Slot[] {
+export function windowsIn(timeZone: string, query: SearchQuery, now: number): Slot[] {
   const first = query.day ?? dateRangeInZone(now, timeZone, 0).fromDate;
   const last = new Date(Date.parse(first) + (query.days - 1) * DAY_MS).toISOString().slice(0, 10);
   return expandRecurrence({ daysOfWeek: EVERY_DAY, startTime: query.from, endTime: query.to, fromDate: first, toDate: last, timeZone });

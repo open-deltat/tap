@@ -50,6 +50,8 @@ export interface MyCalendarsDeps {
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar">;
+  /** Left out: everybody signed in may. Somebody's own site lets only its owners (accounts-live.ts). */
+  mayCreate?: (principalId: string) => boolean;
   now?: () => number;
 }
 
@@ -274,6 +276,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     },
 
     async create(owner, input) {
+      if (deps.mayCreate?.(owner) === false) {
+        return fail("Only the owners of this site set up calendars here. Booking works with any account.");
+      }
       const checked = check(input);
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;

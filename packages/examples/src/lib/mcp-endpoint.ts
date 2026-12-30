@@ -7,6 +7,7 @@ import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
 import { createMeetingsMcpServer, type CalendarLookup } from "./meetings-mcp";
 import type { CalendarSearch } from "./search-mcp";
+import { registerBookingTools, type BookingToolDeps } from "./booking-mcp";
 
 // The hosted MCP endpoint (`/mcp`), as a plain Request -> Response function so it runs the same in a
 // Next route handler, under Bun.serve, or in a test. OAuth 2.1 resource server per the MCP spec: a
@@ -33,6 +34,8 @@ export interface McpEndpointDeps {
   /** The caller's name and email for a request, from the identity provider, with the caller's own token. */
   contactFor: (token: string, principal: VerifiedPrincipal) => Promise<RequestContact | null>;
   limiter: RateLimiter;
+  /** Direct booking as the caller (booking-mcp.ts). Left out: the tools are not offered. */
+  booking?: BookingToolDeps;
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -76,6 +79,7 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     deps.searchFor(principal.principalId),
     deps.bookingBase
   );
+  if (deps.booking) registerBookingTools(server, deps.booking, { principalId: principal.principalId, contact: () => deps.contactFor(token, principal) });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {

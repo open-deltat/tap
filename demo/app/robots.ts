@@ -1,7 +1,12 @@
 import type { MetadataRoute } from "next";
+import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { SITE } from "@/lib/seo";
 
+/** Not decided at build time: one build runs as delt.at and as other people's sites. */
+export const dynamic = "force-dynamic";
+
 export default function robots(): MetadataRoute.Robots {
+  if (ownSite()) return { rules: { userAgent: "*", allow: "/", disallow: ["/calendar/", "/search"] } };
   return {
     rules: [
       {

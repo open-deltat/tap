@@ -10,13 +10,16 @@ import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-p
 import type { MyCalendarsService } from "./my-calendars";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
+import { BOOKING_INSTRUCTIONS } from "./booking-mcp";
 
-// The hosted MCP surface: the caller's own calendars, meeting requests and booking passes, nothing
-// else. Deliberately not the full deltat MCP server, which runs with a tenant's password and can
+// The hosted MCP surface: the caller's own calendars, meeting requests and booking passes, and what
+// anybody signed in can book on the site (booking-mcp.ts, added by the endpoint), nothing else.
+// Deliberately not the full deltat MCP server, which runs with a tenant's password and can
 // cancel any booking in it; exposing that to everyone who can sign in would hand the whole public
 // tenant to strangers. Every tool here acts as the verified caller, and the services decide what that
 // caller may do: anyone signed in may create their own calendars, look and ask, only a calendar's
-// owner may answer, and booking directly takes a pass the owner handed out (booking-passes-mcp.ts).
+// owner may answer, and a calendar that takes requests is booked without one only with a pass its
+// owner handed out (booking-passes-mcp.ts).
 
 export const MEETINGS_MCP_VERSION = "0.4.0";
 
@@ -78,7 +81,7 @@ export function createMeetingsMcpServer(
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${BOOKING_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {

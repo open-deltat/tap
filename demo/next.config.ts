@@ -37,6 +37,11 @@ const nextConfig: NextConfig = {
           { key: "Content-Security-Policy", value: `frame-ancestors ${FRAME_ANCESTORS};` },
         ],
       },
+      // Inside somebody else's page, a click on "Let it act for me" could be tricked out of a person.
+      ...["/sign-in/:path*", "/welcome/:path*"].map((source) => ({
+        source,
+        headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'none';" }],
+      })),
     ];
   },
 };

@@ -4,6 +4,8 @@ import Script from "next/script";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@open-deltat/examples/components/ui/sonner";
 import { NavHeader } from "@/components/nav-header";
+import { OwnHeader } from "@/components/own-site/header";
+import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { authEnabled, getDisplayProfile } from "@open-deltat/examples/lib/auth-session";
 import { JsonLd } from "@/components/json-ld";
 import { ANALYTICS_FILTER, ANALYTICS_FILTER_SCRIPT } from "@/lib/analytics";
@@ -20,7 +22,13 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-export const metadata: Metadata = {
+/** On somebody's own site every page carries their name, and nothing of ours. */
+export function generateMetadata(): Metadata {
+  const own = ownSite();
+  return own ? { title: { default: own.name, template: `%s · ${own.name}` } } : metadata;
+}
+
+const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
   title: {
     default: SITE.defaultTitle,
@@ -82,6 +90,7 @@ export default async function RootLayout({
   // Nav display uses the cheap, display-only profile cookie, not a per-request token verification;
   // access control is enforced on /dashboard and the actions, which verify the real session.
   const profile = await getDisplayProfile();
+  const own = ownSite();
   return (
     <html lang="en" suppressHydrationWarning>
       <body
@@ -89,13 +98,17 @@ export default async function RootLayout({
       >
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
           <div className="flex h-[100dvh] flex-col">
-            <NavHeader authEnabled={authEnabled()} profile={profile} />
+            {own ? (
+              <OwnHeader name={own.name} signIn={authEnabled()} profile={profile} />
+            ) : (
+              <NavHeader authEnabled={authEnabled()} profile={profile} />
+            )}
             <div className="flex-1 min-h-0">{children}</div>
           </div>
           <Toaster />
         </ThemeProvider>
-        <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />
-        {process.env.NODE_ENV === "production" && (
+        {own ? null : <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />}
+        {process.env.NODE_ENV === "production" && !own && (
           <>
             <Script id="analytics-filter" strategy="beforeInteractive">
               {ANALYTICS_FILTER_SCRIPT}
