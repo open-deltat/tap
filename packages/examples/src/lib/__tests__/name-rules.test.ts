@@ -29,6 +29,23 @@ describe("what can be a name", () => {
   });
 });
 
+describe("a name that sounds like us, or like a part of any site", () => {
+  test("is reserved, with or without a hyphen", () => {
+    const ours = ["deltat", "delt", "delt-at", "delta-t", "deltat-support", "my-deltat", "the-delt-at-team", "kardashev"];
+    const workings = ["email", "e-mail", "noreply", "no-reply", "password", "reset-password", "checkout", "sso", "oauth", "log-in", "sign-up", "unsubscribe", "refund", "cookies"];
+    for (const name of [...ours, ...workings]) expect({ name, problem: nameProblem(name) }).toEqual({ name, problem: "This name is reserved. Choose another." });
+  });
+
+  test("also with letters that look like others", () => {
+    for (const name of ["rnitts", "adrnin", "adm1n", "he1p", "l0gin", "log1n", "vvww", "supp0rt", "de1tat", "de1t-at", "deltat-supp0rt", "5upport", "passw0rd"]) expect({ name, free: nameProblem(name) === null }).toEqual({ name, free: false });
+  });
+
+  test("and ordinary names stay free", () => {
+    const free = ["club", "tennis-club-22", "delta", "delta-tennis", "delta-yoga", "hotel-adler", "team-berlin", "salon-1", "studio-54", "mall", "barn", "corner", "court-10", "praxis-dr-horn", "help-desk-cafe", "mailand", "10er"];
+    expect(free.filter((name) => nameProblem(name) !== null)).toEqual([]);
+  });
+});
+
 describe("the name in a host", () => {
   test("is what stands right in front of the site's own", () => {
     expect(nameOfHost("club.delt.at", "delt.at")).toBe("club");

@@ -9,18 +9,35 @@ const MAX_LENGTH = 30;
  * address on this site (a test compares them with the folders of the app).
  */
 const RESERVED: ReadonlySet<string> = new Set([
+  // Us, and other things we make.
+  ...["delt", "deltat", "kardashev", "kardashevcatalyst", "mitts", "tap"],
   // Where people expect the site itself, or somebody who speaks for it.
-  ...["about", "abuse", "account", "accounts", "admin", "administrator", "app", "apps", "assistant", "billing", "blog", "contact", "deltat", "help", "home"],
-  ...["info", "invoice", "legal", "login", "logout", "news", "official", "pay", "payment", "payments", "press", "pricing", "privacy", "register", "root"],
-  ...["secure", "security", "service", "shop", "signin", "signup", "status", "store", "support", "system", "tap", "team", "terms", "verify"],
+  ...["about", "abuse", "account", "accounts", "admin", "administrator", "app", "apps", "assistant", "billing", "blog", "compliance", "contact", "feedback"],
+  ...["help", "helpdesk", "home", "info", "legal", "moderator", "news", "newsletter", "official", "owner", "press", "pricing", "privacy", "root", "secure"],
+  ...["security", "service", "services", "shop", "staff", "status", "store", "support", "system", "team", "terms", "trust"],
+  // Where people sign in, pay, or type something nobody else should get.
+  ...["2fa", "activate", "cart", "checkout", "confirm", "cookie", "cookies", "forgotpassword", "identity", "invoice", "invoices", "login", "logout", "member"],
+  ...["members", "mfa", "oauth", "oidc", "order", "orders", "otp", "password", "passwords", "passwort", "pay", "payment", "payments", "profile", "recover"],
+  ...["refund", "refunds", "register", "reset", "resetpassword", "saml", "session", "settings", "signin", "signout", "signup", "sso", "subscribe", "token"],
+  ...["unsubscribe", "update", "user", "users", "verification", "verify"],
   // Machines and protocols.
-  ...["assets", "autoconfig", "autodiscover", "beta", "cdn", "dev", "dns", "ftp", "git", "hostmaster", "imap", "localhost", "mail", "mta-sts", "mx"],
-  ...["name", "names", "ns1", "ns2", "ns3", "pop", "pop3", "postmaster", "preview", "proxy", "sandbox", "smtp", "ssh", "ssl", "staging", "static"],
-  ...["test", "vpn", "webmail", "webmaster", "wpad", "www", "www1", "www2"],
+  ...["alerts", "assets", "autoconfig", "autodiscover", "backup", "beta", "cdn", "database", "dev", "dns", "donotreply", "email", "emails", "ftp", "git"],
+  ...["host", "hostmaster", "imap", "internal", "intranet", "localhost", "mail", "mailer", "mailerdaemon", "monitoring", "mta-sts", "mx", "name", "names"],
+  ...["noreply", "notifications", "notify", "ns1", "ns2", "ns3", "pop", "pop3", "postmaster", "preview", "proxy", "sandbox", "server", "smtp", "ssh", "ssl"],
+  ...["staging", "static", "test", "vpn", "webhook", "webhooks", "webmail", "webmaster", "wpad", "www", "www1", "www2"],
   // This site's own addresses.
   ...["actions", "api", "apple-icon", "auth", "bookings", "calendar", "callback", "compare", "dashboard", "demo", "demos", "docs", "embed", "embed-test"],
   ...["icon", "impressum", "llms", "mcp", "new", "opengraph-image", "robots", "search", "sign-in", "sitemap", "templates", "tools", "welcome"],
 ]);
+
+/** What a quick look takes a name for. A 1 is read as l and as i. */
+const looksLike = (name: string): string[] => {
+  const read = name.replaceAll("rn", "m").replaceAll("vv", "w").replaceAll("0", "o").replaceAll("3", "e").replaceAll("5", "s");
+  return [name, read.replaceAll("1", "l"), read.replaceAll("1", "i")];
+};
+/** Our own name in one of its spellings, as whole words: "delta-tennis" is somebody else. */
+const saysDeltat = (name: string) => ["-deltat-", "-delt-at-", "-delta-t-"].some((us) => `-${name}-`.includes(us));
+const isReserved = (name: string) => looksLike(name).some((read) => RESERVED.has(read) || RESERVED.has(read.replaceAll("-", "")) || saysDeltat(read));
 
 const isLetterOrDigit = (c: string) => (c >= "a" && c <= "z") || (c >= "0" && c <= "9");
 
@@ -31,7 +48,7 @@ export function nameProblem(name: string): string | null {
   if (name.startsWith("-") || name.endsWith("-")) return "A name starts and ends with a letter or a digit.";
   // Two together are how other alphabets are written in addresses (xn--), where one name can look like another.
   if (name.includes("--")) return "A name has no two hyphens together.";
-  if (RESERVED.has(name)) return "This name is reserved. Choose another.";
+  if (isReserved(name)) return "This name is reserved. Choose another.";
   return null;
 }
 
