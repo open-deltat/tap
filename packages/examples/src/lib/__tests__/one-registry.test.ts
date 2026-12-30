@@ -9,6 +9,7 @@ import { tmpPath } from "./meeting-fixtures";
 process.env.PUBLIC_BOOKABLES_PATH = tmpPath(`one-registry-${crypto.randomUUID()}`);
 process.env.MEETING_REQUESTS_PATH = tmpPath(`one-meetings-${crypto.randomUUID()}`);
 process.env.BOOKING_PASSES_PATH = tmpPath(`one-passes-${crypto.randomUUID()}`);
+process.env.OPEN_HOLDS_PATH = tmpPath(`one-open-holds-${crypto.randomUUID()}`);
 
 test("a second evaluation of the registry module shares the one registry, so it sees what the first wrote", async () => {
   const first = await import("../public-registry");
@@ -29,4 +30,10 @@ test("the booking-pass service is one per process too, so a second graph cannot 
   const first = await import("../booking-passes-live");
   const second = await import("../booking-passes-live.ts?second-module-graph");
   expect(second.bookingPasses).toBe(first.bookingPasses);
+});
+
+test("the record of open holds is one per process too, so two graphs never give an account twice its limit", async () => {
+  const first = await import("../open-holds-live");
+  const second = await import("../open-holds-live.ts?second-module-graph");
+  expect(second.openHolds).toBe(first.openHolds);
 });

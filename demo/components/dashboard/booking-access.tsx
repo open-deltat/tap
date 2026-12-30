@@ -7,7 +7,8 @@ import { setRequireLoginToBook } from "@open-deltat/examples/actions/my-bookable
 // Who may BOOK. The schedule itself is always public to read, so a calendar is never a locked page;
 // this gates only the write. Default on: an account makes every booking attributable (a no-show has
 // someone to follow up with) and is the platform's main organic sign-up path.
-export function BookingAccess({ id, initial }: { id: string; initial: boolean }) {
+// A calendar with a price always asks (`needsAccount`), so there the switch is on and cannot be moved.
+export function BookingAccess({ id, initial, paid }: { id: string; initial: boolean; paid: boolean }) {
   const [required, setRequired] = useState(initial);
   const [pending, start] = useTransition();
 
@@ -27,19 +28,20 @@ export function BookingAccess({ id, initial }: { id: string; initial: boolean })
 
   return (
     <div className="flex flex-col gap-3">
-      <label className="flex cursor-pointer items-start gap-3">
+      <label className={`flex items-start gap-3 ${paid ? "" : "cursor-pointer"}`}>
         <input
           type="checkbox"
-          checked={required}
-          disabled={pending}
+          checked={required || paid}
+          disabled={pending || paid}
           onChange={(e) => toggle(e.target.checked)}
           className="accent-primary mt-0.5 size-4"
         />
         <span className="flex flex-col gap-0.5">
           <span className="text-sm font-medium">Require sign-in to book</span>
           <span className="text-muted-foreground text-xs">
-            Anyone can always see the schedule. With this on, booking a slot asks the visitor to sign
-            in first, so every booking has a real account behind it.
+            {paid
+              ? "This calendar has a price, so visitors always sign in to book. Anyone can still see the schedule."
+              : "Anyone can always see the schedule. With this on, booking a slot asks the visitor to sign in first, so every booking has a real account behind it."}
           </span>
         </span>
       </label>

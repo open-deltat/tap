@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { commitHold } from "../bookable-service";
+import { commitHold, holdSlot, type HoldDeps } from "../bookable-service";
 import { isOpaqueRef, type BookingDetailsStore } from "../booking-details";
-import { MIN, OWNER, T, setupMeetings } from "./meeting-fixtures";
+import { ANNA, MIN, OWNER, T, setupMeetings } from "./meeting-fixtures";
 import { GUEST, setupPasses } from "./pass-fixtures";
 
 // Every path that books a real person's calendar used to write their name into the kernel label.
@@ -27,6 +27,7 @@ describe("meeting requests", () => {
     expectNoPersonIn(state.bookings.map((b) => b.label));
     expect(await details.get(approved.value.decision.bookingId)).toMatchObject({
       calendarId: "cal1",
+      account: ANNA,
       name: "Anna Example",
       email: "anna@example.com",
       note: "About the lease",
@@ -44,7 +45,7 @@ describe("booking passes", () => {
     const booked = await passes.book({ token, caller: GUEST, holdId: held.value.holdId, bookedBy: "Gina Guest", note: "Bring the forms" });
     if (!booked.ok) throw new Error(booked.error);
     expectNoPersonIn(state.bookings.map((b) => b.label));
-    expect(await details.get(booked.value.bookingId)).toMatchObject({ name: "Gina Guest", email: null, note: "Bring the forms", source: "pass" });
+    expect(await details.get(booked.value.bookingId)).toMatchObject({ account: GUEST, name: "Gina Guest", email: null, note: "Bring the forms", source: "pass" });
   });
 
   test("the owner's pass list still says who booked, read from booking-details", async () => {
@@ -60,19 +61,23 @@ describe("booking passes", () => {
 });
 
 describe("the public booking page", () => {
-  async function webSetup(details?: BookingDetailsStore) {
-    const meetings = setupMeetings({ mode: "instant" });
-    const hold = await meetings.dt.holds.place({ resourceId: "cal1", start: T, end: T + 30 * MIN, expiresAt: T });
-    const deps = { dt: meetings.dt, registry: meetings.registry, details: details ?? meetings.details };
-    return { ...meetings, hold, deps };
-  }
+  const holdAt = async (deps: HoldDeps, start: number) => {
+    const held = await holdSlot(deps, "cal1", start, start + 30 * MIN, ANNA);
+    if (!held.ok) throw new Error(held.error);
+    return held.value.holdId;
+  };
 
-  test("confirming books an opaque label and writes the name and email app-side", async () => {
-    const { deps, hold, state, details } = await webSetup();
-    const booked = await commitHold(deps, "cal1", hold.id, "Wendy Web", "wendy@example.com");
+  test("confirming books an opaque label and writes the account, name and email app-side", async () => {
+    const deps = setupMeetings({ mode: "instant" });
+    const booked = await commitHold(deps, "cal1", await holdAt(deps, T), "Wendy Web", "wendy@example.com", ANNA);
     if (!booked.ok) throw new Error(booked.error);
-    expectNoPersonIn(state.bookings.map((b) => b.label));
-    expect(await details.get(booked.value.bookingId)).toMatchObject({ name: "Wendy Web", email: "wendy@example.com", source: "web" });
+    expectNoPersonIn(deps.state.bookings.map((b) => b.label));
+    expect(await deps.details.get(booked.value.bookingId)).toMatchObject({
+      account: ANNA,
+      name: "Wendy Web",
+      email: "wendy@example.com",
+      source: "web",
+    });
   });
 
   test("the details are written after the kernel booking, and not at all when the kernel refuses", async () => {
@@ -85,20 +90,18 @@ describe("the public booking page", () => {
         return meetings.details.put(d);
       },
     };
-    const deps = { dt: meetings.dt, registry: meetings.registry, details: spy };
-    const first = await meetings.dt.holds.place({ resourceId: "cal1", start: T, end: T + 30 * MIN, expiresAt: T });
-    expect((await commitHold(deps, "cal1", first.id, "Wendy Web", null)).ok).toBe(true);
+    const deps = { ...meetings, details: spy };
+    expect((await commitHold(deps, "cal1", await holdAt(deps, T), "Wendy Web", null, ANNA)).ok).toBe(true);
     expect(seenAtPut).toEqual([true]);
 
     meetings.state.commitFails = true;
-    const second = await meetings.dt.holds.place({ resourceId: "cal1", start: T + 60 * MIN, end: T + 90 * MIN, expiresAt: T });
-    expect((await commitHold(deps, "cal1", second.id, "Wendy Web", null)).ok).toBe(false);
+    expect((await commitHold(deps, "cal1", await holdAt(deps, T + 60 * MIN), "Wendy Web", null, ANNA)).ok).toBe(false);
     expect(seenAtPut).toEqual([true]);
   });
 
   test("an email that is not one is refused before anything is booked", async () => {
-    const { deps, hold, state } = await webSetup();
-    expect((await commitHold(deps, "cal1", hold.id, "Wendy Web", "not an email")).ok).toBe(false);
-    expect(state.bookings).toEqual([]);
+    const deps = setupMeetings({ mode: "instant" });
+    expect((await commitHold(deps, "cal1", await holdAt(deps, T), "Wendy Web", "not an email", ANNA)).ok).toBe(false);
+    expect(deps.state.bookings).toEqual([]);
   });
 });

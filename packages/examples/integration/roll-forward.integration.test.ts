@@ -17,6 +17,7 @@ import { DeltaT } from "@open-deltat/client";
 import { openBookableRegistry } from "../src/lib/public-bookables";
 import { createOwnedCalendar, rollOpenHours, saveAvailability } from "../src/lib/owned-calendar-service";
 import { holdSlot, listSlots } from "../src/lib/bookable-service";
+import { openOpenHolds } from "../src/lib/open-holds";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
 const enabled = PORT_ENV !== undefined && PORT_ENV !== "";
@@ -64,7 +65,8 @@ describe("the open-hours roll-forward against a live deltat", () => {
     expect(slots.length).toBeGreaterThan(0);
     const first = slots[0];
     if (!first) throw new Error("no slot after the roll");
-    const held = await holdSlot({ dt, registry }, id, first.start, first.start + 30 * 60_000);
+    const openHolds = openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
+    const held = await holdSlot({ dt, registry, openHolds }, id, first.start, first.start + 30 * 60_000, OWNER);
     expect(held.ok).toBe(true);
   });
 });

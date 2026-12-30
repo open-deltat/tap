@@ -7,6 +7,7 @@ import { openMeetingRequestStore, type RequestContact } from "../meeting-request
 import { createMeetingService } from "../meeting-request-service";
 import type { OwnerNotice } from "../notify";
 import { openBookingDetailsStore } from "../booking-details";
+import { openOpenHolds } from "../open-holds";
 
 // Shared by the meeting-request tests: a calendar that takes requests, a fake deltat that records
 // what the service did to it, and a clock the test moves.
@@ -130,10 +131,10 @@ export function fakeDeltaT() {
           .map((s) => ({ start: Math.max(s.start, start), end: Math.min(s.end, end) })),
     },
     holds: {
-      place: async (h: { start: number; end: number; expiresAt: number }) => {
+      place: async (h: { id?: string; start: number; end: number; expiresAt: number }) => {
         await pause();
         if (state.holdFails) throw Object.assign(new Error("span is already allocated"), { code: "40001" });
-        const id = `hold${state.holds.length + 1}`;
+        const id = h.id ?? `hold${state.holds.length + 1}`;
         state.holds.push(id);
         state.placed.push({ id, start: h.start, end: h.end, expiresAt: h.expiresAt });
         return { id, expiresAt: h.expiresAt };
@@ -212,5 +213,6 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   });
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
-  return { registry, store, service, state, notices, clock, dt, ask, details };
+  const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
+  return { registry, store, service, state, notices, clock, dt, ask, details, openHolds };
 }

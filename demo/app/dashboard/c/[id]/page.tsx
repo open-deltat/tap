@@ -114,7 +114,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Who can book</h3>
-            <BookingAccess id={id} initial={record.requireLoginToBook} />
+            <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
           </div>
           <p className="text-muted-foreground border-t pt-6 text-sm">
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your

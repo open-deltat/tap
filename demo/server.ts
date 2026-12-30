@@ -10,6 +10,7 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -110,10 +111,11 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
         throw new Error("Sign in to book this time.");
       }
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry },
+        { dt: state.client, registry: publicRegistry, openHolds },
         msg.resourceId,
         msg.start,
-        msg.end
+        msg.end,
+        null
       );
       if (!held.ok) throw new Error(held.error);
       state.holdId = held.value.holdId;
@@ -144,10 +146,12 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds },
         state.resourceId,
         holdId,
-        msg.label ?? ""
+        msg.label ?? "",
+        null,
+        null
       );
       if (!result.ok) {
         ws.send(JSON.stringify({ type: "error", message: result.error }));

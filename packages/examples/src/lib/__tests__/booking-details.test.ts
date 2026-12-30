@@ -11,6 +11,7 @@ const NOW = Date.UTC(2036, 0, 5, 8);
 const row = (over: Partial<BookingDetails> = {}): BookingDetails => ({
   bookingId: "b1",
   calendarId: "cal1",
+  account: "https://issuer.test#anna",
   name: "Anna Example",
   email: "anna@example.com",
   note: null,
@@ -28,6 +29,13 @@ describe("the booking-details store", () => {
     const reopened = openBookingDetailsStore(path, { now: () => NOW });
     expect(await reopened.get("b1")).toEqual(row());
     expect((await reopened.forCalendar("cal1")).map((d) => d.bookingId)).toEqual(["b1"]);
+  });
+
+  test("a row written before bookings had an account is kept, and belongs to nobody", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const { account: _, ...old } = row();
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [old] }));
+    expect(await openBookingDetailsStore(path, { now: () => NOW }).get("b1")).toEqual(row({ account: null }));
   });
 
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {

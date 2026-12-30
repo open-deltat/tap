@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Clock, Loader2, Save, Tag } from "lucide-react";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
@@ -32,6 +33,7 @@ export function AvailabilityEditor({
   const [slotMinutes, setSlotMinutes] = useState(initialSlotMinutes);
   const [price, setPrice] = useState(initialPriceCents === null ? "" : (initialPriceCents / 100).toString());
   const [pending, start] = useTransition();
+  const router = useRouter();
 
   const save = () => {
     const trimmed = price.trim().replace(",", ".");
@@ -42,8 +44,13 @@ export function AvailabilityEditor({
     const priceCents = trimmed === "" ? null : Math.round(Number(trimmed) * 100);
     start(async () => {
       const result = await saveCalendarAvailability(id, { week, slotMinutes, priceCents, currency });
-      if (result.ok) toast.success("Availability saved.");
-      else toast.error(result.error);
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Availability saved.");
+      // The price also decides who can book, which the settings tab shows.
+      router.refresh();
     });
   };
 

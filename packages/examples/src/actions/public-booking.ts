@@ -4,6 +4,7 @@ import type { AvailabilitySlot } from "@open-deltat/client";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { openHolds } from "../lib/open-holds-live";
 import type { BookingWithWho } from "../lib/booking-details";
 import * as service from "../lib/bookable-service";
 import type { Outcome } from "../lib/bookable-service";
@@ -16,12 +17,11 @@ import { ReleaseHoldInput } from "../lib/hold-release";
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds };
 
 const HOUR_MS = 3_600_000;
 
 const holdBudget = createHoldBudget();
-const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -61,14 +61,14 @@ export async function holdPublicSlot(
   const person = await getSessionPrincipal();
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
-  if (service.holdNeedsSignIn(publicRegistry.get(id), person !== null)) return SIGN_IN_REQUIRED;
+  if (service.holdNeedsSignIn(publicRegistry.get(id), person !== null)) return service.SIGN_IN_REQUIRED;
   const verdict = holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() });
   // Where sign-in is not set up, asking for it would lead nowhere.
-  if (verdict === "sign-in" && authEnabled()) return SIGN_IN_REQUIRED;
+  if (verdict === "sign-in" && authEnabled()) return service.SIGN_IN_REQUIRED;
   if (verdict !== "allowed") {
     return { ok: false, error: "Too many holds just now. Try again later." };
   }
-  return service.holdSlot(deps, id, start, end);
+  return service.holdSlot(deps, id, start, end, person?.principalId ?? null);
 }
 
 export async function commitPublicHold(
@@ -77,7 +77,7 @@ export async function commitPublicHold(
   bookedBy: string,
   email: string | null = null
 ): Promise<Outcome<{ bookingId: string }>> {
-  return service.commitHold(deps, id, holdId, bookedBy, email);
+  return service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
 }
 
 /**
