@@ -36,6 +36,12 @@ export type CounterOffer = {
    * never as "no time available".
    */
   schedule: "known" | "unscheduled";
+  /**
+   * What takes up the requested time. A hold runs out, so the time may open again; a booking stays.
+   * With `"hold"`, `alternatives` can be empty: nothing else is free nearby, but waiting may help.
+   * Absent when nothing takes it up (closed hours) and from a deltat up to 0.5.0.
+   */
+  blockedBy?: "hold" | "booking";
   alternatives: { start: number; end: number }[];
 };
 
@@ -109,6 +115,7 @@ export function counterOffer(err: unknown): CounterOffer | null {
     ...(typeof body.resource_id === "string" ? { resourceId: body.resource_id } : {}),
     requested,
     schedule,
+    ...(body.blocked_by === "hold" || body.blocked_by === "booking" ? { blockedBy: body.blocked_by } : {}),
     alternatives,
   };
 }

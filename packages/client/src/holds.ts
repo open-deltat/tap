@@ -4,6 +4,9 @@ import { MAX_IN_CLAUSE_IDS, chunk } from "./chunk.js";
 import type { Hold } from "./types.js";
 import { valuesOf } from "./values.js";
 
+/** A hold to place. `id` is made here when left out. */
+export type NewHold = Omit<Hold, "id"> & { id?: string };
+
 export class Holds {
   constructor(private readonly sql: Sql) {}
 
@@ -18,8 +21,12 @@ export class Holds {
    * {@link get} and trust the server's `expiresAt`; a far-future request silently comes back as
    * now plus the cap. A hold that must outlive the cap has to be re-placed or renewed before it
    * expires.
+   *
+   * Pass an `id` (a ULID) you have already stored if you need to survive a lost answer: send the same
+   * call again, and SQLSTATE 23505 means the first one arrived. Whatever the second answer is, `find`
+   * the hold and check its `expiresAt`, since it may have run out while you were waiting.
    */
-  async place(opts: Omit<Hold, "id">): Promise<Hold> {
+  async place(opts: NewHold): Promise<Hold> {
     const [hold] = await this.placeMany([opts]);
     return hold;
   }
@@ -32,9 +39,9 @@ export class Holds {
    * them. That is why this is not chunked like the reads, and why a refused kit leaves nothing held.
    * The same expiry rule as {@link place} applies to every hold.
    */
-  async placeMany(requests: readonly Omit<Hold, "id">[]): Promise<Hold[]> {
+  async placeMany(requests: readonly NewHold[]): Promise<Hold[]> {
     if (requests.length === 0) return [];
-    const holds = requests.map((r) => ({ id: ulid(), ...r }));
+    const holds = requests.map((r) => ({ ...r, id: r.id ?? ulid() }));
     const { list, params } = valuesOf(holds.map((h) => [h.id, h.resourceId, h.start, h.end, h.expiresAt]));
     await this.sql.unsafe(`INSERT INTO holds (id, resource_id, start, "end", expires_at) VALUES ${list}`, params);
     return holds;
@@ -46,9 +53,14 @@ export class Holds {
    * span in between; this replaces the old two-step of releasing the hold and re-inserting a
    * booking, which left a window where the holder could lose the very slot the hold protected.
    * Rejects if the hold is unknown, already released, or expired (place a new hold and retry).
+   *
+   * If the answer was lost, send the same call again with the same `bookingId` (a ULID you stored
+   * before the first one). SQLSTATE 42704 then means the hold is gone, because the first call booked
+   * it or because it ran out, and `bookings.find(bookingId)` tells which. No other refusal settles
+   * it, and neither does looking without sending again: the first call may still be on its way.
    */
-  async commit(holdId: string, opts?: { label?: string }): Promise<{ bookingId: string }> {
-    const bookingId = ulid();
+  async commit(holdId: string, opts?: { label?: string; bookingId?: string }): Promise<{ bookingId: string }> {
+    const bookingId = opts?.bookingId ?? ulid();
     const label = opts?.label;
 
     if (label != null) {
@@ -67,12 +79,19 @@ export class Holds {
    * and span, and `label` applies to every one. One INSERT for the same reason as
    * {@link placeMany}, and the server writes it as one record, so even a crash keeps every booking
    * or none. Rejects, booking nothing, if any hold is unknown, released, expired, or lost its span.
-   * `bookingIds` come back in the order of `holdIds`.
+   * `bookingIds` come back in the order of `holdIds`; pass your own, one per hold in that order, for
+   * the reason given at {@link commit}. Finding any one of them means all were booked.
    */
-  async commitMany(holdIds: readonly string[], opts?: { label?: string }): Promise<{ bookingIds: string[] }> {
+  async commitMany(
+    holdIds: readonly string[],
+    opts?: { label?: string; bookingIds?: readonly string[] }
+  ): Promise<{ bookingIds: string[] }> {
+    if (opts?.bookingIds && opts.bookingIds.length !== holdIds.length) {
+      throw new Error(`commitMany got ${opts.bookingIds.length} booking ids for ${holdIds.length} holds`);
+    }
     if (holdIds.length === 0) return { bookingIds: [] };
     const label = opts?.label;
-    const bookingIds = holdIds.map(() => ulid());
+    const bookingIds = opts?.bookingIds ? [...opts.bookingIds] : holdIds.map(() => ulid());
     const { list, params } = valuesOf(
       holdIds.map((holdId, i) => (label != null ? [bookingIds[i], holdId, label] : [bookingIds[i], holdId]))
     );
@@ -84,6 +103,15 @@ export class Holds {
   /** Release a hold by id before it expires. Expiry is otherwise automatic via the server reaper. */
   async release(id: string): Promise<void> {
     await this.sql`DELETE FROM holds WHERE id = ${id}`;
+  }
+
+  /**
+   * One hold by its id, or null if there is none: never placed, released, committed or expired and
+   * swept. Needs a deltat newer than 0.5.0; an older one refuses the read with SQLSTATE 42601.
+   */
+  async find(id: string): Promise<Hold | null> {
+    const [row] = await this.sql`SELECT * FROM holds WHERE id = ${id}`;
+    return row ? mapHold(row) : null;
   }
 
   /**

@@ -4,6 +4,7 @@ export { Resources } from "./resources.js";
 export { Rules } from "./rules.js";
 export { Bookings } from "./bookings.js";
 export { Holds } from "./holds.js";
+export type { NewHold } from "./holds.js";
 export { Availability } from "./availability.js";
 export { Events } from "./events.js";
 export type { WatchOptions } from "./events.js";

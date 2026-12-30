@@ -15,7 +15,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { ulid } from "ulid";
-import { DeltaT } from "../src/index.js";
+import { classifyRefusal, counterOffer, DeltaT, sqlstateOf } from "../src/index.js";
 import { MAX_IN_CLAUSE_IDS } from "../src/chunk.js";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -89,12 +89,26 @@ async function probeKits(): Promise<Probe> {
   }
 }
 
+/**
+ * Reading a hold or booking by its id. The release after 0.5.0 also refuses a commit the moment its
+ * hold runs out and names the blocker in a refusal, so this one probe stands for all three.
+ */
+async function probeFindById(): Promise<Probe> {
+  try {
+    await client().holds.find(ulid());
+    return { supported: true };
+  } catch (err) {
+    return { supported: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // Top-level await: probes run before test collection so skips register as real skips. A dead or
 // wrong port fails here, failing the whole file, so the suite can never green against no server.
 const commitHold: Probe = enabled
   ? await probeCommitHold()
   : { supported: false, reason: "suite disabled" };
 const kits: Probe = enabled ? await probeKits() : { supported: false, reason: "suite disabled" };
+const findById: Probe = enabled ? await probeFindById() : { supported: false, reason: "suite disabled" };
 
 if (!enabled) {
   console.log("integration: DELTAT_INTEGRATION_PORT not set; skipping the live-server contract suite");
@@ -104,6 +118,9 @@ if (!enabled) {
   }
   if (!kits.supported) {
     console.log(`integration: server lacks kits (${kits.reason}); skipping kit tests`);
+  }
+  if (!findById.supported) {
+    console.log(`integration: server lacks reads by id (${findById.reason}); skipping lost-answer tests`);
   }
 }
 
@@ -386,6 +403,61 @@ describe.skipIf(!enabled || !kits.supported)("kits", () => {
     ]);
     expect(await c.holds.get(body)).toEqual([]);
     await expect(c.holds.commitMany(held.map((h) => h.id))).rejects.toThrow();
+  });
+});
+
+/** The SQLSTATE a call was refused with, or null if it went through. */
+const refusedWith = (call: Promise<unknown>) => call.then(() => null, sqlstateOf);
+
+// The first call's answer is thrown away, as a dropped connection would, and the call is repeated.
+describe.skipIf(!enabled || !findById.supported)("a lost answer", () => {
+  const span = { start: T0, end: T0 + HOUR };
+
+  test("placing or creating again with the same id is refused as a reused id, never done twice", async () => {
+    const c = client();
+    const [held, booked] = [await openResource(), await openResource()];
+    const place = () => c.holds.place({ id: holdId, resourceId: held, ...span, expiresAt: Date.now() + HOLD_TTL });
+    const create = () => c.bookings.create([{ id: bookingId, resourceId: booked, ...span }]);
+    const [holdId, bookingId] = [ulid(), ulid()];
+
+    await Promise.all([place(), create()]);
+    expect(await refusedWith(place())).toBe("23505");
+    expect(await refusedWith(create())).toBe("23505");
+    expect((await c.holds.get(held)).map((h) => h.id)).toEqual([holdId]);
+    expect((await c.bookings.get(booked)).map((b) => b.id)).toEqual([bookingId]);
+  });
+
+  test("a repeated commit is refused, and the booking id tells booked from run out", async () => {
+    const c = client();
+    const resourceId = await openResource();
+    const bookingId = ulid();
+    const hold = await c.holds.place({ resourceId, ...span, expiresAt: Date.now() + HOLD_TTL });
+
+    await c.holds.commit(hold.id, { bookingId });
+    expect(await refusedWith(c.holds.commit(hold.id, { bookingId }))).toBe("42704");
+    expect(await c.bookings.find(bookingId)).toEqual({ id: bookingId, resourceId, ...span, label: null });
+    expect(await c.holds.find(hold.id)).toBeNull();
+
+    const short = await c.holds.place({ resourceId, start: T0 + HOUR, end: T0 + 2 * HOUR, expiresAt: Date.now() + 1 });
+    await Bun.sleep(20);
+    const never = ulid();
+    const refusal = await c.holds.commit(short.id, { bookingId: never }).then(() => null, classifyRefusal);
+    expect(refusal?.code).toBe("EXPIRED");
+    expect(await c.bookings.find(never)).toBeNull();
+  });
+});
+
+describe.skipIf(!enabled || !findById.supported)("what is in the way", () => {
+  test("a refusal names a hold or a booking", async () => {
+    const c = client();
+    const resourceId = await openResource();
+    await c.holds.place({ resourceId, start: T0, end: T0 + HOUR, expiresAt: Date.now() + HOLD_TTL });
+    await c.bookings.create([{ resourceId, start: T0 + HOUR, end: T0 + 2 * HOUR }]);
+    const blockedBy = (start: number) =>
+      c.bookings.create([{ resourceId, start, end: start + HOUR }]).then(() => null, (err) => counterOffer(err)?.blockedBy);
+
+    expect(await blockedBy(T0)).toBe("hold");
+    expect(await blockedBy(T0 + HOUR)).toBe("booking");
   });
 });
 

@@ -67,6 +67,37 @@ for, so read the hold back with `holds.get` when you need the effective expiry (
 renewal logic). A hold that must outlive the cap has to be re-placed or renewed before it expires.
 `commit` rejects if the hold is unknown, already released, or expired; place a new hold and retry.
 
+### When the answer never arrives
+
+A connection can drop after the server booked and before you heard. Make the id yourself, store it, and
+send the same call again with the same id. Do not only look the booking up: the first call may still be
+on its way, so "not there" is no answer until the second call has been.
+
+```ts
+const bookingId = ulid(); // store this before the next line
+const commit = () => dt.holds.commit(hold.id, { bookingId });
+
+await commit()
+  .catch(commit)
+  .catch(async (err) => {
+    // 42704: the hold is gone, because the first call booked it or because it ran out.
+    if (sqlstateOf(err) !== "42704" || !(await dt.bookings.find(bookingId))) throw err;
+  });
+```
+
+If this throws with SQLSTATE 42704, nothing was booked. Any other error leaves it open: keep the id and
+try again before you book another time. In the few milliseconds before a booking is on the server's
+disk, `find` shows it already, and a server crash right then still loses it.
+
+`holds.place`, `holds.placeMany` and `bookings.create` take ids too. When you send one of them again,
+SQLSTATE 23505 means the first call arrived. Read every id back with `find` then: a hold may have run
+out in the meantime, and a server crash can keep part of a batch. `holds.commitMany` is kept whole or
+not at all, so finding one of its bookings is enough. If the second call is refused because someone else
+has the time, a first call that is only late can still go through once that time opens again, so look for
+its id before you count on having one booking.
+
+`find` needs a deltat newer than 0.5.0.
+
 ## API
 
 - **`resources`**: hierarchical create/update/delete/get
