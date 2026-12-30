@@ -70,15 +70,17 @@ export async function holdPublicSlot(
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
   if (ids.some((id) => service.holdNeedsSignIn(publicRegistry.get(id), person !== null))) return service.SIGN_IN_REQUIRED;
-  const verdict = service.ownsAll(publicRegistry, ids, person?.principalId ?? null)
-    ? "allowed"
-    : holdBudget(person ? { principalId: person.principalId } : { address: await callerIp() }, ids.length);
+  const caller = person ? { principalId: person.principalId } : { address: await callerIp() };
+  const counted = service.ownsAll(publicRegistry, ids, person?.principalId ?? null) ? null : caller;
+  const verdict = counted ? holdBudget.ask(counted, ids.length) : "allowed";
   // Where sign-in is not set up, asking for it would lead nowhere.
   if (verdict === "sign-in" && authEnabled()) return service.SIGN_IN_REQUIRED;
   if (verdict !== "allowed") {
     return { ok: false, error: "Too many holds just now. Try again later." };
   }
-  return service.holdTogether(deps, ids, start, end, person?.principalId ?? null);
+  const held = await service.holdTogether(deps, ids, start, end, person?.principalId ?? null);
+  if (counted && !held.ok) holdBudget.refused(counted, ids.length);
+  return held;
 }
 
 export async function commitPublicHold(

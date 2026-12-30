@@ -124,7 +124,7 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
         throw new Error("Sign in to book this time.");
       }
-      if (holdBudget({ address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
+      if (holdBudget.ask({ address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
         { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         msg.resourceId,

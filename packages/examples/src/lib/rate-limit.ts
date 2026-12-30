@@ -13,10 +13,11 @@ export interface RateLimiter {
   /** `cost` is how much of the limit this takes. What is refused takes nothing. */
   check(key: string, cost?: number): RateLimitVerdict;
   /**
-   * Takes one counted check back. A limit on failures counts the try before its outcome is known,
-   * or a hundred sent at once would all pass, and gives it back when it succeeds.
+   * Takes a counted check back, or as much of it as `cost` says. A limit on failures counts the try
+   * before its outcome is known, or a hundred sent at once would all pass, and gives it back when it
+   * succeeds.
    */
-  forgive(key: string): void;
+  forgive(key: string, cost?: number): void;
   /** Live window count. Exists so the pruning behaviour is testable rather than assumed. */
   size(): number;
 }
@@ -61,9 +62,9 @@ export function createRateLimiter(opts: {
       return { allowed: false, retryAfterMs: window.start + windowMs - at };
     },
 
-    forgive(key: string): void {
+    forgive(key: string, cost = 1): void {
       const window = windows.get(key);
-      if (window && window.count > 0) window.count -= 1;
+      if (window) window.count = Math.max(0, window.count - cost);
     },
 
     size(): number {

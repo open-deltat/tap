@@ -11,7 +11,7 @@ import {
   type Outcome,
 } from "./bookable-service";
 import type { GuestNotes } from "./guest-mail";
-import type { HoldCaller, HoldVerdict } from "./hold-budget";
+import type { HoldBudget } from "./hold-budget";
 import { formatMoney } from "./money";
 import { cancelMyBooking,listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { timesIn, wholeDay } from "./offered-times";
@@ -30,7 +30,7 @@ export interface DirectBookingDeps extends HoldDeps {
   cancelling: MyBookingsDeps["cancelling"];
   notify: MyBookingsDeps["notify"];
   mail: GuestNotes;
-  holdBudget: (caller: HoldCaller, seats: number) => HoldVerdict;
+  holdBudget: HoldBudget;
   /** The site's address, for the page a payment comes back to. Null where there is none, and then nothing is paid here. */
   bookingBase: string | null;
   now: () => number;
@@ -120,10 +120,14 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       const ids = calendar.floor ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
       const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
       if (rose) return fail(rose);
-      if (!ownsAll(registry, ids, account) && deps.holdBudget({ principalId: account }, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
+      const counted = ownsAll(registry, ids, account) ? null : { principalId: account };
+      if (counted && deps.holdBudget.ask(counted, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
       const end = start + calendar.slotMinutes * 60_000;
       const held = await holdTogether(deps, ids, start, end, account);
-      if (!held.ok) return held;
+      if (!held.ok) {
+        if (counted) deps.holdBudget.refused(counted, ids.length);
+        return held;
+      }
       return {
         ok: true,
         value: {
