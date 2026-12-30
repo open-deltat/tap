@@ -5,6 +5,7 @@ import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import type { Entry } from "./database";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
+import { Handover, type HandedOver, type HandoverStep } from "./handover";
 import { isListing, type Listing } from "./listings";
 import { listFile } from "./move-files";
 import { sharedRows } from "./shared-rows";
@@ -59,8 +60,8 @@ export interface BookableRecord {
    */
   readonly partOf: string | null;
   /**
-   * Set while a calendar brought over from elsewhere (lib/import) is not yet the one people book on.
-   * It has no open hours in deltat then, and every hold on it is given back (closing.ts).
+   * Set while a calendar brought over from elsewhere (lib/import) or made for somebody else
+   * (handover-service.ts) is not yet the one people book on. It has no open hours in deltat then, and every hold on it is given back (closing.ts).
    */
   readonly notOpenYet: NotOpenYet | null;
 }
@@ -69,12 +70,14 @@ export type NotOpenYet =
   /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
   | "loading"
   /** Its old calendar takes the bookings until the owner switches over. */
-  | "old calendar";
+  | "old calendar"
+  /** It was made for somebody else, and opens when they have it and say so. */
+  | "prepared";
 
 /** What cannot be read keeps the calendar closed: opening it by mistake sells times that are taken. */
 function readNotOpenYet(stored: unknown): NotOpenYet | null {
   if (stored === undefined || stored === null) return null;
-  return stored === "loading" ? "loading" : "old calendar";
+  return stored === "loading" || stored === "prepared" ? stored : "old calendar";
 }
 
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
@@ -124,6 +127,8 @@ interface StoredRecord
   readonly listing?: unknown;
   /** Read by readNotOpenYet, which never takes something odd for "open". */
   readonly notOpenYet?: unknown;
+  /** Read by handedOver. A link this version cannot read does not work. */
+  readonly handover?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
   /**
@@ -191,6 +196,16 @@ export interface BookableRegistry {
   nextFloorRevision(id: string): number;
   /** How many tables and seats are on plans: this owner's, and everybody's. */
   floorItems(owner: string): { owned: number; all: number };
+  /** How far handing a calendar over has got (handover-service.ts). Never sent to a client. Undefined for one without an owner. */
+  handedOver(id: string): HandedOver | undefined;
+  /** The calendar that a link with this code was made for, while it is offered or once it was taken with it. */
+  byClaimCode(code: string): HandedOver | undefined;
+  /**
+   * Take one step in handing a calendar over, in the one write that changes its owner. `step` decides
+   * from how it stands at that moment, also when another process is at it, and null changes nothing.
+   * What it changes in other stores of the same database is done with it, or none of it.
+   */
+  handOver(id: string, step: (now: HandedOver) => HandoverStep | null): BookableRecord | null;
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
   unregisterOwned(id: string, owner: string): boolean;
   /** The record if this key owns it, otherwise undefined. The single authorization point. */
@@ -257,6 +272,7 @@ function toPublic({
   keyHash: _keyHash,
   owner: _owner,
   removedFloorRevision: _removedFloorRevision,
+  handover: _handover,
   priceCents,
   currency,
   week,
@@ -282,6 +298,10 @@ function toPublic({
     partOf: null,
     notOpenYet: readNotOpenYet(notOpenYet),
   };
+}
+
+function handedOver(stored: StoredRecord): HandedOver | undefined {
+  return stored.owner === undefined ? undefined : { record: toPublic(stored), owner: stored.owner, handover: Handover.safeParse(stored.handover).data ?? null };
 }
 
 /** One table or seat of a calendar, as something to book. */
@@ -447,6 +467,35 @@ export function openBookableRegistry(
       };
       write(id, updated);
       return toPublic(updated);
+    },
+
+    handedOver(id) {
+      const record = records.get(id);
+      return record && handedOver(record);
+    },
+
+    byClaimCode(code) {
+      const hash = hashManageKey(code);
+      return [...records.values()].filter((r) => r.handover !== undefined).map(handedOver).find((h) => h?.handover && "hash" in h.handover && h.handover.hash === hash);
+    },
+
+    handOver(id, step) {
+      if (!records.has(id)) return null;
+      return shared.inOneGo(() => {
+        const record = records.get(id);
+        const now = record && handedOver(record);
+        const next = now && step(now);
+        if (!record || !next) return null;
+        const updated: StoredRecord = {
+          ...record,
+          handover: next.handover ?? undefined,
+          ...(next.notOpenYet !== undefined && { notOpenYet: next.notOpenYet }),
+          // The old secret link works no more either: this key is nobody's.
+          ...(next.owner !== undefined && { owner: next.owner, keyHash: hashManageKey(mintManageKey()) }),
+        };
+        write(id, updated);
+        return toPublic(updated);
+      });
     },
 
     unregisterOwned(id, owner) {
