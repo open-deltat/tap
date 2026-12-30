@@ -8,6 +8,7 @@ import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
 import { sharedRows } from "./shared-rows";
+import { temporaryName } from "./temporary-name";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -225,6 +226,19 @@ function isStoredRecord(value: unknown): value is StoredRecord {
   );
 }
 
+/**
+ * In the file, the hours of one that is not open yet have another name. A version from before imports
+ * ignores `notOpenYet`, and would write open hours for any calendar that has some: put back on such a
+ * version, the site keeps these closed.
+ */
+type AtRest = StoredRecord & { readonly weekOnceOpen?: WeekHours };
+const atRest = (record: StoredRecord): AtRest => {
+  if (readNotOpenYet(record.notOpenYet) === null) return record;
+  const { week, ...others } = record;
+  return { ...others, weekOnceOpen: week };
+};
+const fromRest = ({ weekOnceOpen, ...record }: AtRest): StoredRecord => (weekOnceOpen ? { ...record, week: record.week ?? weekOnceOpen } : record);
+
 /** Null where there is nothing that can be read. */
 function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> | null {
   try {
@@ -239,6 +253,7 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
     return new Map(
       records
         .filter(isStoredRecord)
+        .map(fromRest)
         .map((r) => {
           const floor = readFloorPlan(r.floor) ?? undefined;
           if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
@@ -345,8 +360,8 @@ export function openBookableRegistry(
     dropIndexes();
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    const file: RegistryFile = { version: 1, records: [...next.values()] };
+    const tmp = temporaryName(path);
+    const file: RegistryFile = { version: 1, records: [...next.values()].map(atRest) };
     writeFileSync(tmp, JSON.stringify(file));
     renameSync(tmp, path);
     shared.wrote(next);

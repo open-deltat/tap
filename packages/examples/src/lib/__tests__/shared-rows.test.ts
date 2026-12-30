@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { openBookingDetailsStore, type BookingDetails } from "../booking-details";
 import { openBookableRegistry } from "../public-bookables";
 import { BEN, OWNER, tmpPath } from "./meeting-fixtures";
@@ -28,6 +28,20 @@ test("the same for who booked", async () => {
   await newer.put(booking("b2"));
   await older.put(booking("b3"));
   expect((await newer.forCalendar("c1")).map((d) => d.bookingId).sort()).toEqual(["b1", "b2", "b3"]);
+});
+
+test("a calendar that is not open yet has no hours in the file: a version from before imports would open it", () => {
+  const path = tmpPath(`registry_${crypto.randomUUID()}`);
+  const week = { 1: [{ start: "09:00", end: "17:00" }] };
+  const registry = openBookableRegistry(path);
+  registry.register({ ...calendar("c1", OWNER), week, notOpenYet: "old calendar" });
+  const inFile = () => JSON.parse(readFileSync(path, "utf-8")).records[0];
+  expect(inFile().week).toBeUndefined();
+  expect([registry, openBookableRegistry(path)].map((r) => r.get("c1")?.week)).toEqual([week, week]);
+  registry.updateOwned("c1", OWNER, { notOpenYet: null });
+  expect(inFile()).toMatchObject({ week });
+  expect(inFile().weekOnceOpen).toBeUndefined();
+  expect(openBookableRegistry(path).get("c1")).toMatchObject({ week, notOpenYet: null });
 });
 
 test("a file that is gone or damaged takes nothing with it", () => {

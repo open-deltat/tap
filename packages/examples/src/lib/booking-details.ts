@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { z } from "zod";
 import { sharedRows } from "./shared-rows";
+import { temporaryName } from "./temporary-name";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -244,7 +245,7 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
   const save = (next: Map<string, BookingDetails>): void => {
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
+    const tmp = temporaryName(path);
     writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...next.values()] }));
     renameSync(tmp, path);
     shared.wrote(next);
