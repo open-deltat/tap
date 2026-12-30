@@ -1,12 +1,13 @@
 import type { Sql } from "postgres";
 import { ulid } from "ulid";
+import { MAX_BATCH_ROWS, chunk } from "./chunk.js";
 import type { Rule } from "./types.js";
 
 export class Rules {
   constructor(private readonly sql: Sql) {}
 
   /**
-   * Create one or more rules in a single round-trip. `blocking` defaults to false (an open-hours
+   * Create one or more rules, up to 1000 in one step. `blocking` defaults to false (an open-hours
    * window); a blocking rule subtracts from availability. Takes an array, unlike `Resources.create`
    * which is single-item. Times are Unix ms over `[start, end)`.
    */
@@ -35,17 +36,20 @@ export class Rules {
     } else {
       // One multi-row INSERT: deltat now honors multi-row rule inserts (BatchInsertRules), so a
       // 90-day schedule projection is a single round-trip instead of one INSERT per rule.
-      const params: (string | number | boolean)[] = [];
-      const valueRows: string[] = [];
-      for (const r of rules) {
-        const i = params.length;
-        params.push(r.id, r.resourceId, r.start, r.end, r.blocking);
-        valueRows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5})`);
+      // A year of a busy week is more than the kernel takes in one statement, so it goes in several.
+      for (const batch of chunk(rules, MAX_BATCH_ROWS)) {
+        const params: (string | number | boolean)[] = [];
+        const valueRows: string[] = [];
+        for (const r of batch) {
+          const i = params.length;
+          params.push(r.id, r.resourceId, r.start, r.end, r.blocking);
+          valueRows.push(`($${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5})`);
+        }
+        await this.sql.unsafe(
+          `INSERT INTO rules (id, resource_id, start, "end", blocking) VALUES ${valueRows.join(", ")}`,
+          params
+        );
       }
-      await this.sql.unsafe(
-        `INSERT INTO rules (id, resource_id, start, "end", blocking) VALUES ${valueRows.join(", ")}`,
-        params
-      );
     }
 
     return rules;

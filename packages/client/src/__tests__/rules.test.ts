@@ -71,6 +71,16 @@ test("replaceOpenHours creates the new rules before deleting the old", async () 
   expect(deleteAt).toBeGreaterThan(insertAt);
 });
 
+test("more hours than the kernel takes at once are written in several statements, all before the old go", async () => {
+  const { sql, calls } = recordingSql([ruleRow("nb1", false)]);
+
+  const created = await new Rules(sql).replaceOpenHours("r1", Array.from({ length: 2_001 }, (_, i) => ({ start: i * 10, end: i * 10 + 5 })));
+
+  expect(created).toHaveLength(2_001);
+  expect(calls.map(kind)).toEqual(["SELECT", "INSERT", "INSERT", "INSERT", "DELETE"]);
+  expect(calls.filter((c) => kind(c) === "INSERT").map((c) => c.params.length / 5)).toEqual([1_000, 1_000, 1]);
+});
+
 test("replaceOpenHours with no segments deletes stale open hours and creates nothing", async () => {
   const { sql, calls } = recordingSql([ruleRow("nb1", false), ruleRow("blk1", true)]);
 
