@@ -10,6 +10,7 @@ import { AllInTable } from "./all-in-table";
 import { MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
 import { exampleFile } from "./example-calendar";
 import { OldCalendar } from "./old-calendar";
+import { OwnExport } from "./own-export";
 import { Questions } from "./questions";
 import { SourcePicker } from "./source-picker";
 import { Understood } from "./understood";
@@ -104,7 +105,11 @@ export function ImportWizard({ withExample }: { withExample: boolean }) {
         <div className="flex flex-col gap-6">
           {step.from.kind === "example" ? <ExampleMark className="-mb-3 self-start" /> : null}
           <div aria-busy={busy === "reading"} className={busy === "reading" ? "pointer-events-none opacity-60 transition-opacity delay-150 motion-reduce:transition-none" : undefined}>
-            <Understood summary={step.summary} choices={choices} onChoose={setChoices} onReread={(wanted) => void read(step.from, wanted, false)} />
+            {step.summary.kind === "ours" ? (
+              <OwnExport summary={step.summary} />
+            ) : (
+              <Understood summary={step.summary} choices={choices} onChoose={setChoices} onReread={(wanted) => void read(step.from, wanted, false)} />
+            )}
           </div>
           {step.summary.kind === "table" ? (
             <AllInTable

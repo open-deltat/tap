@@ -135,7 +135,8 @@ export function changeRules(calendar: Offering, change: unknown, now: number): {
   const given = Object.fromEntries(Object.entries(read.data).filter(([, rule]) => rule !== undefined));
   const value = BookingRules.parse({ ...rules, ...given, ...(questions && { questions: withIds(questions, rules.questions) }) });
   const when = (r: BookingRules) => JSON.stringify([r.ahead, r.noticeMinutes]);
-  const wrong = when(value) === when(rules) ? {} : wrongDays({ ...calendar, rules: value }, now);
+  // These can be read, whatever was wrong with the ones they replace.
+  const wrong = when(value) === when(rules) ? {} : wrongDays({ ...calendar, rules: value, rulesUnread: false }, now);
   return Object.keys(wrong).length > 0 ? refused(wrong) : { ok: true, value };
 }
 

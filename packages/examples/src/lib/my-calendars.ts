@@ -75,7 +75,7 @@ export interface MyCalendarsDeps {
 
 /** The booking mode as assistants have always read and set it, with the third one beside yes and no. */
 export type TakesRequests = boolean | "when_soon";
-const takesRequestsIn = (mode: BookingMode): TakesRequests => (mode === "soon" ? "when_soon" : mode === "request");
+export const takesRequestsIn = (mode: BookingMode): TakesRequests => (mode === "soon" ? "when_soon" : mode === "request");
 const modeFor = (takes: TakesRequests): BookingMode => (takes === "when_soon" ? "soon" : takes ? "request" : "instant");
 
 export interface MyCalendar {

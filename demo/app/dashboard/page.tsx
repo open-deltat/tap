@@ -21,6 +21,7 @@ import { StartFrom } from "@/components/create/start-from";
 import { ExampleGroup } from "@/components/example/example-group";
 import { OpenExample } from "@/components/example/open-example";
 import { ConnectAgent } from "@/components/connect-agent";
+import { TakeOut } from "@/components/export/take-out";
 import { AmbientBackground } from "@/components/ambient-background";
 
 // The signed-in home: your calendars, and the ways to another one. Only reachable when logged in: a
@@ -101,6 +102,14 @@ export default async function DashboardPage({
       {mayCreate && calendars.length === 0 ? <StartFrom title="Create your first calendar" /> : null}
       {example.length > 0 ? <ExampleGroup calendars={example} /> : mayCreate && EXAMPLE_PLAN ? <OpenExample picture={<PlanPicture plan={EXAMPLE_PLAN} />} /> : null}
       {mayCreate ? <BringOver /> : null}
+      {calendars.length > 0 ? (
+        <section className="flex flex-col gap-2" aria-labelledby="take-out">
+          <h2 id="take-out" className="text-[15px] font-semibold text-dt-ink">
+            Take your calendars with you
+          </h2>
+          <TakeOut>{calendars.length === 1 ? "Download my calendar" : `Download all ${calendars.length} calendars`}</TakeOut>
+        </section>
+      ) : null}
       <ConnectAgent folded={mayCreate} />
     </main>
   );

@@ -27,6 +27,7 @@ import { BookingRulesForm } from "@/components/dashboard/booking-rules-form";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
+import { TakeOut } from "@/components/export/take-out";
 import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 import { ExampleInSearch } from "@/components/example/example-in-search";
@@ -231,14 +232,20 @@ export default async function ManageCalendarPage({
               <RemoveExample />
             </div>
           ) : (
-            <div className="flex flex-col gap-2 border-t pt-6">
-              <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
-              <p className="text-muted-foreground text-xs">
-                Removes the calendar and every booking on it. This cannot be undone.
-                {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
-              </p>
-              <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
-            </div>
+            <>
+              <div className="flex flex-col gap-2 border-t pt-6">
+                <h3 className="text-sm font-medium">Take this calendar with you</h3>
+                <TakeOut calendarId={id}>Download this calendar</TakeOut>
+              </div>
+              <div className="flex flex-col gap-2 border-t pt-6">
+                <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
+                <p className="text-muted-foreground text-xs">
+                  Removes the calendar and every booking on it. This cannot be undone.
+                  {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
+                </p>
+                <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
+              </div>
+            </>
           )}
         </TabsContent>
       </Tabs>
