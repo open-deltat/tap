@@ -75,7 +75,7 @@ test("somebody who was deleted is not on the disk any more once the database was
 test("only the user the site runs as can read the database and what lies beside it", async () => {
   const dir = folder();
   await openBookingDetailsStore(join(dir, "details.json")).put(booking("b1"));
-  expect(readdirSync(dir).filter((f) => f.startsWith("tap.sqlite")).map((f) => [f, statSync(join(dir, f)).mode & 0o777])).toEqual([["tap.sqlite", 0o600], ["tap.sqlite-shm", 0o600], ["tap.sqlite-wal", 0o600]]);
+  expect(readdirSync(dir).filter((f) => f.startsWith("tap.sqlite")).sort().map((f) => [f, statSync(join(dir, f)).mode & 0o777])).toEqual([["tap.sqlite", 0o600], ["tap.sqlite-shm", 0o600], ["tap.sqlite-wal", 0o600]]);
 });
 
 test("while its file is gone or another one is in its place, nothing is confirmed", async () => {
