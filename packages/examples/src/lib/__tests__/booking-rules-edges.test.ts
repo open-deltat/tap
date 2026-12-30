@@ -194,9 +194,12 @@ describe("rules under which nobody could ever book", () => {
     expect(await setRules(change)).toMatchObject({ ok: false, fields: { noticeMinutes: expect.stringContaining("Nobody could book") } });
   });
 
-  test("what works at least at midnight is the owner's own choice", async () => {
+  test("what works at least just after midnight is the owner's own choice", async () => {
     const { setRules } = setup();
-    expect((await setRules({ noticeMinutes: 8 * 1_440 - 1, ahead: { kind: "days", days: 7 } })).ok).toBe(true);
+    // The last time of a day begins at 23:00.
+    const notice = 7 * 1_440 + 23 * 60;
+    expect((await setRules({ noticeMinutes: notice, ahead: { kind: "days", days: 7 } })).ok).toBe(false);
+    expect((await setRules({ noticeMinutes: notice - 1, ahead: { kind: "days", days: 7 } })).ok).toBe(true);
   });
 
   test("an assistant hears it when saving, and later that the days are over", async () => {
@@ -221,12 +224,12 @@ describe("visitors without an account", () => {
     expect(await booked()).toHaveLength(2);
   });
 
-  test("a place somebody with an account holds is theirs until they let it go", async () => {
+  test("somebody with an account who holds the last place after them does not take it from them", async () => {
     const { hold, commit } = setup({ bookingsPerDay: 1 });
     const visitor = must(await hold(MON, null));
     const anna = must(await hold(MON + HOUR, ANNA));
-    expect(await commit(visitor.holdId, null)).toMatchObject({ ok: false, error: expect.stringContaining("right now") });
-    expect((await commit(anna.holdId, ANNA)).ok).toBe(true);
+    expect((await commit(visitor.holdId, null)).ok).toBe(true);
+    expect(await commit(anna.holdId, ANNA)).toMatchObject({ ok: false, isLost: true, error: expect.stringContaining("is full") });
   });
 
   test("what was refused is given back at once", async () => {
@@ -284,6 +287,17 @@ test("a sign-in that shares no email: the person's assistant gives one where the
   const held = (await call(nora, "hold_with_pass", { pass: token, start: new Date(MON + 14 * HOUR).toISOString() })).body;
   expect((await call(nora, "book_with_pass", { pass: token, hold_id: held.hold_id })).isError).toBe(true);
   expect((await call(nora, "book_with_pass", { pass: token, hold_id: held.hold_id, your_email: "nora@example.org" })).body).toMatchObject({ booked: true });
+});
+
+test("an owner's assistant is told which addresses nobody has checked", async () => {
+  const { deps } = endpoint({ contactFor: async () => ({ name: "Nora", email: null, emailVerified: false }) });
+  const nora = await connect(deps, "stranger");
+  const owner = await connect(deps, "owner");
+  await call(nora, "request_meeting", { calendar_id: "cal1", start: new Date(MON + 10 * HOUR).toISOString(), your_email: "boss@example.org" });
+  expect((await call(owner, "list_meeting_requests", { calendar_id: "cal1" })).body).toMatchObject({ requests: [{ requested_by: { email: "boss@example.org", emailVerified: false } }] });
+  const about = (await owner.listTools()).tools.find((t) => t.name === "list_meeting_requests")?.description;
+  expect(about).toContain("only when emailVerified is true");
+  expect(about).not.toContain("as their sign-in states them");
 });
 
 test("a verified address is never replaced by a typed one", async () => {

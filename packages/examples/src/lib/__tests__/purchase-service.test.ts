@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import { holdSlot } from "../bookable-service";
+import { DEFAULT_RULES } from "../booking-rules";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../owned-calendar-service";
 import type { PurchaseDeps } from "../purchase-service";
@@ -48,6 +49,32 @@ describe("paying for a held time", () => {
     const urls = await Promise.all(Array.from({ length: 20 }, () => f.start(payments, holdId)));
     expect(new Set(urls.map((u) => u.ok && u.value.url)).size).toBe(1);
     expect(f.cards.checkouts.size).toBe(1);
+  });
+
+  test("the last place of a day belongs to whoever begins to pay first, and only holding it keeps nobody out", async () => {
+    const f = setupPurchases();
+    f.registry.updateOwned("court", BEN, { rules: { ...DEFAULT_RULES, bookingsPerDay: 1 } });
+    const { payments } = f.server();
+    const anna = await f.hold(payments);
+    const later = await f.hold(payments, OWNER, T + 60 * MIN);
+    const started = await f.start(payments, later, OWNER);
+    expect(await f.start(payments, anna)).toMatchObject({ ok: false, isLost: true, error: expect.stringContaining("paying for the last place") });
+    expect(f.openHolds.on(["court"]).map((h) => h.holdId)).toEqual([later]);
+    await expect(f.hold(payments)).rejects.toThrow("paying for the last place");
+
+    if (started.ok) f.cards.pay(started.value.url);
+    expect(await payments.status(OWNER, later)).toMatchObject({ ok: true, value: { kind: "paid" } });
+    expect(await f.books()).toEqual(ONE_SALE);
+    await expect(f.hold(payments)).rejects.toThrow("is full");
+  });
+
+  test("whoever leaves the card page without paying keeps the last place no longer than the hold", async () => {
+    const f = setupPurchases();
+    f.registry.updateOwned("court", BEN, { rules: { ...DEFAULT_RULES, bookingsPerDay: 1 } });
+    const { payments } = f.server();
+    await f.start(payments, await f.hold(payments));
+    f.clock.now += PAST_THE_HOLD_MS;
+    expect(await f.hold(payments, OWNER)).toBeString();
   });
 
   test("the price is fixed when the payment starts", async () => {

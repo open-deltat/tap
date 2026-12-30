@@ -70,6 +70,7 @@ function openHourSegments(ranges: WeekRanges, calendar: Ruled, now: number): { s
 
 export interface CalendarView {
   record: BookableRecord;
+  turnoverMinutes: number;
   /** Each booking's time and who booked it (booking-details; a legacy label for old bookings). */
   bookings: BookingWithWho[];
   /** Entries of an old calendar that are several bookings, or none because something else has their time. */
@@ -317,6 +318,10 @@ export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; ow
   });
 }
 
+/** The turnover after each booking, in minutes. */
+const turnoverOf = async (dt: Pick<DeltaT, "resources">, { id }: Pick<BookableRecord, "id">): Promise<number> =>
+  Math.round(((await dt.resources.find(id))?.bufferAfter ?? 0) / 60_000);
+
 /** The calendar plus its current bookings and holds, for the management page. */
 export async function getOwnedCalendar(
   deps: OwnedDeps & { details: BookingDetailsStore },
@@ -325,10 +330,11 @@ export async function getOwnedCalendar(
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   const ids = resourceIdsOf(record);
-  const [booked, held, closed] = await Promise.all([
+  const [booked, held, closed, turnoverMinutes] = await Promise.all([
     deps.dt.bookings.getMany(ids),
     deps.dt.holds.getMany(ids),
     closedTimes(deps.dt, record, (deps.now ?? Date.now)()),
+    turnoverOf(deps.dt, record),
   ]);
   const kernelBookings = Object.values(booked).flat();
   // The id is left behind on purpose: it is what release and commit accept as authority.
@@ -336,7 +342,7 @@ export async function getOwnedCalendar(
     .flat()
     .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
   const [bookings, oldEntries] = await Promise.all([withWho(deps.details, kernelBookings), oldEntriesWithWho(deps.details, ids, kernelBookings)]);
-  return { ok: true, value: { record, bookings, oldEntries, holds, closed } };
+  return { ok: true, value: { record, turnoverMinutes, bookings, oldEntries, holds, closed } };
 }
 
 export async function renameOwnedCalendar(
@@ -399,7 +405,9 @@ export async function setOwnedBookingRules(
       return { ok: false, error: "People book tables and seats directly. A calendar with a plan cannot take meeting requests." };
     }
     const now = (deps.now ?? Date.now)();
-    const changed = changeRules(record, input.change ?? {}, now);
+    const turnoverMinutes = await turnoverOf(deps.dt, record).catch(() => null);
+    if (turnoverMinutes === null) return { ok: false, error: "The calendar could not be read just now, so no rule was changed. Try again." };
+    const changed = changeRules({ ...record, turnoverMinutes }, input.change ?? {}, now);
     if (!changed.ok) return changed;
     const next = { ...record, rules: changed.value };
     // One that is not open yet gets its hours when it opens, as far as the rules say then.

@@ -271,7 +271,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     slotMinutes: record.slotMinutes,
     takesMeetingRequests: takesRequestsIn(record.bookingMode),
     rules: record.rules,
-    nobodyCanBook: whyNobodyCanBook(record, now()),
+    nobodyCanBook: whyNobodyCanBook({ ...record, turnoverMinutes: bufferMinutesOf(kernel.bufferAfter) }, now()),
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
     price: record.priceCents === null ? null : { cents: record.priceCents, currency: record.currency },
@@ -323,7 +323,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     const bookingMode = modeFor(input.takesMeetingRequests ?? false);
     const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: bookingMode !== "instant" });
     if (!display.ok) return display;
-    const rules = changeRules({ rules: DEFAULT_RULES, timezone: timezone.value }, input.rules ?? {}, now());
+    const rules = changeRules({ rules: DEFAULT_RULES, timezone: timezone.value, week, slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now());
     if (!rules.ok) return rules;
     return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value, bookingMode, rules: rules.value });
   };
@@ -413,7 +413,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const mode = input.takesMeetingRequests === undefined ? record.bookingMode : modeFor(input.takesMeetingRequests);
       const fits = checkDisplay(record.display, { capacity, bufferMinutes, takesMeetingRequests: mode !== "instant" });
       if (!fits.ok) return fits;
-      const rules = changeRules(record, input.rules ?? {}, now());
+      const rules = changeRules({ ...record, week, slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now());
       if (!rules.ok) return rules;
 
       // INV-01's direction: fewer places or longer turnover could leave booked times overlapping

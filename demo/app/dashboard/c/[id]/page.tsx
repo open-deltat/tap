@@ -32,7 +32,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const { id } = await params;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, holds, closed } = result.value;
+  const { record, turnoverMinutes, holds, closed } = result.value;
+  const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, Date.now());
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
@@ -70,6 +71,9 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
       </div>
 
       {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
+
+      {/* Above the tabs, because the rules are under one of them and the hours under another. */}
+      {nobodyCanBook ? <p className="max-w-xl text-sm text-pretty text-destructive">{nobodyCanBook}</p> : null}
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
       <Tabs defaultValue={record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings"}>
@@ -140,7 +144,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
         <TabsContent value="settings" forceMount className="flex flex-col gap-6 pt-2 data-[state=inactive]:hidden">
           <div className="flex flex-col gap-5">
             <h2 className="text-lg font-semibold tracking-tight">Booking rules</h2>
-            <BookingRulesForm record={record} nobodyCanBook={whyNobodyCanBook(record, Date.now())} />
+            <BookingRulesForm record={record} turnoverMinutes={turnoverMinutes} />
           </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Search</h3>

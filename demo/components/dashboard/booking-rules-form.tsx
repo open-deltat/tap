@@ -32,13 +32,7 @@ const FOLDED = ["bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek", "mostT
 
 const NOT_REACHED = { ok: false, error: "We could not reach the server. Try again." } as const;
 
-const errorsIn = (record: BookableRecord, draft: RulesDraft): FieldErrors => {
-  const checked = changeRules(record, changeOf(draft, record.floor !== null), Date.now());
-  return checked.ok ? {} : checked.fields;
-};
-
-/** `nobodyCanBook` is why the rules as saved leave no time to book (neverBookable), or null. */
-export function BookingRulesForm({ record, nobodyCanBook }: { record: BookableRecord; nobodyCanBook: string | null }) {
+export function BookingRulesForm({ record, turnoverMinutes }: { record: BookableRecord; turnoverMinutes: number }) {
   const [draft, setDraft] = useState(() => draftOf(record));
   /** Once saving was refused, what is wrong is said while typing. Before that nobody is told off. */
   const [tried, setTried] = useState(false);
@@ -49,7 +43,11 @@ export function BookingRulesForm({ record, nobodyCanBook }: { record: BookableRe
   const form = useRef<HTMLFormElement>(null);
 
   const hasPlan = record.floor !== null;
-  const errors = tried ? errorsIn(record, draft) : {};
+  const errorsIn = (draft: RulesDraft): FieldErrors => {
+    const checked = changeRules({ ...record, turnoverMinutes }, changeOf(draft, hasPlan), Date.now());
+    return checked.ok ? {} : checked.fields;
+  };
+  const errors = tried ? errorsIn(draft) : {};
   const set = (change: Partial<RulesDraft>) => setDraft((now) => ({ ...now, ...change }));
 
   const limitsPeople = draft.bookingsPerPerson.trim() !== "";
@@ -67,7 +65,7 @@ export function BookingRulesForm({ record, nobodyCanBook }: { record: BookableRe
     draft.mode === "request" || needsAccount({ requireLoginToBook: draft.requireLoginToBook, priceCents: record.priceCents, rules: { bookingsPerPerson: limitsPeople ? 1 : null } });
 
   const save = () => {
-    const wrong = errorsIn(record, draft);
+    const wrong = errorsIn(draft);
     setTried(true);
     setRefusal(null);
     if (Object.keys(wrong).length > 0) {
@@ -135,7 +133,6 @@ export function BookingRulesForm({ record, nobodyCanBook }: { record: BookableRe
       )}
 
       <Group legend="What people can book">
-        {nobodyCanBook ? <p className="text-sm text-pretty text-destructive">{nobodyCanBook}</p> : null}
         <Choice name="ahead" value="days" now={draft.aheadKind} onPick={() => set({ aheadKind: "days" })} label="The next days, counted from today" />
         {draft.aheadKind === "days" ? (
           <Field id="rule-ahead.days" label="Days ahead" error={errors["ahead.days"]} className="pl-7">

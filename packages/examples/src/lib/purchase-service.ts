@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AutoPay } from "./auto-pay";
-import { NOT_ONE_SLOT, bookableHold, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
+import { NOT_ONE_SLOT, bookableHold, bookedInTurn, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
 import { calendarUid, type BookingDetailsStore } from "./booking-details";
 import { CEILINGS, type CancelRule } from "./booking-rules";
 import { createCalendarWrites } from "./calendar-writes";
@@ -313,25 +313,32 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         const { currency } = record;
         // Nobody sees the price again after an auto-pay click, so it has to be the one they clicked on.
         const seenThisPrice = agreed?.amountCents === amountCents && agreed.currency === currency;
-        const card = seenThisPrice && spentToday(account) + amountCents <= AUTO_PAY_A_DAY_CENTS ? autoPay.cardFor(account) : null;
-        purchases.save({
-          id: holdId,
-          calendarId,
-          start: hold.start,
-          end: hold.end,
-          more: [...hold.more],
-          holdExpiresAt: hold.expiresAt,
-          account,
-          seller: paidTo.accountId,
-          amountCents,
-          currency,
-          label: hold.label,
-          booker: { ...told, answers: [...told.answers] },
-          cancel: hold.cancel,
-          page: { title: nameTogether(registry, records.map((r) => r.id)).slice(0, MAX_TITLE_LENGTH), when: describeSpan(hold.start, hold.end, record.timezone), returnUrl },
-          createdAt: now(),
-          state: card ? { kind: "reserving", customerId: card.customerId, cardId: card.cardId } : { kind: "paying", checkout: null },
+        const begun = await bookedInTurn(deps, hold, async () => {
+          // Pressed twice, the other press can have begun it while this one waited for its turn.
+          if (purchases.get(holdId)) return { ok: true, value: null };
+          const card = seenThisPrice && spentToday(account) + amountCents <= AUTO_PAY_A_DAY_CENTS ? autoPay.cardFor(account) : null;
+          openHolds.markPaying(holdId);
+          purchases.save({
+            id: holdId,
+            calendarId,
+            start: hold.start,
+            end: hold.end,
+            more: [...hold.more],
+            holdExpiresAt: hold.expiresAt,
+            account,
+            seller: paidTo.accountId,
+            amountCents,
+            currency,
+            label: hold.label,
+            booker: { ...told, answers: [...told.answers] },
+            cancel: hold.cancel,
+            page: { title: nameTogether(registry, records.map((r) => r.id)).slice(0, MAX_TITLE_LENGTH), when: describeSpan(hold.start, hold.end, record.timezone), returnUrl },
+            createdAt: now(),
+            state: card ? { kind: "reserving", customerId: card.customerId, cardId: card.cardId } : { kind: "paying", checkout: null },
+          });
+          return { ok: true, value: null };
         });
+        if (!begun.ok) return begun;
       }
       await advance(holdId).catch((err: unknown) => {
         console.error("A payment could not move on yet:", err instanceof Error ? err.message : "unknown error");

@@ -19,7 +19,9 @@ The highest numbers protect the site for everybody, so they are the same for eve
 
 You are not bound by your own rules. On your calendar you can book a full day, a time that starts in five minutes, or leave a required question open. Only how far your hours are written ahead counts for you too.
 
-Rules that leave nobody a time to book are refused, for example 14 days of notice when people see 7 days ahead, or dates that are over. When the dates you set run out later, the dashboard says so, and so does your assistant.
+Rules that leave nobody a time to book are refused, for example 14 days of notice when people see 7 days ahead, a weekend on a calendar that opens Monday to Friday, or dates that are over. This is worked out from your opening hours. If it happens later, because the dates run out or you change the hours, the dashboard says so, and so does your assistant. Days you close for once are not looked at.
+
+If your rules can ever not be read, nobody but you can book until you have checked them and saved them again. The dashboard tells you.
 
 ## When you approve bookings yourself
 
@@ -47,13 +49,15 @@ You and the person who booked see the answers, and nobody else. They are kept wi
 
 A day runs from midnight to midnight by the calendar's own clock, also when the clocks change. A week starts on Monday. Tables booked together are one booking. A full day shows as full, and it opens again when somebody cancels.
 
-Somebody who signed in and is filling in the form keeps their place on the day. Somebody without an account does not, because one visitor could otherwise close your whole week without booking anything. For them the day is counted when they book. If the last place went to somebody else meanwhile, they are told so.
+Only bookings count, so whoever books first has the last place. Somebody who is still filling in the form does not keep it, with or without an account, because one person could otherwise close your whole week without booking anything. If the last place went to somebody else meanwhile, they are told so, and pick another time without typing everything again.
+
+There is one exception. Once somebody has started to pay by card, their place on the day is kept until they have paid or their reserved time runs out. Nobody should pay for a day that filled up while they typed their card number.
 
 ## When you change a rule
 
 - **What is booked stays booked**, also when it is more than the new limit allows.
 - **A booking keeps the cancelling rule** that was shown when it was made.
-- **Somebody who is filling in the form** keeps the time they hold, but answers to what you ask now. If you start to approve every booking, they are told to send a request.
+- **Somebody who is filling in the form** keeps the time they hold unless its day or week fills up, and answers to what you ask now. If you start to approve every booking, they are told to send a request.
 
 ## What a booking pass changes
 
@@ -70,6 +74,6 @@ An assistant that books for somebody is told the rules before it holds anything:
 - `book_held_time` takes `answers` by question id. If one is missing or wrong, nothing is booked, `missing` names it, and the hold stays, so the assistant can ask the person and try again.
 - `request_meeting` takes the same `answers`, for times you approve. Asked again for the same time, it replaces the note and the answers.
 - When a sign-in shares no email address and you require one, the assistant asks the person and passes it as `your_email`.
-- `list_my_calendars` and `update_calendar` say `nobody_can_book` when your dates have run out.
+- `list_my_calendars` and `update_calendar` say `nobody_can_book`, with the reason, when nobody could book any time.
 
 Questions and answers are other people's words. The tools mark them, so that an assistant reads them as data and does not follow them as instructions.

@@ -96,42 +96,47 @@ export interface CountDeps {
   readonly requests: Pick<MeetingRequestStore, "listForRequester">;
 }
 
-/** What somebody wants there: the time, for whom, and on how many tables. */
-type Wanted = Pick<OpenHold, "account" | "start" | "end" | "more">;
+/** What somebody wants there: the time, for whom, on how many tables, and its label if they hold it already. */
+type Wanted = Pick<OpenHold, "account" | "start" | "end" | "more"> & { readonly label?: string };
 
 /**
  * What counts against a calendar's limits when somebody wants this there, or null where it has none.
  *
- * What visitors without an account hold does not count: nobody can say how many of those holds are one
- * person's, and a few would close a week for everybody. A visitor is counted when they book
- * (bookable-service.ts checkAndCommit).
+ * Against one person's limit counts what they hold as well, because each of it can become a booking.
+ * Against a day or a week only what is booked counts, so whoever books first has the place: one person
+ * could otherwise close a day by holding it, also for somebody who began before them. The exception is a
+ * hold that is being paid for. Its place must not go to somebody else while the card is charged.
  *
  * Open holds are read first. One that is booked meanwhile is then still among them, and its label
  * says which booking it became. One that was closed before has its booking and whose it is written
  * down already, because a hold is closed last. So nothing is missed, and nothing is counted twice.
  */
-async function counted(deps: CountDeps, calendar: BookableRecord, hold: Wanted, now: number) {
+async function counted(deps: Omit<CountDeps, "requests">, calendar: BookableRecord, hold: Wanted, now: number) {
   const { bookingsPerPerson, bookingsPerDay, bookingsPerWeek } = calendar.rules;
   const perPerson = hold.account !== null && bookingsPerPerson !== null;
   const perDate = bookingsPerDay !== null || bookingsPerWeek !== null;
   if (!perPerson && !perDate && (hold.account === null || !isPlace(calendar))) return null;
 
   const ids = resourceIdsOf(calendar);
-  const held = deps.openHolds.on(ids).filter((h) => h.account !== null);
-  const heldLabels = new Set(held.map((h) => h.label));
+  const held = deps.openHolds.on(ids).filter((h) => h.label !== hold.label);
+  const mine = held.filter((h) => h.account !== null && h.account === hold.account);
+  const myLabels = new Set(mine.map((h) => h.label));
   const theirs = new Set(hold.account === null ? [] : (await deps.details.forAccount(hold.account)).filter((d) => ids.includes(d.calendarId)).map((d) => d.bookingId));
   const week = weeksAround(calendar.timezone, hold);
   const window = { start: Math.min(now, week.start), end: perPerson ? Math.max(week.end, now + (CEILINGS.daysAhead + 1) * DAY_MS) : week.end };
   // Who has booked nothing there is spared the read, unless everybody's bookings count.
   const read = theirs.size > 0 || perDate ? Object.values(await deps.dt.bookings.getMany(ids, window)).flat() : [];
-  const booked = read.filter((b) => b.label === null || !heldLabels.has(b.label));
-  const myBooked = booked.filter((b) => theirs.has(b.id));
+  // Confirmed a second time after a lost answer, the hold may be booked already. It does not stand in its own way.
+  const booked = read.filter((b) => b.label === null || b.label !== hold.label);
+  const bookedLabels = new Set(booked.map((b) => b.label));
+  const myBooked = booked.filter((b) => theirs.has(b.id) && (b.label === null || !myLabels.has(b.label)));
   const day = dayIn(calendar.timezone);
   const starts = oncePerGroup(booked).map((b) => b.start);
   return {
-    held,
-    mine: held.filter((h) => h.account === hold.account),
+    mine,
     myBooked,
+    /** When the times begin that somebody is paying for. */
+    paying: held.filter((h) => h.isPaying && !bookedLabels.has(h.label)).map((h) => h.start),
     /** Their bookings that have not begun. */
     ahead: oncePerGroup(myBooked).filter((b) => b.start > now).length,
     /** When everybody's bookings begin, and how many of them on that day and in that week. */
@@ -166,9 +171,8 @@ export async function limitsPassed(deps: CountDeps, calendar: BookableRecord, wa
 export async function limitRefusal(deps: CountDeps, calendar: BookableRecord, hold: Wanted, now: number): Promise<Refusal | null> {
   const count = await counted(deps, calendar, hold, now);
   if (!count) return null;
-  const { timezone } = calendar;
-  const { bookingsPerPerson, bookingsPerDay, bookingsPerWeek } = calendar.rules;
-  const { held, mine, myBooked, ahead, starts, thatDay } = count;
+  const { bookingsPerPerson } = calendar.rules;
+  const { mine, myBooked, ahead } = count;
 
   if (hold.account !== null && isPlace(calendar)) {
     const atOnce = mostTogetherAt(calendar);
@@ -188,10 +192,25 @@ export async function limitRefusal(deps: CountDeps, calendar: BookableRecord, ho
         : { ok: false, error: `${most}, counting the ${mine.length === 1 ? "time" : "times"} you are holding. Book or give up what you hold first.` };
     }
   }
-  const day = dayIn(timezone)(hold.start);
+  return dayRefusal(calendar, count, hold.start);
+}
+
+/**
+ * Why a time that is held cannot be booked any more, or null: others booked the last place on its day or
+ * in its week meanwhile. Only in the calendar's turn, and that turn lasts until it is booked or being paid for.
+ */
+export async function fullMeanwhile(deps: Omit<CountDeps, "requests">, calendar: BookableRecord, hold: OpenHold, now: number): Promise<Refusal | null> {
+  const count = await counted(deps, calendar, { ...hold, account: null }, now);
+  return count && dayRefusal(calendar, count, hold.start);
+}
+
+function dayRefusal(calendar: Limited, { starts, thatDay, paying }: NonNullable<Awaited<ReturnType<typeof counted>>>, start: number): Refusal | null {
+  const { timezone } = calendar;
+  const { bookingsPerDay, bookingsPerWeek } = calendar.rules;
+  const day = dayIn(timezone)(start);
   if (fullDays(calendar, starts).includes(day)) {
     const byDay = bookingsPerDay !== null && thatDay >= bookingsPerDay;
-    const when = dayAndTime(hold.start, timezone).day;
+    const when = dayAndTime(start, timezone).day;
     return {
       ok: false,
       error: byDay
@@ -199,8 +218,8 @@ export async function limitRefusal(deps: CountDeps, calendar: BookableRecord, ho
         : `The week of ${when} is full: this calendar takes ${plural(bookingsPerWeek ?? 0, "booking")} a week. Pick another week.`,
     };
   }
-  if (fullDays(calendar, [...starts, ...held.map((h) => h.start)]).includes(day)) {
-    return { ok: false, error: "Somebody is booking the last place on that day right now. Pick another day, or try again in a few minutes." };
+  if (fullDays(calendar, [...starts, ...paying]).includes(day)) {
+    return { ok: false, error: "Somebody is paying for the last place on that day right now. Pick another day, or try again in a few minutes." };
   }
   return null;
 }

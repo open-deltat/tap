@@ -22,16 +22,20 @@ import {
   rulesInWords,
   timeRefusal,
 } from "../booking-rules";
+import type { WeekHours } from "../../examples/builder/schedule";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const BERLIN = "Europe/Berlin";
 /** Saturday, 9:00 in Berlin. */
 const NOW = Date.UTC(2036, 0, 5, 8);
+const daily = (start: string, end: string, days = [0, 1, 2, 3, 4, 5, 6]): WeekHours => Object.fromEntries(days.map((d) => [d, [{ start, end }]]));
+const ALWAYS_OPEN = daily("00:00", "24:00");
 /** A calendar that has these rules already. */
 const calendar = (rules: Partial<BookingRules> = {}) => ({ rules: BookingRules.parse({ ...DEFAULT_RULES, ...rules }), timezone: BERLIN });
 /** What becomes of the rules when the owner changes them so. */
-const changed = (change: unknown, rules = DEFAULT_RULES) => changeRules({ rules, timezone: BERLIN }, change, NOW);
+const changed = (change: unknown, rules = DEFAULT_RULES, week: WeekHours = ALWAYS_OPEN) =>
+  changeRules({ rules, timezone: BERLIN, week, slotMinutes: 60, turnoverMinutes: 0 }, change, NOW);
 
 describe("rules in a stored record", () => {
   test("a record without any has the defaults", () => {
@@ -121,6 +125,33 @@ describe("what an owner can set", () => {
     expect(described).toContain("Most bookings still ahead that one person can have here");
     expect(described).toContain("yes_no");
     expect(described).not.toContain('"default"');
+  });
+});
+
+describe("whether anybody could book is asked of the times on offer", () => {
+  const WORKDAYS = daily("09:00", "17:00", [1, 2, 3, 4, 5]);
+  const weekend = { ahead: { kind: "dates", from: "2036-01-12", to: "2036-01-13" } };
+  const days = (count: number, noticeHours: number) => ({ ahead: { kind: "days", days: count }, noticeMinutes: noticeHours * 60 });
+
+  test.each([
+    ["a weekend on a Monday to Friday calendar", weekend, WORKDAYS, "ahead.to", "no opening hours left on these days"],
+    ["today, when it has closed for the day", { ahead: { kind: "dates", from: "2036-01-05", to: "2036-01-05" } }, daily("06:00", "09:00"), "ahead.to", "no opening hours left on these days"],
+    ["7 days ahead and 7 days 23 hours of notice", days(7, 191), WORKDAYS, "noticeMinutes", "people see 7 days ahead"],
+    ["1 day ahead and 40 hours of notice, closed at 17:00", days(1, 40), daily("09:00", "17:00"), "noticeMinutes", "people see 1 day ahead"],
+    ["today only and 14 hours of notice, closed at 12:00", days(0, 14), daily("09:00", "12:00"), "noticeMinutes", "people see 0 days ahead"],
+    ["times longer than every opening", days(5, 1), daily("09:00", "09:30"), "noticeMinutes", "long enough"],
+  ])("%s is refused", (_, change, week, field, why) => {
+    expect(changed(change, DEFAULT_RULES, week)).toMatchObject({ ok: false, fields: { [field]: expect.stringContaining(why) } });
+  });
+
+  test.each([
+    ["the same weekend where weekends are open", weekend, daily("10:00", "11:00", [0])],
+    ["7 days ahead and 7 days 15 hours of notice, for the last time of a day", days(7, 183), WORKDAYS],
+    ["today only and 14 hours of notice, open in the evening", days(0, 14), daily("18:00", "22:00")],
+    ["one day a week, seen a day ahead", days(1, 0), daily("09:00", "10:00", [3])],
+    ["hours that are not known here", weekend, {}],
+  ])("%s is fine", (_, change, week) => {
+    expect(changed(change, DEFAULT_RULES, week)).toMatchObject({ ok: true });
   });
 });
 

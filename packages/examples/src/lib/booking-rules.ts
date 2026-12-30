@@ -1,9 +1,10 @@
 import { expandRecurrence } from "@open-deltat/client/recurrence";
 import { z } from "zod";
-import { dateRangeInZone } from "../examples/builder/schedule";
+import { dateRangeInZone, type WeekHours } from "../examples/builder/schedule";
 import { checkAnswers, fieldErrors, Questions, QuestionsInput, withIds, type Answer, type FieldErrors } from "./booking-questions";
 import { dayAndTime, describeInstant } from "./describe-time";
 import { collapseDisplayText } from "./display-text";
+import { keepsHours, offeredTimes, type Timetable } from "./offered-times";
 import type { Slot } from "./slots";
 
 // The rules an owner sets for booking on one calendar: how many, how far ahead, until when it can be
@@ -121,8 +122,8 @@ export function readRules(stored: unknown): { rules: BookingRules; unreadable: s
  * "questions.0.label"). Days and notice are looked at only when they change: dates that have run out
  * since must not stand in the way of another rule.
  */
-export function changeRules(calendar: Ruled, change: unknown, now: number): { ok: true; value: BookingRules } | { ok: false; error: string; fields: FieldErrors } {
-  const { rules, timezone } = calendar;
+export function changeRules(calendar: Offering, change: unknown, now: number): { ok: true; value: BookingRules } | { ok: false; error: string; fields: FieldErrors } {
+  const { rules } = calendar;
   const refused = (fields: FieldErrors) => {
     const [first] = Object.entries(fields);
     return { ok: false, error: first ? `${first[0]}: ${first[1]}` : "These rules cannot be read.", fields } as const;
@@ -134,12 +135,12 @@ export function changeRules(calendar: Ruled, change: unknown, now: number): { ok
   const given = Object.fromEntries(Object.entries(read.data).filter(([, rule]) => rule !== undefined));
   const value = BookingRules.parse({ ...rules, ...given, ...(questions && { questions: withIds(questions, rules.questions) }) });
   const when = (r: BookingRules) => JSON.stringify([r.ahead, r.noticeMinutes]);
-  const wrong = when(value) === when(rules) ? {} : wrongDays({ rules: value, timezone }, now);
+  const wrong = when(value) === when(rules) ? {} : wrongDays({ ...calendar, rules: value }, now);
   return Object.keys(wrong).length > 0 ? refused(wrong) : { ok: true, value };
 }
 
 /** Days that can be read and still make no sense: a year nobody meant, or nothing left to book. */
-function wrongDays(calendar: Ruled, now: number): FieldErrors {
+function wrongDays(calendar: Offering, now: number): FieldErrors {
   const { rules, timezone } = calendar;
   const { ahead } = rules;
   if (ahead.kind === "dates") {
@@ -157,23 +158,57 @@ function wrongDays(calendar: Ruled, now: number): FieldErrors {
   return never ? { [never.field]: never.why } : {};
 }
 
+/** A calendar with all that decides which times it offers. */
+export interface Offering extends Ruled, Timetable {
+  /** Between two bookings. Kept in deltat, so it is not in the calendar's record. */
+  readonly turnoverMinutes: number;
+}
+
+const AROUND_THE_CLOCK: WeekHours = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((dow) => [dow, [{ start: "00:00", end: "24:00" }]]));
+
 /**
- * Why nobody can book under these rules, now or later, and the rule to change. Null as long as there
- * is a moment at which somebody can, even if it is only midnight.
+ * The last time offered on each day of the last week that people see. If nobody can book one of these,
+ * nobody can book any: an earlier one leaves less notice. For days counted from today it is the week
+ * after the last one seen now, so that every weekday is looked at on the first day it is seen.
  */
-export function neverBookable({ rules: { ahead, noticeMinutes }, timezone }: Ruled, now: number): { readonly field: "ahead.to" | "noticeMinutes"; readonly why: string } | null {
+function lastTimes(calendar: Offering, now: number): number[] {
+  const { rules: { ahead }, timezone, week } = calendar;
+  const toDay = ahead.kind === "dates" ? ahead.to : plusDays(dateRangeInZone(now, timezone, 0).fromDate, ahead.days + 7);
+  const weekBefore = plusDays(toDay, -7);
+  const fromDay = ahead.kind === "dates" && ahead.from > weekBefore ? ahead.from : weekBefore;
+  // Calendars from before the hours were kept have theirs only in deltat, so nothing is said about them.
+  const times = offeredTimes({ ...calendar, week: keepsHours(calendar) ? week : AROUND_THE_CLOCK, fromDay, toDay });
+  const day = dayIn(timezone);
+  return [...new Map(times.map(({ start }) => [day(start), start])).values()];
+}
+
+/**
+ * Why nobody can book this calendar, now or on a later day, and the rule to change. Null as long as one
+ * time is left that somebody can. It is asked of the times that are offered and of the opening that
+ * every hold is checked against, so it cannot say anything else than they do. What is booked or closed
+ * for once is not looked at.
+ */
+export function neverBookable(calendar: Offering, now: number): { readonly field: "ahead.to" | "noticeMinutes"; readonly why: string } | null {
+  const { rules: { ahead, noticeMinutes }, timezone } = calendar;
+  const times = lastTimes(calendar, now);
+  const day = dayIn(timezone);
+  const canBeBooked = (start: number): boolean => {
+    // A minute after the midnight it comes into view: a time open only at that very moment is open to nobody.
+    const firstSeen = ahead.kind === "dates" ? now : Math.max(now, daysBetween(plusDays(day(start), -ahead.days), day(start), timezone).start + 60_000);
+    return isOpenAt(openingOf(calendar, false, firstSeen), timezone)(start);
+  };
+  if (times.some(canBeBooked)) return null;
   if (ahead.kind === "days") {
-    if (noticeMinutes < (ahead.days + 1) * 1_440) return null;
+    if (times.length === 0) return { field: "noticeMinutes", why: "Nobody could book: no opening of this calendar is long enough for one time. Change the hours, or how long one time is." };
     return { field: "noticeMinutes", why: `Nobody could book: people see ${plural(ahead.days, "day")} ahead, and this asks for ${inDaysAndHours(noticeMinutes)}. Enter less, or let them book further ahead.` };
   }
-  const { end } = daysBetween(ahead.from, ahead.to, timezone);
-  if (end <= now) return { field: "ahead.to", why: "These days are over, so nobody can book. Pick a later last day." };
-  if (now + noticeMinutes * 60_000 < end) return null;
+  if (daysBetween(ahead.from, ahead.to, timezone).end <= now) return { field: "ahead.to", why: "The days people can book are over, so nobody can book. Pick a later last day." };
+  if (!times.some((start) => start >= now)) return { field: "ahead.to", why: "Nobody could book: this calendar has no opening hours left on these days. Pick other days, or change the hours." };
   return { field: "noticeMinutes", why: `Nobody could book: with ${inDaysAndHours(noticeMinutes)} of notice, ${dateInWords(ahead.to)} is too soon already. Enter less, or pick a later last day.` };
 }
 
 /** The same for the owner to read, and also when it is because of a rule that cannot be read. */
-export const whyNobodyCanBook = (calendar: Ruled, now: number): string | null =>
+export const whyNobodyCanBook = (calendar: Offering, now: number): string | null =>
   calendar.rulesUnread
     ? "Some of these rules could not be read and are shown here as they are on a new calendar. Nobody can book until you have checked all of them and saved them again."
     : (neverBookable(calendar, now)?.why ?? null);
@@ -186,6 +221,8 @@ export interface Refusal {
   readonly fields?: FieldErrors;
   /** With `fields`: what is asked now. The owner may have changed it since whoever books last looked. */
   readonly asked?: Asked;
+  /** The time they held cannot be booked any more, so they have to pick again. */
+  readonly isLost?: true;
 }
 
 /** What somebody has to fill in, beside their name. */

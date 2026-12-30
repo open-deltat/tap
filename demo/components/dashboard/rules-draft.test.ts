@@ -12,7 +12,7 @@ const record = (rules: Partial<BookingRules> = {}, bookingMode: "instant" | "req
 });
 const NOW = Date.UTC(2036, 0, 5, 8);
 const saved = (from: ReturnType<typeof record>, edit: Partial<RulesDraft> = {}, hasPlan = false) =>
-  changeRules({ rules: from.rules, timezone: "Europe/Berlin" }, changeOf({ ...draftOf(from), ...edit }, hasPlan), NOW);
+  changeRules({ rules: from.rules, timezone: "Europe/Berlin", week: { 1: [{ start: "09:00", end: "17:00" }] }, slotMinutes: 60, turnoverMinutes: 0 }, changeOf({ ...draftOf(from), ...edit }, hasPlan), NOW);
 
 const EVERYTHING: Partial<BookingRules> = {
   ahead: { kind: "dates", from: "2036-06-01", to: "2036-08-31" },

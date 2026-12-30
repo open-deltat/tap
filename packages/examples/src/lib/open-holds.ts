@@ -40,6 +40,8 @@ const OpenHold = z.object({
   heldAt: z.number().default(0),
   /** Until when the booking can be cancelled, as it was shown to who holds it. */
   cancel: StoredCancelRule.catch({ kind: "always" }).default({ kind: "always" }),
+  /** Its card payment has begun, so its place on the day is kept (booking-limits.ts). */
+  isPaying: z.boolean().default(false),
 });
 export type OpenHold = Readonly<z.infer<typeof OpenHold>>;
 
@@ -70,6 +72,8 @@ export interface OpenHolds {
    * answer after it has run out, and in between it would be neither held nor booked.
    */
   whileBooking<T>(holdId: string, work: () => Promise<T>): Promise<T>;
+  /** Its card payment begins now. */
+  markPaying(holdId: string): void;
   close(holdId: string): void;
 }
 
@@ -132,6 +136,12 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
       } finally {
         beingBooked.delete(holdId);
       }
+    },
+    markPaying(holdId) {
+      const hold = rows.get(holdId);
+      if (!hold) return;
+      rows.set(holdId, { ...hold, isPaying: true });
+      flush();
     },
     close(holdId) {
       if (rows.delete(holdId)) flush();

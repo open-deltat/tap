@@ -205,12 +205,28 @@ export function useHold({
     });
   };
 
-  /** At the fields when it is about them, else as a message. */
+  /** Until what was let go has been read as free again, the page would show it as taken by somebody. */
+  const [lettingGo, setLettingGo] = useState(false);
+  /** Give back what is held and start over. */
+  const letGo = () => {
+    if (outstanding.current) {
+      setLettingGo(true);
+      void giveBack().finally(() => setLettingGo(false));
+    }
+    setHeld(null);
+    setSignInFor(null);
+  };
+
+  /** At the fields when it is about them, else as a message. What they typed stays, also for another time. */
   const showRefusal = (refusal: Refusal) => {
     form.refused(refusal);
     if (refusal.fields) return;
     const refused = refusalOf(refusal.error);
     toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+    if (!refusal.isLost) return;
+    letGo();
+    // The owner may have changed how this calendar books, and picking again would meet the same refusal.
+    router.refresh();
   };
 
   const confirm = () => {
@@ -257,18 +273,6 @@ export function useHold({
       window.history.replaceState(null, "", `/b/${held.ids[0]}/payment/${held.holdId}`);
       window.location.assign(result.value.url);
     });
-  };
-
-  /** Until what was let go has been read as free again, the page would show it as taken by somebody. */
-  const [lettingGo, setLettingGo] = useState(false);
-  /** Give back what is held and start over. */
-  const letGo = () => {
-    if (outstanding.current) {
-      setLettingGo(true);
-      void giveBack().finally(() => setLettingGo(false));
-    }
-    setHeld(null);
-    setSignInFor(null);
   };
 
   return { held, signInFor, secondsLeft, pending, lettingGo, form, refresh, pick, confirm, pay, letGo };

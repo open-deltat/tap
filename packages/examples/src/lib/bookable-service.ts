@@ -3,7 +3,7 @@ import { counterOffer, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
-import { inTurn, limitRefusal, openingNow, type CountDeps } from "./booking-limits";
+import { fullMeanwhile, inTurn, limitRefusal, openingNow, type CountDeps } from "./booking-limits";
 import {
   CEILINGS,
   RULES_UNREAD,
@@ -319,6 +319,7 @@ export async function holdTogether(
     label: opaqueRef(),
     heldAt: now,
     cancel: isOwner ? { kind: "always" } : calendar.rules.cancel,
+    isPaying: false,
   };
   const opened = await openWithinLimits(deps, calendar.id, hold, isOwner);
   if (!opened.ok) return opened;
@@ -362,19 +363,24 @@ export function bookerEmail(raw: string | null | undefined): Outcome<string | nu
 }
 
 /** One answer for a hold that ran out, was never placed or is someone else's, so it reveals nothing. */
-const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again." } as const;
+const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again.", isLost: true } as const;
 
 /**
  * Everything that must be true before a hold may become a booking, for free or paid: the calendar
  * books directly, the hold is open and this caller's, and all it asks for is there. What it asks for is
- * what it asks now. When and how many was settled when the time was held, and is not asked again: a
- * limit that got tighter since then takes nothing away from the account that holds it. How many a day
- * and a week, a visitor without an account is asked when they book (checkAndCommit).
+ * what it asks now. When, and how many one person can have, was settled when the time was held and is not
+ * asked again. Whether the day is full meanwhile is asked next (bookedInTurn).
  *
  * A hold placed by an account is booked by that account only. A visitor's hold has no account: its
  * id, 80 random bits handed only to the browser that placed it, is all there is to check.
  */
-export function bookableHold(
+export function bookableHold(...asked: Parameters<typeof checkHold>): ReturnType<typeof checkHold> {
+  const checked = checkHold(...asked);
+  // What is missing can be filled in. Everything else stays in the way however often they try.
+  return checked.ok || checked.fields ? checked : { ...checked, isLost: true };
+}
+
+function checkHold(
   deps: HoldDeps,
   id: string,
   holdId: string,
@@ -441,20 +447,29 @@ async function checkAndCommit(
   const { hold, records } = checked.value;
   // Here, where every free booking passes, so no caller can leave the payment out.
   if (records.some((r) => deps.payments.takesPayment(r.id))) return { ok: false, error: "This time is paid by card. Pay for it to book it." };
-  const commit = () => deps.openHolds.whileBooking(holdId, () => commitNow(deps, checked.value));
-  if (hold.account !== null) return commit();
+  return bookedInTurn(deps, hold, () => deps.openHolds.whileBooking(holdId, () => commitNow(deps, checked.value)));
+}
 
-  // A visitor's hold did not count when it was placed (booking-limits.ts), so it is counted now, in the
-  // calendar's turn until it is booked. Whoever books first has the place.
-  const calendarId = deps.registry.get(id)?.partOf ?? id;
+/**
+ * Do `book` with a held time, unless others took the last place on its day or in its week since it was
+ * held. `book` books it, or begins its card payment. In the calendar's turn, so that of many at once
+ * each counts those before it. The owner is not bound by it. The hold of whoever is too late is given back.
+ */
+export async function bookedInTurn<T>(deps: HoldDeps, hold: OpenHold, book: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
+  if (ownsAll(deps.registry, [hold.calendarId], hold.account)) return book();
+  const calendarId = deps.registry.get(hold.calendarId)?.partOf ?? hold.calendarId;
+  const rules = deps.registry.get(calendarId)?.rules;
+  // Nothing to count, so nobody waits for anybody.
+  if (rules && rules.bookingsPerDay === null && rules.bookingsPerWeek === null) return book();
   return inTurn(calendarId, async () => {
     const calendar = deps.registry.get(calendarId);
-    if (!calendar) return GONE;
-    const refused = await limitRefusal(deps, calendar, hold, nowOf(deps)).catch(() => NOT_CHECKED);
-    if (!refused) return commit();
-    // Not when it only could not be checked: then the same hold can be confirmed again.
-    if (refused !== NOT_CHECKED) await giveBack(deps, hold);
-    return refused;
+    if (!calendar) return { ...GONE, isLost: true };
+    const refused = await fullMeanwhile(deps, calendar, hold, nowOf(deps)).catch(() => NOT_CHECKED);
+    if (!refused) return book();
+    // It only could not be checked, so the same hold can be confirmed again.
+    if (refused === NOT_CHECKED) return refused;
+    await giveBack(deps, hold);
+    return { ...refused, isLost: true };
   });
 }
 

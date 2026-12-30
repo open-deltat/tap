@@ -84,12 +84,37 @@ describe("each rule at its limit, one below and one above", () => {
     expect((await book("week", MON + 7 * DAY, person(3))).ok).toBe(true);
   });
 
-  test("the last place on a day that somebody only holds is refused as being booked, and comes back", async () => {
-    const { hold, ...f } = setup({ a: { bookingsPerDay: 1 } });
-    const held = await hold("a", MON, ANNA);
-    expect(await hold("a", MON + HOUR, person(1))).toMatchObject({ ok: false, error: expect.stringContaining("right now") });
-    if (held.ok) await releaseHold(f, "a", held.value.holdId);
-    expect((await hold("a", MON + HOUR, person(1))).ok).toBe(true);
+  test.each([
+    ["an account", BEN],
+    ["a visitor", null],
+  ])("holding the last places of a day keeps nobody from booking: %s books first and has it", async (_, first) => {
+    const { hold, book, booked, ...f } = setup({ a: { bookingsPerDay: 2 } });
+    const held = [await hold("a", MON, ANNA), await hold("a", MON + HOUR, ANNA)];
+    expect(await Promise.all([2, 3].map(async (i) => (await book("a", MON + i * HOUR, first)).ok))).toEqual([true, true]);
+    for (const h of held) {
+      if (!h.ok) throw new Error(h.error);
+      expect(await commitHold(f, "a", h.value.holdId, "Anna", null, ANNA)).toMatchObject({ ok: false, isLost: true, error: expect.stringContaining("Mon 7 Jan is full") });
+    }
+    expect(await booked("a")).toHaveLength(2);
+    expect(f.openHolds.on(["a"])).toEqual([]);
+  });
+
+  test("of many who hold the last place at once, one books it", async () => {
+    const { hold, booked, state, ...f } = setup({ a: { bookingsPerDay: 1 } });
+    const people = [null, ...Array.from({ length: 9 }, (_, i) => person(i))];
+    const held = await Promise.all(people.map((who, i) => hold("a", MON + i * HOUR, who)));
+    state.latencyMs = 1;
+    const outcomes = await Promise.all(held.map((h, i) => (h.ok ? commitHold(f, "a", h.value.holdId, "Anna", null, people[i] ?? null) : h)));
+    expect(held.every((h) => h.ok)).toBe(true);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(await booked("a")).toHaveLength(1);
+  });
+
+  test("the owner books past a full day, also what they held before it was full", async () => {
+    const { hold, book, ...f } = setup({ a: { bookingsPerDay: 1 } });
+    const held = await hold("a", MON, OWNER);
+    expect((await book("a", MON + HOUR, ANNA)).ok).toBe(true);
+    expect(held.ok && (await commitHold(f, "a", held.value.holdId, "Owner", null, OWNER)).ok).toBe(true);
   });
 
   test("open holds on one calendar, below the site's own limit", async () => {

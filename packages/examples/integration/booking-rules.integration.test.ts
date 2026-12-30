@@ -242,7 +242,7 @@ describe.skipIf(!enabled)("rules that change meanwhile", () => {
     const held = must(await s.hold(id, at(3, 9), ANNA));
     must(await s.setRules(id, {}, "request"));
     expect((await s.hold(id, at(3, 11))).ok).toBe(false);
-    expect(await commitHold(s, id, held.holdId, "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY });
+    expect(await commitHold(s, id, held.holdId, "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY, isLost: true });
     await releaseHold(s, id, held.holdId);
     expect(await s.dt.holds.get(id)).toEqual([]);
 
