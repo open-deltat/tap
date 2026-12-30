@@ -168,18 +168,25 @@ const SOURCE = {
         email: z.string().max(320).optional(),
         note: z.string().max(500).optional(),
         people: z.number().int().min(1).max(10_000).optional(),
-        from_rows: z.array(RowNumber).max(1_000).optional().describe("The numbers of the old rows this booking comes from. Give it whenever one old row becomes several bookings or several become one"),
+        from_rows: z.array(RowNumber).min(1).max(1_000).describe("The number of the old row this booking comes from, or several where they make one booking. A weekly row gives its number to each of its dates"),
       })
     )
     .max(MOST_ROWS)
     .optional()
     .describe("The bookings of a table (Excel, CSV, a photo, a timetable), each written out by you: a weekly row becomes one for every date. Nothing is guessed here, so a row in another form stops everything. Two bookings of one room at the same time are both passed, and the answer names them"),
   not_copied: z
-    .array(z.strictObject({ row: RowNumber.describe("The line in the file, or in a timetable the filled cells counted row by row from the top left. The same numbers as in from_rows"), text: z.string().min(1).max(1_000).describe("The old row as it stands there"), why: z.string().min(1).max(200).describe('In plain words for the person, e.g. "is cancelled" or "has no length". The same words for the same reason') }))
+    .array(
+      z.strictObject({
+        row: RowNumber.describe("Its number, counted as rows_in_old_table says"),
+        text: z.string().min(1).max(1_000).describe("The old row as it stands there"),
+        why: z.string().min(1).max(200).describe('In plain words for the person, e.g. "is cancelled" or "has no length". The same words for the same reason'),
+        partly_copied: z.string().min(1).max(200).optional().describe('Only for a row that is in from_rows as well: what of it is among the bookings, e.g. "the lesson on 5 January is copied"'),
+      })
+    )
     .max(MOST_ROWS)
     .optional()
-    .describe("With rows: every old row you left out or are not sure about, also cancelled and free ones, totals and notes. Where only a part of a row is sure, that part goes into rows and the same row is named here as well. The person sees each of them before the calendar opens, because those times can be booked here"),
-  rows_in_old_table: z.number().int().min(1).max(100_000).optional().describe("With rows: how many rows the old table has that say anything, without title and headings. In a timetable every cell that says something counts as a row. rows and not_copied together have to come to this number, each old row counted once"),
+    .describe("With rows: every old row you left out or are not sure about, also cancelled and free ones, totals and notes. Where only a part of a row is sure, that part goes into rows, and the row is named here as well, with partly_copied. The person sees each of them before the calendar opens, because those times can be booked here"),
+  rows_in_old_table: z.number().int().min(1).max(100_000).optional().describe("With rows: how many rows the old table has. Count the rows that say anything, below the title and headings, from 1; empty ones have no number. In a timetable count the filled cells instead, row by row from the top left. Every number from 1 to this one has to be in from_rows of a booking or in not_copied, or nothing is copied and you are told which are missing"),
 };
 type Given = z.infer<z.ZodObject<typeof SOURCE>>;
 
@@ -190,7 +197,14 @@ function sourceOf({ link, text, rows, not_copied: notCopied = [], rows_in_old_ta
   if (text !== undefined) return isCalendarFile(text) ? { kind: "file", bytes: new TextEncoder().encode(text) } : { refused: "That is no .ics file. Read the table yourself and pass its bookings as rows, with not_copied and rows_in_old_table." };
   if (rows === undefined) return null;
   if (total === undefined) return { refused: "Say with rows_in_old_table how many rows the old table has, so that none is lost." };
-  return { kind: "given", table: { rows: rows.map(({ people, from_rows: fromRows, ...row }) => ({ ...row, people: people?.toString(), fromRows })), notCopied, total } };
+  return {
+    kind: "given",
+    table: {
+      rows: rows.map(({ people, from_rows: fromRows, ...row }) => ({ ...row, people: people?.toString(), fromRows })),
+      notCopied: notCopied.map(({ partly_copied: partly, ...row }) => ({ ...row, partly })),
+      total,
+    },
+  };
 }
 
 const TABLES =

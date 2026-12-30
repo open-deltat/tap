@@ -4,6 +4,7 @@ import { DetailsFull, type BookingDetailsStore } from "../booking-details";
 import type { Outcome } from "../bookable-service";
 import { calendarWrites } from "../calendar-writes";
 import { whileClosing } from "../closing";
+import { collapseDisplayText } from "../display-text";
 import { MAX_CALENDARS_PER_OWNER, type MyCalendarsService } from "../my-calendars";
 import { deleteOwnedCalendar, openOwnedCalendar } from "../owned-calendar-service";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../public-bookables";
@@ -165,7 +166,9 @@ const NOT_FINISHED = "Something broke on the way. Nothing is lost: do the same a
 const TOO_MANY = `One account can bring over ${MAX_BOOKINGS.toLocaleString("en")} bookings in all, and with this it would be more. Delete a calendar you brought over and no longer need, export a shorter period, or choose an earlier last day for repeating bookings.`;
 const BAD_UNTIL = "Repeating bookings can be copied for any day from today to a year ahead.";
 const NO_LATER = "To copy repeating bookings for longer, give us an export of your old calendar again.";
-const EARLIER_UNTIL ="Repeating bookings are copied for longer than that already. Pick a later day.";
+const LINKED_TABLE = "That link gives a table and not a calendar. Download it, then bring it as a file or give it to your assistant.";
+const NOT_SAID = "Say first whether everything from your old calendar is in the table. If not, write what is missing.";
+const EARLIER_UNTIL = "Repeating bookings are copied for longer than that already. Pick a later day.";
 const NOTHING_NEWER = "Give us a newer export of your old calendar, or say that nothing changed there since you exported it.";
 
 /** "“Doubles, 2 people” is now “Doubles, 4 people”" */
@@ -187,13 +190,19 @@ export function createImportService(deps: ImportDeps): ImportService {
   /** Two days more than that, because which zone the day is in is only known once the calendar is read. */
   const windowUntil = (until: string): Window => ({ from: now() - LOOK_BACK_MS, now: now(), until: Date.parse(until) + 2 * DAY });
 
-  async function readFrom(source: Source, window: Window, { zone, zones }: Pick<Choices, "zone" | "zones">, browserZone: string | null): Promise<Read<SourceReading>> {
+  async function readFrom(source: Source, window: Window, { zone, zones, notInTable = "" }: Pick<Choices, "zone" | "zones" | "notInTable">, browserZone: string | null): Promise<Read<SourceReading>> {
     const options = { window, zone: zone ?? null, fallback: browserZone ?? "UTC", zoneNames: zones };
     if (source.kind === "given") return readGivenTable(source.table, options);
     const bytes = source.kind === "file" ? ok(source.bytes) : await (deps.fetchLink ?? fetchLink)(source.url);
     if (!bytes.ok) return bytes;
     const read = await readSource(bytes.value, options);
     if (!read.ok) return read;
+    if (read.value.kind === "table") {
+      // A link is read again without anybody there to say what is missing.
+      if (source.kind === "link") return fail(LINKED_TABLE);
+      const missing = notInTable.split("\n").map(collapseDisplayText).filter((line) => line !== "");
+      return ok({ ...read.value, unsure: [...read.value.unsure, ...missing.map((what): Unsure => ({ what, at: null, problem: "is not in your table, as you told us", said: null, copied: false, room: null }))] });
+    }
     const isFar = (e: SourceEntry) => e.end > now() + FURTHEST_MS;
     const far = read.value.entries.filter(isFar).map((e): Unsure => ({ what: nameOf(e), at: e, problem: `is more than ${FURTHEST_YEARS} years ahead`, said: null, copied: false, room: e.labels.room?.join(", ") ?? null }));
     return far.length === 0 ? read : ok({ ...read.value, entries: read.value.entries.filter((e) => !isFar(e)), unsure: [...read.value.unsure, ...far] });
@@ -320,6 +329,8 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (!understood.ok) return understood;
     if (understood.value.state === "asks") return fail("Something in that calendar still has to be answered first. Look at it once more.");
     const { layout, summary } = understood.value;
+    // An assistant accounts for every row by its number instead.
+    if (input.source.kind === "file" && summary.kind === "table" && input.choices.notInTable === undefined) return fail(NOT_SAID);
     const link = input.source.kind === "link" ? input.source.url : null;
 
     const fingerprint = createHash("sha256")
@@ -356,6 +367,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       wholeDays: input.choices.wholeDays ?? "close",
       zones: input.choices.zones,
       together: input.choices.together,
+      notInTable: input.choices.notInTable,
       link,
       fingerprint,
       until: layout.until,
@@ -576,7 +588,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       const opened = await openOwnedCalendar(owned, { id, owner });
       if (!opened.ok) return opened;
     }
-    const opened: ImportRecord = { ...after, link: null, unsure: [] };
+    const opened: ImportRecord = { ...after, link: null, unsure: [], notInTable: undefined };
     deps.imports.put(opened);
     return ok({ switched: true, import: view(opened) });
   }

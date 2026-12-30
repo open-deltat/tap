@@ -41,6 +41,8 @@ export const ChoicesSchema = z.strictObject({
   as: z.enum(["calendars", "tables"]).optional(),
   /** Whether entries over whole days, such as holidays, close the calendar. */
   wholeDays: z.enum(["close", "leave out"]).optional(),
+  /** What the owner knows is not in the table they filled in, one to a line, or nothing where all of it is. Nobody but them can know. */
+  notInTable: z.string().max(20_000).optional(),
 });
 export type Choices = z.infer<typeof ChoicesSchema>;
 
@@ -140,6 +142,7 @@ export function latestFor(entries: readonly SourceEntry[], most: number, zone: s
 }
 
 export interface Summary {
+  readonly kind: SourceReading["kind"];
   readonly name: string;
   readonly zone: string;
   readonly zoneFrom: "you" | "file" | "this browser";
@@ -287,6 +290,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const nameless = new Set(split?.without);
   const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until };
   const summary: Summary = {
+    kind: reading.kind,
     name,
     zone,
     zoneFrom: choices.zone ? "you" : reading.zone ? "file" : "this browser",

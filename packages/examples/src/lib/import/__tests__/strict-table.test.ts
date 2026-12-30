@@ -123,23 +123,41 @@ describe("the headings", () => {
 });
 
 describe("a table that an assistant has read", () => {
-  const row = (day: number, more: Partial<GivenTable["rows"][number]> = {}) => ({ start: `2027-01-${String(day).padStart(2, "0")} 08:00`, end: `2027-01-${String(day).padStart(2, "0")} 09:00`, name: "Anna", ...more });
+  const row = (day: number, more: Partial<GivenTable["rows"][number]> = {}) => ({ start: `2027-01-${String(day).padStart(2, "0")} 08:00`, end: `2027-01-${String(day).padStart(2, "0")} 09:00`, name: "Anna", fromRows: [day], ...more });
   const given = (rows: GivenTable["rows"], notCopied: GivenTable["notCopied"], total: number) => readGiven({ rows, notCopied, total }, BERLIN);
+  const left = (n: number, more: Partial<GivenTable["notCopied"][number]> = {}) => ({ row: n, text: "Ben, 2", why: "has a length without a unit", ...more });
 
-  test("adds up: one weekly row is many bookings, and what is left out is the owner's to see", () => {
-    const read = given([row(5, { fromRows: [1] }), row(12, { fromRows: [1] }), row(6)], [{ row: 3, text: "Ben, 2", why: "has a length without a unit" }], 3);
+  test("accounts for each old row: a weekly one is many bookings, and what is left out is the owner's to see", () => {
+    const read = given([row(5, { fromRows: [1] }), row(12, { fromRows: [1] }), row(6, { fromRows: [2, 4] })], [left(3)], 4);
     expect(read.ok && read.value.entries).toHaveLength(3);
     expect(read.ok && read.value.unsure).toEqual([{ what: "Row 3: Ben, 2", at: null, problem: "has a length without a unit", said: null, copied: false, room: null }]);
   });
 
-  test("is refused with the difference where it doesn't", () => {
-    expect(errorOf(given([row(5, { fromRows: [1] }), row(6, { fromRows: [4] })], [{ row: 2, text: "x", why: "y" }], 5))).toBe(
-      "Nothing was copied. The old table has 5 rows, and rows and not_copied stand for 3 of them: 2 missing. Nothing is said about 3. Put every row in one of the two."
+  test("is refused with the numbers of the rows nothing is said about", () => {
+    expect(errorOf(given([row(5, { fromRows: [1] }), row(6, { fromRows: [4] })], [left(2)], 9))).toBe(
+      "Nothing was copied.\nNothing is said about 6 old rows: 3, 5 to 9. Read them again. Each belongs in from_rows of its bookings or in not_copied."
     );
-    expect(errorOf(given([row(5), row(12)], [], 1))).toContain("1 too many");
+    expect(errorOf(given([row(5, { fromRows: [1] })], [], 2))).toContain("Nothing is said about old row 2. Read it again.");
+  });
+
+  test("is refused where the count is right and a row is not", () => {
+    const error = errorOf(given([row(5, { fromRows: [1] }), row(6, { fromRows: [3] }), row(7, { fromRows: [4] })], [], 3));
+    for (const said of ["old row 2.", "there is no old row 4."]) expect(error).toContain(said);
+  });
+
+  test("a row on both sides has to say what of it is copied, and its owner reads that", () => {
+    expect(errorOf(given([row(5, { fromRows: [1] })], [left(1)], 1))).toContain("at once: 1. Take each out of one of the two, or say in partly_copied");
+    const read = given([row(5, { fromRows: [1] })], [left(1, { partly: "the lesson on 5 January is copied" })], 1);
+    expect(read.ok && read.value.unsure).toMatchObject([{ said: "the lesson on 5 January is copied", copied: false }]);
+  });
+
+  test("with a hundred thousand rows missing is refused in a few lines", () => {
+    const every = errorOf(given([row(5, { fromRows: Array.from({ length: 1_000 }, (_, i) => i * 100 + 1) })], [], 100_000));
+    expect(every).toContain("99,000 old rows: 2 to 100, 102 to 200");
+    expect(every.length).toBeLessThan(5_000);
   });
 
   test("is as strict about its rows as a file is", () => {
-    expect(errorOf(given([row(5), row(6, { end: "45 min" })], [], 2))).toContain("Row 2: end is not written like");
+    expect(errorOf(given([row(5, { fromRows: [1] }), row(6, { fromRows: [2], end: "45 min" })], [], 2))).toContain("Row 2: end is not written like");
   });
 });

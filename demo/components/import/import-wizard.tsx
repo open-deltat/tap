@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { ImportView } from "@open-deltat/examples/lib/import/import-service";
 import type { Ask, Choices, Summary } from "@open-deltat/examples/lib/import/understand";
+import { AllInTable } from "./all-in-table";
 import { MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
 import { OldCalendar } from "./old-calendar";
 import { Questions } from "./questions";
@@ -87,6 +88,15 @@ export function ImportWizard() {
           <div aria-busy={busy === "reading"} className={busy === "reading" ? "pointer-events-none opacity-60 transition-opacity delay-150 motion-reduce:transition-none" : undefined}>
             <Understood summary={step.summary} choices={choices} onChoose={setChoices} onReread={(wanted) => void read(step.from, wanted, false)} />
           </div>
+          {step.summary.kind === "table" ? (
+            <AllInTable
+              value={choices.notInTable}
+              onChange={(notInTable) => {
+                setError(null);
+                setChoices({ ...choices, notInTable });
+              }}
+            />
+          ) : null}
           {error ? <Refusal>{error}</Refusal> : null}
           <div className="flex flex-col gap-3">
             <p className="text-[14.5px] leading-relaxed text-dt-ink-2">This makes a copy that nobody can book on yet. People keep booking in your old calendar until you switch over.</p>

@@ -118,8 +118,8 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     if (!done.switched) throw new Error("the old calendar changed between the two");
     return { difference, import: done.import };
   };
-  /** Made, and still closed. */
-  const copyOf = async (source: Source, choices: Choices = {}, owner = OWNER) => service.create(owner, { source, choices, browserZone: UTC });
+  /** Made, and still closed. A table has everything in it, unless a test says otherwise. */
+  const copyOf = async (source: Source, choices: Choices = {}, owner = OWNER) => service.create(owner, { source, choices: { notInTable: "", ...choices }, browserZone: UTC });
   /** Made and switched over. */
   const bringFrom = async (source: Source, choices: Choices = {}) => {
     const made = await copyOf(source, choices);
@@ -297,12 +297,12 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
 });
 
 describe.skipIf(!enabled)("a table that an assistant has read", () => {
-  const time = (start: number, name: string, room: string, fromRows?: number[]) => ({ start: wall(start), end: wall(start + HOUR), name, room, fromRows });
+  const time = (start: number, name: string, room: string, fromRows: number[]) => ({ start: wall(start), end: wall(start + HOUR), name, room, fromRows });
   const lessons = [0, 7, 14].map((day) => time(at(day, 9), "Anna", "Mia", [1]));
 
   test("one weekly row takes every date it stands for, and what was left out holds up the switch", async () => {
     const s = site();
-    const source: Source = { kind: "given", table: { rows: [...lessons, time(at(1, 9), "Ben", "Tom")], notCopied: [{ row: 3, text: "Cem, 2", why: "has a length without a unit" }], total: 3 } };
+    const source: Source = { kind: "given", table: { rows: [...lessons, time(at(1, 9), "Ben", "Tom", [2])], notCopied: [{ row: 3, text: "Cem, 2", why: "has a length without a unit" }], total: 3 } };
     const made = must(await s.copyOf(source, { week: EVERY_DAY })).import;
     const mia = the(made.calendars.find((c) => c.name === "Mia")).id;
     const { seen } = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED));
@@ -331,6 +331,37 @@ describe.skipIf(!enabled)("a table that an assistant has read", () => {
     expect(refusal(await s.service.look(OWNER, halls.id, look(fromTable([row(at(0, 9), "Anna", "Hall 1")]))))).toContain("calendar file");
     const courts = must(await s.copyOf(fromTable([row(at(0, 9), "Anna", "Court 1"), row(at(0, 9), "Ben", "Court 2")]))).import;
     expect(refusal(await s.service.look(OWNER, courts.id, look(fromTable([row(at(0, 9), "Anna")]))))).toContain("which room");
+  });
+});
+
+describe.skipIf(!enabled)("our own table, filled in by hand", () => {
+  const filled = fromTable([row(at(0, 9), "Anna")]);
+
+  test("is not copied before its owner says whether everything is in it", async () => {
+    const s = site();
+    expect(refusal(await s.copyOf(filled, { notInTable: undefined }))).toContain("everything from your old calendar");
+    expect(s.service.list(OWNER)).toEqual([]);
+    must(await s.copyOf(fromIcs(tenDays()), { notInTable: undefined }));
+  });
+
+  test("what they say is missing holds up the switch, also after a newer table, and is forgotten once it opens", async () => {
+    const s = site();
+    const made = must(await s.copyOf(filled, { week: EVERY_DAY, notInTable: "Tuesdays 18:00, club\n\n  Ben’s ten lessons " }));
+    const missing = ["Tuesdays 18:00, club", "Ben’s ten lessons"];
+    expect(made.summary.unsure.lines).toMatchObject(missing.map((what) => ({ what, copied: false })));
+    const newer: Look = { source: fromTable([row(at(0, 9), "Anna"), row(at(1, 9), "Cem")]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    for (const look of [NOTHING_CHANGED, newer]) {
+      const difference = must(await s.service.look(OWNER, made.import.id, look));
+      expect(whatIn(difference.unsure)).toEqual(missing);
+      expect(refusal(await s.service.switchOver(OWNER, made.import.id, { ...look, seen: difference.seen, notCopied: 0 }))).toContain("2 entries");
+    }
+    await s.agree(made.import.id, newer);
+    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Ben");
+  });
+
+  test("a link to a table is refused: nobody would be asked when it is read again", async () => {
+    const s = site({ link: async () => ({ ok: true, value: new TextEncoder().encode(`start,end,room,name\n${row(at(0, 9), "Anna")}`) }) });
+    expect(refusal(await s.copyOf({ kind: "link", url: "https://example.com/a.csv" }))).toContain("a table and not a calendar");
   });
 });
 

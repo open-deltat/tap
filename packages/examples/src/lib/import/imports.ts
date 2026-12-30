@@ -8,7 +8,7 @@ import { ChoicesSchema } from "./understand";
  * Which old calendar became which calendars here, so that a newer reading finds them again.
  *
  * Whether a calendar is open is on the calendar (notOpenYet), not here. A link to an old calendar lets
- * anyone read it, and what could not be read has names in it, so both are kept only until the owner
+ * anyone read it, and what is not copied has names in it, so all of that is kept only until the owner
  * switches over, and the link is never shown.
  *
  * One file, one process, like the registry beside it.
@@ -28,6 +28,7 @@ const ImportRecord = z.object({
   /** The answers a newer reading is read with. */
   zones: ChoicesSchema.shape.zones,
   together: ChoicesSchema.shape.together,
+  notInTable: ChoicesSchema.shape.notInTable,
   link: z.string().nullable(),
   /** The same for the same source and choices, so that asking twice makes it once. */
   fingerprint: z.string(),

@@ -19,7 +19,7 @@ A link is best: Δt reads it again by itself when you switch over.
 
 > Read this table of bookings and bring it over to my Δt calendar with import_calendar. Ask me whenever it is not clear what a length, AM or PM, a status or a note about a changed time means. Don't guess, and list every row you leave out.
 
-It has to account for every row. If the bookings and the rows it left out don't add up to the rows of your table, Δt refuses. Every row it left out is shown to you with its number, its text and the reason, and you confirm those before the calendar opens.
+It has to account for every row by its number, counted from the first row below the headings. If it says nothing about row 12, Δt copies nothing and names row 12. Every row it left out is shown to you with its number, its text and the reason, and you confirm those before the calendar opens.
 
 ## Our own table
 
@@ -34,6 +34,8 @@ Download the empty table on the import page. It is a CSV file with these columns
 | `email`, `note`, `people` | `people` is a whole number | if you like |
 
 There are no lengths, no AM or PM and no repeats: a weekly lesson is one row for each date. If any row doesn't fit, nothing is copied, and you see which rows and why. Excel likes to rewrite times, so set the columns `start` and `end` to Text before you type.
+
+Before it copies the table, Δt asks whether everything from your old calendar is in it. If you didn't get to all of it, write down what is missing, one to a line. You see those lines again before you switch over, because those times can be booked here.
 
 ## What it works out, and what you check
 
@@ -82,9 +84,11 @@ Add it in the calendar's settings. You see the differences in the same way, book
 
 For a table, three things go together:
 
-- `rows`: the bookings with the same columns as [our own table](#our-own-table), each written out. `from_rows` says which rows of the old table a booking comes from, so that one weekly row can become many.
-- `not_copied`: every old row that is left out or unclear, with `row`, `text` and `why`.
-- `rows_in_old_table`: how many rows the old table has. In a timetable, each cell that says something counts as one.
+- `rows`: the bookings with the same columns as [our own table](#our-own-table), each written out, and with `from_rows`: the numbers of the old rows it comes from. A weekly row gives its number to every date.
+- `not_copied`: every old row that is left out or unclear, with `row`, `text` and `why`. If a part of it is among the bookings, `partly_copied` says which.
+- `rows_in_old_table`: how many rows the old table has. Rows are counted from 1 below the headings, without empty ones. In a timetable, count the filled cells row by row.
+
+Each number from 1 to `rows_in_old_table` has to be in one of the two lists. Otherwise nothing is copied, and the answer names the missing numbers.
 
 Your agent sees the names and titles of entries that are in question: what changed, what is there twice, and what could not be read. It does not get the other names. It always gets the full number and what each kind is, and pages through a long list with `show`.
 

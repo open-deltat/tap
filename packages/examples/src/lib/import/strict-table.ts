@@ -46,6 +46,8 @@ function instantIn(text: string, zone: string): number | "unreadable" | "clock c
   }
 }
 
+/** Nobody reads more than this many in a row, and there can be tens of thousands. */
+const MOST_SAID = 200;
 /** "2 to 9, 12" */
 function sayRows(rows: readonly number[]): string {
   const runs = rows.reduce<{ from: number; to: number }[]>((all, row) => {
@@ -54,7 +56,8 @@ function sayRows(rows: readonly number[]): string {
     else all.push({ from: row, to: row });
     return all;
   }, []);
-  return runs.map(({ from, to }) => (from === to ? `${from}` : to === from + 1 ? `${from}, ${to}` : `${from} to ${to}`)).join(", ");
+  const said = runs.slice(0, MOST_SAID).map(({ from, to }) => (from === to ? `${from}` : to === from + 1 ? `${from}, ${to}` : `${from} to ${to}`));
+  return `${said.join(", ")}${runs.length > MOST_SAID ? " and more" : ""}`;
 }
 const SAID = 60;
 const quoted = (text: string): string => `“${text.length > SAID ? `${text.slice(0, SAID)}…` : text}”`;
@@ -174,34 +177,40 @@ export function readTable(text: string, options: TableOptions): Read<Reading> {
 
 /** What an assistant made of a table in any other form: the bookings, and every row it left behind. */
 export interface GivenTable {
-  readonly rows: readonly (Readonly<Partial<Record<TableColumn, string>>> & { readonly fromRows?: readonly number[] })[];
-  readonly notCopied: readonly { readonly row: number; readonly text: string; readonly why: string }[];
-  /** How many rows the old table has. */
+  /** `fromRows` are the old rows a booking was read from. */
+  readonly rows: readonly (Readonly<Partial<Record<TableColumn, string>>> & { readonly fromRows: readonly number[] })[];
+  /** `partly` says what of the row is among the bookings all the same. */
+  readonly notCopied: readonly { readonly row: number; readonly text: string; readonly why: string; readonly partly?: string }[];
+  /** How many rows the old table has. They are counted from 1. */
   readonly total: number;
 }
 
-/** Whether every row of the old table is one of the bookings or named as left out. */
-function unaccounted({ rows, notCopied, total }: GivenTable): string | null {
-  const named = new Set([...rows.flatMap((r) => r.fromRows ?? []), ...notCopied.map((n) => n.row)]);
-  const alone = rows.filter((r) => (r.fromRows ?? []).length === 0).length;
-  const count = named.size + alone;
-  if (count === total) return null;
-  const sorted = [...named].sort((a, b) => a - b);
-  const gaps = alone > 0 ? [] : Array.from({ length: Math.min(MAX_ENTRIES, (sorted.at(-1) ?? 0) - (sorted[0] ?? 0)) }, (_, i) => (sorted[0] ?? 0) + i).filter((n) => !named.has(n));
-  const sum = `The old table has ${total.toLocaleString("en")} rows, and rows and not_copied stand for ${count.toLocaleString("en")} of them`;
-  return count < total
-    ? `${sum}: ${(total - count).toLocaleString("en")} missing.${gaps.length > 0 ? ` Nothing is said about ${sayRows(gaps)}.` : ""} Put every row in one of the two.`
-    : `${sum}: ${(count - total).toLocaleString("en")} too many. Where several bookings come from one row, give each its number in from_rows.`;
+/**
+ * Whether every row of the old table is one of the bookings or named as left out. A count could come
+ * out right with one row forgotten and another one there twice, so it is asked of each number.
+ */
+function unaccounted({ rows, notCopied, total }: GivenTable): string[] {
+  const copied = new Set(rows.flatMap((r) => r.fromRows));
+  const left = new Set(notCopied.map((n) => n.row));
+  const inOrder = (numbers: Iterable<number>) => sayRows([...new Set(numbers)].sort((a, b) => a - b));
+  const missing = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !copied.has(n) && !left.has(n));
+  const beyond = [...copied, ...left].filter((n) => n > total);
+  const both = notCopied.filter((n) => copied.has(n.row) && (n.partly ?? "").trim() === "").map((n) => n.row);
+  return [
+    missing.length > 0 && `Nothing is said about ${missing.length === 1 ? "old row" : `${missing.length.toLocaleString("en")} old rows:`} ${inOrder(missing)}. Read ${missing.length === 1 ? "it" : "them"} again. Each belongs in from_rows of its bookings or in not_copied.`,
+    beyond.length > 0 && `The old table has ${total.toLocaleString("en")} rows by rows_in_old_table, so there is no old row ${inOrder(beyond)}. Count again.`,
+    both.length > 0 && `In from_rows and in not_copied at once: ${inOrder(both)}. Take each out of one of the two, or say in partly_copied what of it is among the bookings.`,
+  ].filter((said) => said !== false);
 }
 
 export function readGiven(given: GivenTable, options: TableOptions): Read<Reading> {
-  const error = unaccounted(given);
-  if (error !== null) return { ok: false, error: `Nothing was copied. ${error}` };
+  const unsaid = unaccounted(given);
+  if (unsaid.length > 0) return { ok: false, error: ["Nothing was copied.", ...unsaid].join("\n") };
   const read = readRows(
     given.rows.map((cells, i) => ({ number: i + 1, cells: Object.fromEntries(TABLE_COLUMNS.map((c) => [c, collapseDisplayText(cells[c] ?? "")])) })),
     options
   );
-  if (!read.ok) return read;
-  const unsure = given.notCopied.map(({ row, text, why }): Unsure => ({ what: `Row ${row}: ${collapseDisplayText(text)}`, at: null, problem: collapseDisplayText(why), said: null, copied: false, room: null }));
+  if (!read.ok) return { ok: false, error: `${read.error}\nThese numbers count the entries of rows as you passed them, from 1.` };
+  const unsure = given.notCopied.map(({ row, text, why, partly = "" }): Unsure => ({ what: `Row ${row}: ${collapseDisplayText(text)}`, at: null, problem: collapseDisplayText(why), said: collapseDisplayText(partly) || null, copied: false, room: null }));
   return { ok: true, value: { ...read.value, unsure } };
 }
