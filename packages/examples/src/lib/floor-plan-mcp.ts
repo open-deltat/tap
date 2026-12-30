@@ -62,7 +62,7 @@ export const FloorPlanArg = z
     tables_or_seats: z.array(Item).max(MAX_FLOOR_ITEMS).optional(),
     rows: z.array(Row).max(MAX_FLOOR_ITEMS).optional().describe("Straight rows of seats, written once instead of seat by seat"),
     labels: z.array(Label).max(MAX_FLOOR_MARKS).optional(),
-    revision: z.number().optional().describe("From get_floor_plan. Pass it when changing a plan, so a change someone else just made is not lost"),
+    revision: z.number().optional().describe("From get_floor_plan. Required when the calendar already has a plan, so a change someone else just made is not lost"),
   })
   .describe(
     `What can be picked and where it stands, seen from above. Everything sits on a grid of whole units (25 cm is a good unit for a restaurant, one seat for a cinema). Nothing that can be booked may overlap or reach outside. At most ${MAX_FLOOR_ITEMS} tables or seats`

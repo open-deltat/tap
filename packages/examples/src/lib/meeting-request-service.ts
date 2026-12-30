@@ -4,6 +4,7 @@ import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
 import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
+import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 
@@ -257,6 +258,10 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         if (!hold) {
           deps.store.decide(requestId, { status: "unavailable", decidedAt: now() });
           return fail("That time was taken after the request came in, so nothing was booked. The request now shows as unavailable.");
+        }
+        if (takenAway(deps.registry, request.calendarId)) {
+          await deps.dt.holds.release(hold.id).catch(() => {});
+          return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }
         const outcome = await commitAndConfirm(deps.dt, {
           resourceId: request.calendarId,

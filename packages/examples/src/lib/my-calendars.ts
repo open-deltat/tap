@@ -117,12 +117,12 @@ export interface MyCalendarsService {
   create(owner: string, input: CreateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
-  /** Delete a calendar the caller owns; refused while it has future bookings. */
+  /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
   delete(owner: string, calendarId: string): Promise<Outcome<{ id: string; revokedPasses: number }>>;
   /** Change how a calendar the caller owns shows publicly; refused when the view does not fit it. */
   setDisplay(owner: string, calendarId: string, display: string): Promise<Outcome<MyCalendar>>;
-  /** Draw the tables or seats of a calendar the caller owns, change the drawing, or drop it with null. */
-  setFloor(owner: string, calendarId: string, plan: unknown): Promise<Outcome<MyCalendar>>;
+  /** Draw the tables or seats of a calendar the caller owns, change the drawing, or drop it with null and the `revision` it has. */
+  setFloor(owner: string, calendarId: string, plan: unknown, revision?: number): Promise<Outcome<MyCalendar>>;
   /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
   readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
   /** Let search find a calendar the caller owns, or take it out again with null. */
@@ -402,10 +402,11 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!revoked.ok) return revoked;
       // deleteOwnedCalendar removes deltat's resource before the registry entry, so a failure leaves the
       // calendar in place and listed, which is what the answer then says.
-      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner }).catch(() => null);
+      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: true }).catch(() => null);
       if (!removed?.ok) {
         const passes = revoked.value ? ` Its ${revoked.value} live booking pass${revoked.value === 1 ? " was" : "es were"} revoked.` : "";
-        return fail(`The calendar could not be deleted just now, so it is still there.${passes} Try again.`);
+        const reason = removed ? `${removed.error} So it was not deleted` : "The calendar could not be deleted just now, so it is still there";
+        return fail(`${reason}.${passes} Try again in a few minutes.`);
       }
       return ok({ id: calendarId, revokedPasses: revoked.value });
     },
@@ -427,8 +428,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       return ok(view(updated, resource));
     },
 
-    async setFloor(owner, calendarId, plan) {
-      const set = await setFloorPlan(deps, { id: calendarId, owner, plan });
+    async setFloor(owner, calendarId, plan, revision) {
+      const set = await setFloorPlan(deps, { id: calendarId, owner, plan, revision });
       if (!set.ok) return set;
       const resource = await deps.dt.resources.find(calendarId).catch(() => null);
       return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");

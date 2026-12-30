@@ -93,6 +93,11 @@ interface StoredRecord
   readonly listing?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
+  /**
+   * The revision of the plan that was taken away last. The next plan counts on from it, or a drawing
+   * made from the old one would pass for one made from the new.
+   */
+  readonly removedFloorRevision?: number;
 }
 
 interface RegistryFile {
@@ -151,6 +156,8 @@ export interface BookableRegistry {
       floor?: FloorPlan | null;
     }
   ): BookableRecord | undefined;
+  /** The number the calendar's next plan gets. No two plans of one calendar have the same, also after one was taken away. */
+  nextFloorRevision(id: string): number;
   /** How many tables and seats are on plans: this owner's, and everybody's. */
   floorItems(owner: string): { owned: number; all: number };
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
@@ -178,7 +185,8 @@ function isStoredRecord(value: unknown): value is StoredRecord {
     typeof r.createdAt === "number" &&
     typeof r.keyHash === "string" &&
     (r.owner === undefined || typeof r.owner === "string") &&
-    (r.bookingMode === undefined || isBookingMode(r.bookingMode))
+    (r.bookingMode === undefined || isBookingMode(r.bookingMode)) &&
+    (r.removedFloorRevision === undefined || typeof r.removedFloorRevision === "number")
   );
 }
 
@@ -210,6 +218,7 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
 function toPublic({
   keyHash: _keyHash,
   owner: _owner,
+  removedFloorRevision: _removedFloorRevision,
   priceCents,
   currency,
   week,
@@ -357,6 +366,11 @@ export function openBookableRegistry(
 
     ownerOf: (id) => (records.get(id) ?? calendarOfItem(id))?.owner,
 
+    nextFloorRevision(id) {
+      const record = records.get(id);
+      return (record?.floor?.revision ?? record?.removedFloorRevision ?? 0) + 1;
+    },
+
     floorItems(owner) {
       const count = (of: readonly StoredRecord[]) => of.reduce((n, r) => n + (r.floor?.items.length ?? 0), 0);
       const all = [...records.values()];
@@ -378,6 +392,7 @@ export function openBookableRegistry(
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+        ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };
       records.set(id, updated);
       flush();

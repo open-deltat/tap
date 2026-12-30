@@ -1,17 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
-import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { toast } from "sonner";
+import { cancelCalendarBooking, getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { LabeledTimeline } from "@open-deltat/examples/components/labeled-timeline";
 import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
 import type { Place } from "@open-deltat/examples/lib/place-times";
 import type { HeldSpan } from "@open-deltat/examples/lib/schedule-diff";
 import { dayKeyIn, pickerDateOf } from "@/components/booking/open-days";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
+import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { cn } from "@/lib/utils";
-import { dayFromToday, dayView, timesOnDay } from "./day-view";
+import { dayFromToday, dayView } from "./day-view";
 import { liveBooking, type LiveBooking } from "./live-booking";
 
 // The owner's evening: the room at one time with who sits where, and under it the whole day, one row
@@ -51,13 +54,13 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
 
   const day = dayFromToday(now, timezone, dayOffset);
   const times = useMemo(
-    () => timesOnDay(day, timezone, week, place.slotMinutes * 60_000, floor.turnoverMinutes * 60_000),
+    () => offeredTimes({ week, timezone, slotMinutes: place.slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay: day, toDay: day }),
     [day, timezone, week, place.slotMinutes, floor.turnoverMinutes]
   );
   // Without a choice: what is on now, else what comes next, else the day's last.
   const time = times.find((t) => t.start === chosen) ?? times.find((t) => t.end > now) ?? times.at(-1) ?? null;
 
-  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: timezone });
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
   const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" }).format(pickerDateOf(day));
   const who = (b: LiveBooking) => b.name ?? "Booked";
 
@@ -85,7 +88,30 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
     }));
 
   const opened = floor.items.find((i) => i.id === openItem);
+  const openedNow = opened && at(opened);
   const list = opened ? onItem(view.bookings, opened.id).sort((a, b) => a.start - b.start) : [];
+  const nameOf = new Map(floor.items.map((i) => [i.id, i.name]));
+  const listed = (some: readonly LiveBooking[], { named }: { named: boolean }) => (
+    <ul className="flex flex-col gap-3 text-sm">
+      {some.map((b) => (
+        <li key={b.id} className="flex flex-col gap-2 border-t border-dt-line pt-3">
+          <div className="[overflow-wrap:anywhere]">
+            <p className="font-medium tabular-nums text-dt-ink">
+              {named ? `${nameOf.get(b.resourceId) ?? ""}, ` : ""}
+              {clock.format(b.start)} to {clock.format(b.end)}
+            </p>
+            <p className="text-dt-ink-2">{who(b)}</p>
+            {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
+          </div>
+          <CancelBooking placeId={place.id} bookingId={b.id} onCancelled={refresh} />
+        </li>
+      ))}
+    </ul>
+  );
+  const openedName = opened?.name;
+  useEffect(() => {
+    if (openedName !== undefined) keepInView(openedName);
+  }, [openedName]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -123,7 +149,7 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
       {time ? (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_17rem] lg:items-start">
           <div className="rounded-2xl border border-dt-line bg-dt-surface p-3 sm:p-5">
-            <FloorSurface plan={floor} items={floor.items} label={`${place.name} at ${clock.format(time.start)}`}>
+            <FloorSurface room={floor} drawn={floor} label={`${place.name} at ${clock.format(time.start)}`}>
               {floor.marks.map((mark, i) => (
                 <MarkShape key={i} mark={mark} />
               ))}
@@ -132,8 +158,8 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
                   key={item.id}
                   item={item}
                   tone={tone}
-                  // A seat has no room for a second line.
-                  note={Math.min(item.width, item.height) >= 2 ? note : null}
+                  // On anything smaller a second line is too small to read.
+                  note={Math.min(item.width, item.height) >= 4 ? note : null}
                   ring={item.id === openItem}
                   pressLabel={`${item.name}, ${note ?? "free"}`}
                   onPress={() => setOpenItem((open) => (open === item.id ? null : item.id))}
@@ -141,22 +167,22 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
               ))}
             </FloorSurface>
           </div>
-          <div className="flex flex-col gap-3 text-sm" aria-live="polite">
+          <div className={cn("flex flex-col gap-3 text-sm", opened && PHONE_SHEET, "lg:bg-transparent")} aria-live="polite">
             {opened ? (
               <>
-                <h3 className="text-lg font-semibold tracking-tight text-dt-ink">{opened.name}</h3>
-                {list.length === 0 ? <p className="text-dt-ink-2">No bookings this day.</p> : null}
-                <ul className="flex flex-col gap-3">
-                  {list.map((b) => (
-                    <li key={b.id} className="[overflow-wrap:anywhere]">
-                      <p className="font-medium tabular-nums text-dt-ink">
-                        {clock.format(b.start)} to {clock.format(b.end)}
-                      </p>
-                      <p className="text-dt-ink-2">{who(b)}</p>
-                      {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
-                    </li>
-                  ))}
-                </ul>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-lg font-semibold tracking-tight text-dt-ink">{opened.name}</h3>
+                    <p className="tabular-nums text-dt-ink-2">
+                      {opened.people > 1 ? `Seats ${opened.people}. ` : ""}
+                      {openedNow?.tone === "picked" ? "Booked" : openedNow?.tone === "held" ? "Being booked" : "Free"} at {clock.format(time.start)}
+                    </p>
+                  </div>
+                  <Button variant="ghost" size="icon" className="-mt-1 -mr-1 max-sm:size-11" aria-label={`Close ${opened.name}`} onClick={() => setOpenItem(null)}>
+                    <X />
+                  </Button>
+                </div>
+                {listed(list, { named: false })}
               </>
             ) : (
               <>
@@ -169,19 +195,58 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
           </div>
         </div>
       ) : (
-        <p className="rounded-2xl border border-dashed border-dt-line-strong px-4 py-10 text-center text-sm text-dt-ink-2">
-          Closed this day. Set open hours in the Availability tab.
-        </p>
+        <>
+          <p className="rounded-2xl border border-dashed border-dt-line-strong px-4 py-10 text-center text-sm text-dt-ink-2">
+            {view.bookings.length === 0
+              ? "Closed this day. Set open hours in the Availability tab."
+              : `Closed this day, but ${view.bookings.length === 1 ? "1 booking still stands" : `${view.bookings.length} bookings still stand`}.`}
+          </p>
+          {/* Bookings outlive the hours they were made in. */}
+          {listed([...view.bookings].sort((a, b) => a.start - b.start), { named: true })}
+        </>
       )}
 
       {time && rows.length > 0 ? (
         // Names and hours need their width, so a phone scrolls the timetable sideways.
-        <div className="overflow-x-auto">
+        <div className="dt-scroll-hint overflow-x-auto">
           <div className="min-w-[36rem]">
-            <LabeledTimeline axisStart={view.axisStart} axisEnd={view.axisEnd} rows={rows} ticks={view.ticks} labelWidth={96} />
+            <LabeledTimeline axisStart={view.axisStart} axisEnd={view.axisEnd} rows={rows} ticks={view.ticks} labelWidth={96} roomy />
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** Asks once more in its own place, since the guest loses the table for good. */
+function CancelBooking({ placeId, bookingId, onCancelled }: { placeId: string; bookingId: string; onCancelled: () => Promise<void> }) {
+  const [asking, setAsking] = useState(false);
+  const [pending, start] = useTransition();
+  const cancel = () =>
+    start(async () => {
+      const result = await cancelCalendarBooking(placeId, bookingId).catch(() => ({ ok: false, error: "No answer, so it may not be cancelled. Try again." }) as const);
+      if (!result.ok) toast.error(result.error);
+      await onCancelled();
+      setAsking(false);
+    });
+  if (!asking) {
+    return (
+      <Button variant="outline" size="sm" className="self-start max-sm:h-11" onClick={() => setAsking(true)}>
+        Cancel booking
+      </Button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="text-pretty text-dt-ink">Cancel it for good? No message goes out, so tell them yourself.</p>
+      <div className="flex gap-2">
+        <Button variant="destructive" size="sm" className="max-sm:h-11" disabled={pending} onClick={cancel}>
+          Yes, cancel it
+        </Button>
+        <Button variant="ghost" size="sm" className="max-sm:h-11" disabled={pending} onClick={() => setAsking(false)}>
+          Keep it
+        </Button>
+      </div>
     </div>
   );
 }

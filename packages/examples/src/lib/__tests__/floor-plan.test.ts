@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { restaurantPlan, screenPlan } from "../example-plans";
 import { toFloorPlanInput } from "../floor-plan-mcp";
-import { MAX_FLOOR_ITEMS, checkFloorPlan, matchItems, overlap, readFloorPlan, type FloorBox, type FloorItem } from "../floor-plan";
+import { MAX_FLOOR_ITEMS, checkFloorPlan, matchItems, overlap, readFloorPlan, type FloorBox, type FloorItem, type FloorPlan } from "../floor-plan";
+import { openBookableRegistry } from "../public-bookables";
+import { OWNER, tmpPath } from "./meeting-fixtures";
 
 const box = (x: number, y: number, width: number, height: number, turn = 0): FloorBox => ({ shape: "rect", x, y, width, height, turn });
 const table = (name: string, x: number, y: number, more: object = {}) => ({ name, x, y, width: 2, height: 2, ...more });
@@ -83,6 +85,22 @@ describe("which table is which after a change", () => {
   test("a new one with the name of one that was renamed is new", () => expect(ids(next({ id: "1", name: "Window" }, { name: "A" }))).toEqual(["1", null]));
   test("an id of another plan is refused", () => expect(ids(next({ id: "9", name: "C" }))).toContain("not on this plan"));
   test("the same id twice is refused", () => expect(ids(next({ id: "1", name: "A" }, { id: "1", name: "C" }))).toBe("Two have the same id."));
+});
+
+test("a plan never gets the number of an earlier one, also after the plan was taken away and the site restarted", () => {
+  const path = tmpPath("floor-revisions");
+  const registry = openBookableRegistry(path);
+  registry.register({ id: "cafe", name: "Café", slotMinutes: 60, timezone: "Europe/Berlin", owner: OWNER });
+  const drawn = (revision: number): FloorPlan => ({ width: 9, height: 9, marks: [], items: [{ id: "1", name: "A", people: 1, priceCents: null, ...box(0, 0, 1, 1) }], turnoverMinutes: 0, revision });
+  expect(registry.nextFloorRevision("cafe")).toBe(1);
+  registry.updateOwned("cafe", OWNER, { floor: drawn(4) });
+  registry.updateOwned("cafe", OWNER, { floor: null });
+  registry.updateOwned("cafe", OWNER, { floor: null });
+  const restarted = openBookableRegistry(path);
+  expect(restarted.nextFloorRevision("cafe")).toBe(5);
+  expect(Object.keys(restarted.get("cafe") ?? {})).not.toContain("removedFloorRevision");
+  restarted.updateOwned("cafe", OWNER, { floor: drawn(5) });
+  expect(restarted.nextFloorRevision("cafe")).toBe(6);
 });
 
 test("a stored plan that cannot be read is no plan", () => {

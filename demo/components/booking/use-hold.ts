@@ -64,6 +64,11 @@ export function useHold({
     // The address already is the payment's page, and an action sent from there finds no booker.
     if (!paying.current) await reload();
   }, [reload]);
+  /** For after a wait: by then the visitor may be looking at another day. */
+  const refreshNow = useRef(refresh);
+  useEffect(() => {
+    refreshNow.current = refresh;
+  }, [refresh]);
 
   /** Stop tracking a hold without touching it. For an id that is already spent or already gone. */
   const dropHold = useCallback(() => {
@@ -72,15 +77,25 @@ export function useHold({
   }, [pageId]);
 
   /** Hand the slot back now rather than at the TTL. Safe to call with nothing outstanding. */
-  const releaseOutstanding = useCallback(() => {
+  const releaseOutstanding = useCallback(async () => {
     const holdId = outstanding.current;
     dropHold();
-    if (holdId) void releasePublicHold(pageId, holdId);
+    if (holdId) await releasePublicHold(pageId, holdId);
+    return holdId !== null;
   }, [dropHold, pageId]);
+  /** The same, and show it as free again. */
+  const giveBack = useCallback(async () => {
+    if (await releaseOutstanding()) await refreshNow.current();
+  }, [releaseOutstanding]);
 
   // The in-app path: React really does unmount on a client-side navigation, so the action has a live
   // document to run in and the slot comes back in milliseconds.
-  useEffect(() => releaseOutstanding, [releaseOutstanding]);
+  useEffect(
+    () => () => {
+      void releaseOutstanding();
+    },
+    [releaseOutstanding]
+  );
 
   // Tick the hold down. Without this the visitor types their name against a silent deadline and
   // discovers it passed only when confirming fails. On expiry the server has already dropped the
@@ -171,7 +186,7 @@ export function useHold({
         return;
       }
       const { holdId, expiresAt } = result.value;
-      releaseOutstanding();
+      void giveBack();
       // Recorded before the render, so a teardown one tick later already finds it.
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
@@ -229,7 +244,7 @@ export function useHold({
 
   /** Give back what is held and start over. */
   const letGo = () => {
-    releaseOutstanding();
+    void giveBack();
     setHeld(null);
     setSignInFor(null);
     resetForm();

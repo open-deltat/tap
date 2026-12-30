@@ -6,6 +6,7 @@ import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, normalizeBookableName, resourceIdsOf } from "./public-bookables";
 import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
+import { inUse, whileClosing } from "./closing";
 import { checkListing, type ListingInput } from "./listings";
 import type { Purchases } from "./purchase-service";
 import {
@@ -350,25 +351,33 @@ export async function cancelOwnedBooking(
 
 /**
  * Delete the calendar: the deltat resource (and everything on it) and the registry record. Whoever
- * paid for a time still ahead gets the money back.
+ * paid for a time still ahead gets the money back. With `onlyIfFree` it is refused instead while
+ * somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
   deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar"> },
-  input: { id: string; owner: string }
+  input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so no table is added while its calendar goes.
   return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
-    const refundAll = () => Promise.all(resourceIdsOf(record).map((id) => deps.payments.refundCalendar(id)));
-    await refundAll();
-    // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
-    for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
-    await deps.dt.resources.delete(input.id);
-    // Again, for someone whose card went through while the calendar was being deleted.
-    await refundAll();
-    deps.registry.unregisterOwned(input.id, input.owner);
-    return { ok: true, value: null };
+    const ids = resourceIdsOf(record);
+    return whileClosing(ids, async (): Promise<Outcome<null>> => {
+      const busy = input.onlyIfFree ? await inUse(deps.dt, ids, (deps.now ?? Date.now)()) : null;
+      if (busy) {
+        return { ok: false, error: busy.why === "held" ? "Someone is booking a time on it right now." : "Someone has just booked a time on it." };
+      }
+      const refundAll = () => Promise.all(ids.map((id) => deps.payments.refundCalendar(id)));
+      await refundAll();
+      // What deltat has under it, not what the plan says: a delete that stopped halfway can go on.
+      for (const { id } of await deps.dt.resources.get({ parentId: input.id })) await deps.dt.resources.delete(id);
+      await deps.dt.resources.delete(input.id);
+      // Again, for someone whose card went through while the calendar was being deleted.
+      await refundAll();
+      deps.registry.unregisterOwned(input.id, input.owner);
+      return { ok: true, value: null };
+    });
   });
 }
 

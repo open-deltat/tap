@@ -1,5 +1,5 @@
 import { useId, type KeyboardEvent, type ReactNode, type SVGProps } from "react";
-import type { FloorBox, FloorItem, FloorMark } from "@open-deltat/examples/lib/floor-plan";
+import type { FloorBox, FloorItem, FloorMark, FloorPlan } from "@open-deltat/examples/lib/floor-plan";
 import { cn } from "@/lib/utils";
 
 // How a floor plan looks: for people booking, for the owner's evening, and in the editor. One grid
@@ -7,10 +7,27 @@ import { cn } from "@/lib/utils";
 
 /** Two seats never get closer than this, so that a press lands on the one meant (WCAG 2.5.8 asks for 24); a wide plan scrolls sideways instead. */
 const CLOSEST_PX = 26;
-const LARGEST_UNIT_PX = 34;
+const LARGEST_UNIT_PX = 44;
 
 type Sized = Pick<FloorBox, "width" | "height">;
-type Placed = Sized & Pick<FloorBox, "x" | "y">;
+type Placed = Sized & Pick<FloorBox, "x" | "y" | "turn">;
+
+/** Left free around what is drawn. */
+const AIR = 0.5;
+
+/** The part of the room that has something in it. An empty edge would only make the seats smaller. */
+function used(things: readonly Placed[]) {
+  const reach = things.map(({ x, y, width, height, turn }) => {
+    const cos = Math.abs(Math.cos((turn * Math.PI) / 180));
+    const sin = Math.abs(Math.sin((turn * Math.PI) / 180));
+    const [across, down] = [(width * cos + height * sin) / 2, (width * sin + height * cos) / 2];
+    const [middleX, middleY] = [x + width / 2, y + height / 2];
+    return { left: middleX - across, right: middleX + across, top: middleY - down, bottom: middleY + down };
+  });
+  const x = Math.min(...reach.map((r) => r.left)) - AIR;
+  const y = Math.min(...reach.map((r) => r.top)) - AIR;
+  return { x, y, width: Math.max(...reach.map((r) => r.right)) + AIR - x, height: Math.max(...reach.map((r) => r.bottom)) + AIR - y };
+}
 
 /** The shortest way from the middle of one item to the middle of another. */
 function closest(items: readonly Placed[]): number {
@@ -19,23 +36,24 @@ function closest(items: readonly Placed[]): number {
 }
 
 interface SurfaceProps extends SVGProps<SVGSVGElement> {
-  plan: Sized;
-  /** What is pressed, which sets the smallest size. The editor leaves it out: a drawing that grew while a table is dragged would slip from under the pointer. */
-  items?: readonly Placed[];
+  room: Sized;
+  /** What is in it, which the drawing then fits. The editor leaves it out: a drawing that changed its size while a table is dragged would slip from under the pointer. */
+  drawn?: Pick<FloorPlan, "items" | "marks">;
   label: string;
   children: ReactNode;
 }
 
-export function FloorSurface({ plan, items, label, children, className, ...svg }: SurfaceProps) {
-  const apart = items ? closest(items) : 2;
+export function FloorSurface({ room, drawn, label, children, className, ...svg }: SurfaceProps) {
+  const view = drawn ? used([...drawn.items, ...drawn.marks]) : { x: 0, y: 0, ...room };
+  const apart = drawn ? closest(drawn.items) : 2;
   return (
     // A little padding, so the focus ring of a table at the wall is not cut off.
-    <div className="overflow-x-auto p-1">
+    <div className="dt-scroll-hint overflow-x-auto p-1">
       <svg
-        viewBox={`0 0 ${plan.width} ${plan.height}`}
+        viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
         role="group"
         aria-label={label}
-        style={{ minWidth: (plan.width * CLOSEST_PX) / apart, maxWidth: plan.width * LARGEST_UNIT_PX }}
+        style={{ minWidth: (view.width * CLOSEST_PX) / apart, maxWidth: view.width * LARGEST_UNIT_PX }}
         className={cn("mx-auto block w-full select-none", className)}
         {...svg}
       >
@@ -53,7 +71,7 @@ const TONES: Record<ItemTone, { shape: string; chair: string; text: string }> = 
   taken: { shape: "fill-dt-taken stroke-none", chair: "fill-dt-taken", text: "fill-dt-ink-3" },
   picked: { shape: "fill-dt-accent-ink stroke-dt-accent-ink", chair: "fill-dt-accent-ink", text: "fill-dt-on-ink" },
   held: { shape: "fill-dt-held-soft stroke-dt-held", chair: "fill-dt-held/50", text: "fill-dt-held-ink" },
-  quiet: { shape: "fill-dt-surface stroke-dt-line-strong", chair: "fill-dt-line-strong", text: "fill-dt-ink-2" },
+  quiet: { shape: "fill-dt-surface stroke-dt-ink-3", chair: "fill-dt-line-strong", text: "fill-dt-ink-2" },
 };
 
 const CHAIR = { deep: 0.4, wide: 0.9 };
@@ -131,6 +149,7 @@ export function ItemShape({
   };
   return (
     <g
+      data-item={name}
       aria-label={pressLabel}
       {...(press ?? { role: "img" })}
       {...group}
@@ -166,11 +185,12 @@ export function ItemShape({
         />
       </g>
       <g textAnchor="middle" className={cn("pointer-events-none font-medium", look.text)}>
-        <text x={middle.x} y={middle.y + (note ? -size * 0.1 : size * 0.35)} fontSize={size}>
+        {/* On a phone the second line would be too small to read, so the name takes the middle back. */}
+        <text x={middle.x} y={middle.y + (note ? -size * 0.1 : size * 0.35)} fontSize={size} className={cn(note && "max-sm:translate-y-[0.45em]")}>
           {shown}
         </text>
         {note ? (
-          <text x={middle.x} y={middle.y + size * 0.1 + noteSize} fontSize={noteSize} fontWeight={400}>
+          <text x={middle.x} y={middle.y + size * 0.1 + noteSize} fontSize={noteSize} fontWeight={400} className="max-sm:hidden">
             {shownNote}
           </text>
         ) : null}

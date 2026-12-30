@@ -9,13 +9,14 @@ import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/pu
 import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
+import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { cn } from "@/lib/utils";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
 import { HoldForm } from "./hold-form";
 import { useHold, type Held } from "./use-hold";
-import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
+import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, placeTimesByDay, type DayKey } from "./open-days";
 import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
 /** How old the colours may get while somebody is looking. Holding asks deltat again either way. */
@@ -58,8 +59,9 @@ export function PlaceBooker({
   const [booked, setBooked] = useState<Held | null>(null);
 
   const largest = Math.max(...floor.items.map((i) => i.people));
-  // One, so that nothing starts out as too small: in a theatre with one box, two people would rule out every seat.
-  const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), largest));
+  /** Rows of single seats, where two people take two seats and not one that is large enough. */
+  const seated = floor.items.filter((i) => i.people === 1).length > floor.items.length / 2;
+  const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), seated ? 1 : largest));
   const fits = useMemo(() => floor.items.filter((i) => i.people >= people), [floor.items, people]);
 
   const itemById = useMemo(() => new Map(floor.items.map((i) => [i.id, i])), [floor.items]);
@@ -74,15 +76,17 @@ export function PlaceBooker({
       .then(({ horizonDays, spans }) => {
         if (left) return;
         const now = Date.now();
-        const byDay = slotsByDay(spans, place.slotMinutes * 60_000, now, tz, floor.turnoverMinutes * 60_000);
+        const byDay = placeTimesByDay(place, spans, now, horizonDays);
         setOpen({ byDay, horizonDays });
-        setDay(openingDay(byDay, dayKeyIn(now, tz), askedAt === null ? askedDay : dayKeyIn(askedAt, tz)));
+        // Read again whenever the server sends the place anew. Whoever is on a day by then stays there.
+        const first = openingDay(byDay, dayKeyIn(now, tz), askedAt === null ? askedDay : dayKeyIn(askedAt, tz));
+        setDay((current) => (current !== null && byDay.has(current) ? current : first));
       })
       .catch(() => !left && setFailed(true));
     return () => {
       left = true;
     };
-  }, [place.id, place.slotMinutes, floor.turnoverMinutes, tz, askedAt, askedDay]);
+  }, [place, tz, askedAt, askedDay]);
 
   // Only the latest question may answer: a slow reply for another day, or from before a refresh, is old.
   const asked = useRef(0);
@@ -118,15 +122,22 @@ export function PlaceBooker({
   const slot = slots.find((s) => s.start === chosen) ?? slots.find((s) => freeCount(s) > 0) ?? slots.at(0) ?? null;
   const freeNow = slot ? free.get(slot.start) : undefined;
 
-  // The language of the visitor for words, the place's zone for the clock.
-  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz });
+  // The language of the visitor for words, the place's zone for the clock, on 24 hours as in search.
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: tz });
   const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
   const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
   const at = (ms: number) => `${longDay.format(pickerDateOf(dayKeyIn(ms, tz)))}, ${clock.format(ms)}`;
   const viewerTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+  const shownName = itemById.get(held?.id ?? signInFor?.id ?? "")?.name;
+  useEffect(() => {
+    if (shownName !== undefined) keepInView(shownName);
+  }, [shownName]);
+
   /** Another day, time or party is another choice, so what was held for the old one is given back. */
   const change = (apply: () => void) => {
+    // A payment or a hold on its way is for what is shown now, so nothing moves until it is answered.
+    if (hold.pending) return;
     hold.letGo();
     setBooked(null);
     apply();
@@ -134,6 +145,8 @@ export function PlaceBooker({
   const pick = (item: FloorItem) => {
     if (!slot || hold.pending || held?.id === item.id) return;
     setBooked(null);
+    // From here on this time is meant, also when its last table is the one being held.
+    setChosen(slot.start);
     hold.pick({ id: item.id, start: slot.start, end: slot.end });
   };
 
@@ -152,6 +165,18 @@ export function PlaceBooker({
     ]
       .filter(Boolean)
       .join(", ");
+
+  /** What the free ones cost, from the cheapest to the dearest. Null where nothing does. */
+  const costs = fits.filter((i) => freeNow?.has(i.id)).map((i) => priceOf(i) ?? 0);
+  const [cheapest, dearest] = [Math.min(...costs), Math.max(...costs)];
+  const prices =
+    costs.length === 0 || dearest === 0
+      ? null
+      : cheapest === dearest
+        ? formatPrice(dearest, place.currency)
+        : cheapest === 0
+          ? `up to ${formatPrice(dearest, place.currency)}`
+          : `${formatPrice(cheapest, place.currency)} to ${formatPrice(dearest, place.currency)}`;
 
   if (failed && !open) {
     return (
@@ -172,7 +197,8 @@ export function PlaceBooker({
   const panelOpen = held !== null || signInFor !== null || booked !== null;
 
   return (
-    <div className="flex flex-col gap-4">
+    // Room below on a phone, so that a table at the foot of the plan can rise above the sheet.
+    <div className={cn("flex flex-col gap-4", panelOpen && "max-lg:pb-[70dvh]")}>
       <div className="flex flex-col gap-3">
         <Strip label="Day">
           {[...(open?.byDay.keys() ?? [])].map((key) => (
@@ -199,7 +225,7 @@ export function PlaceBooker({
               );
             })}
           </Strip>
-          {largest > 1 ? (
+          {largest > 1 && !seated && open ? (
             <div role="group" aria-label="People" className="flex items-center gap-1">
               <Button variant="outline" size="icon" className="size-11 sm:size-9" aria-label="Fewer people" onClick={() => change(() => setPeople((p) => Math.max(1, p - 1)))}>
                 <Minus />
@@ -223,7 +249,7 @@ export function PlaceBooker({
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start">
         <div className="rounded-2xl border border-dt-line bg-dt-surface p-3 shadow-dt-surface sm:p-5 lg:order-first">
-          <FloorSurface plan={floor} items={floor.items} label={`Floor plan of ${place.name}`}>
+          <FloorSurface room={floor} drawn={floor} label={`Floor plan of ${place.name}`}>
             {floor.marks.map((mark, i) => (
               <MarkShape key={i} mark={mark} />
             ))}
@@ -243,14 +269,13 @@ export function PlaceBooker({
           </FloorSurface>
         </div>
 
-        {/* On a phone the plan fills the screen, so what was picked rises over it from below. */}
         {panelOpen ? (
-          <div className="flex flex-col gap-4 border-dt-line bg-dt-surface p-5 max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-40 max-lg:max-h-[85dvh] max-lg:overflow-y-auto max-lg:rounded-t-2xl max-lg:border-t max-lg:pb-[max(1.25rem,env(safe-area-inset-bottom))] max-lg:shadow-dt-float lg:rounded-2xl lg:border lg:shadow-dt-surface">
+          <div className={cn(PHONE_SHEET, "flex flex-col gap-4 lg:rounded-2xl lg:border lg:p-5 lg:shadow-dt-surface")}>
             {held && heldItem ? (
               <HoldForm
                 key={held.holdId}
                 hold={hold}
-                title={`Holding ${heldItem.name}`}
+                title={heldItem.people > 1 ? `Holding ${heldItem.name}, seats ${heldItem.people}` : `Holding ${heldItem.name}`}
                 when={at(held.start)}
                 priceCents={priceOf(heldItem)}
                 currency={place.currency}
@@ -324,8 +349,9 @@ export function PlaceBooker({
               ) : offered && !panelOpen && freeNow && !freeNow.has(offered.id) ? (
                 <p className="text-sm text-dt-ink-2">{offered.name} is taken then.</p>
               ) : null}
-              <ul className="flex gap-4 text-sm text-dt-ink-2">
-                <Key className="border-dt-accent bg-dt-accent-soft">Free</Key>
+              {seated ? <p className="text-sm text-dt-ink-2">One seat per booking. Book the next one right after.</p> : null}
+              <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-dt-ink-2">
+                <Key className="border-dt-accent bg-dt-accent-soft">{prices ? `Free, ${prices}` : "Free"}</Key>
                 <Key className="border-transparent bg-dt-ink-3/25">Taken</Key>
                 {fits.length < floor.items.length ? <Key className="border-dt-line-strong bg-dt-surface">Too small</Key> : null}
               </ul>
@@ -340,7 +366,7 @@ export function PlaceBooker({
 /** One row of choices that scrolls sideways when it is longer than the screen. */
 function Strip({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div role="group" aria-label={label} className="flex min-w-0 gap-2 overflow-x-auto p-1 max-sm:-mx-1 [scrollbar-width:none]">
+    <div role="group" aria-label={label} className="-mx-1 flex min-h-13 min-w-0 gap-2 overflow-x-auto p-1 [scrollbar-width:none] sm:min-h-11">
       {children}
     </div>
   );

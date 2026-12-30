@@ -66,7 +66,7 @@ export const FloorPlanInputSchema = z.strictObject({
     .min(1, "Draw at least one table or seat.")
     .max(MAX_FLOOR_ITEMS, `A plan has at most ${MAX_FLOOR_ITEMS} tables or seats.`),
   marks,
-  /** The revision this was drawn from. When the plan has changed since, saving is refused. */
+  /** The revision this was drawn from. Saving over a plan is refused without it, and when that plan has changed since. */
   revision: z.number().int().optional(),
 });
 export type FloorPlanInput = z.input<typeof FloorPlanInputSchema>;

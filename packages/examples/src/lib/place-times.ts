@@ -1,28 +1,35 @@
-import { expandRecurrence, type DeltaT } from "@open-deltat/client";
-import { sliceIntoSlots, slotReadStart, type Slot } from "./slots";
+import type { DeltaT } from "@open-deltat/client";
+import { dateRangeInZone } from "../examples/builder/schedule";
 import type { FloorPlan } from "./floor-plan";
+import { offeredTimes } from "./offered-times";
 import type { BookableRecord } from "./public-bookables";
+import type { Slot } from "./slots";
 
-// When the tables of a place can be booked. Every table has the same times, counted from when the
-// place opens, one booking and its turnover after the other. So two bookings at one table never lie
-// across each other, and a drawing can be coloured for one time.
+// Which tables of a place are free when. Every table has the same times (offered-times.ts), so two
+// bookings at one table never lie across each other, and a drawing can be coloured for one time.
 
 /** A calendar people pick a table or seat on. */
 export type Place = BookableRecord & { readonly floor: FloorPlan };
 export const isPlace = (record: BookableRecord | undefined): record is Place => record !== undefined && record.floor !== null;
 
-/** The times inside the place's open hours, not before `notBefore`. Read the hours from slotReadStart on. */
-export const cutPlaceTimes = (place: Place, openHours: readonly Slot[], notBefore: number): Slot[] =>
-  sliceIntoSlots(openHours, place.slotMinutes * 60_000, notBefore, place.floor.turnoverMinutes * 60_000);
+export const turnoverMs = (place: Place): number => place.floor.turnoverMinutes * 60_000;
 
-/** The times a place offers that begin in [from, to). Nothing is ever booked on the place itself, so its free time is its opening hours. */
-export async function placeTimes(dt: DeltaT, place: Place, from: number, to: number): Promise<Slot[]> {
-  const openHours = await dt.availability.get({
-    resourceId: place.id,
-    start: slotReadStart(from),
-    end: to + place.slotMinutes * 60_000,
-  });
-  return cutPlaceTimes(place, openHours, from).filter((t) => t.start < to);
+const timesOn = (place: Place, fromDay: string, toDay: string): Slot[] =>
+  offeredTimes({ week: place.week, timezone: place.timezone, slotMinutes: place.slotMinutes, turnoverMinutes: place.floor.turnoverMinutes, fromDay, toDay });
+
+/** The times that begin from `from` until before `to`. */
+export function timesBetween(place: Place, from: number, to: number): Slot[] {
+  const dayOf = (at: number) => dateRangeInZone(at, place.timezone, 0).fromDate;
+  return timesOn(place, dayOf(from), dayOf(to)).filter((t) => t.start >= from && t.start < to);
+}
+
+const covered = (spans: readonly Slot[] | undefined, { start, end }: Slot): boolean =>
+  (spans ?? []).some((s) => s.start <= start && s.end >= end);
+
+/** Whether the place offers exactly this time, and deltat has it open. Says nothing about any one table. */
+export async function offersTime(dt: DeltaT, place: Place, time: Slot): Promise<boolean> {
+  if (!timesBetween(place, time.start, time.start + 1).some((t) => t.end === time.end)) return false;
+  return covered(await dt.availability.get({ resourceId: place.id, start: time.start, end: time.end }), time);
 }
 
 export interface PlaceTime extends Slot {
@@ -30,24 +37,34 @@ export interface PlaceTime extends Slot {
   readonly free: readonly string[];
 }
 
-/** Which of `ids` are free for the whole of each time. */
-export const freeAtEach = (times: readonly Slot[], ids: readonly string[], free: Readonly<Record<string, readonly Slot[]>>): PlaceTime[] =>
-  times.map((t) => ({ ...t, free: ids.filter((id) => (free[id] ?? []).some((f) => f.start <= t.start && f.end >= t.end)) }));
+/**
+ * Which of `ids` can be held at each of `times`, leaving out the times deltat does not have open.
+ * `free` is what deltat says for them and for the place itself, read as far as the turnover after the
+ * last time. Nothing is ever booked on the place, so its free time is its opening hours.
+ *
+ * deltat refuses a booking whose turnover runs into the next one, but lets the turnover run past
+ * closing. So a table has to be free for as much of the turnover as the place is open, also when it
+ * closes and opens again within it.
+ */
+export function freeAtEach(place: Place, times: readonly Slot[], ids: readonly string[], free: Readonly<Record<string, readonly Slot[]>>): PlaceTime[] {
+  const openHours = free[place.id] ?? [];
+  return times
+    .filter((time) => covered(openHours, time))
+    .map((time) => {
+      const until = time.end + turnoverMs(place);
+      const needed = openHours
+        .filter((o) => o.start < until && o.end > time.start)
+        .map((o) => ({ start: Math.max(o.start, time.start), end: Math.min(o.end, until) }));
+      return { ...time, free: ids.filter((id) => needed.every((span) => covered(free[id], span))) };
+    });
+}
 
 /** One day at a place, by the clock there: its times that have not begun, and what is free at each. */
 export async function placeDay(dt: DeltaT, place: Place, day: string, now: number): Promise<PlaceTime[]> {
-  const [whole] = expandRecurrence({
-    daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
-    startTime: "00:00",
-    endTime: "24:00",
-    fromDate: day,
-    toDate: day,
-    timeZone: place.timezone,
-  });
-  if (!whole || whole.end <= now) return [];
-  const times = await placeTimes(dt, place, Math.max(whole.start, now), whole.end);
+  const times = timesOn(place, day, day).filter((t) => t.start >= now);
   const [first, last] = [times.at(0), times.at(-1)];
   if (!first || !last) return [];
   const ids = place.floor.items.map((i) => i.id);
-  return freeAtEach(times, ids, await dt.availability.getMany({ resourceIds: ids, start: first.start, end: last.end }));
+  const free = await dt.availability.getMany({ resourceIds: [place.id, ...ids], start: first.start, end: last.end + turnoverMs(place) });
+  return freeAtEach(place, times, ids, free);
 }

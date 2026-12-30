@@ -191,11 +191,15 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Draw the tables or seats",
       description:
-        "Use this when you own a calendar where people pick their own table, seat or spot, to draw what there is and where it stands, or to change that drawing. People then see the plan on the booking page, coloured by what is free, and book one table or seat. The whole plan is replaced: call get_floor_plan first when there is one, and send everything back with your change. A table or seat keeps its bookings as long as its name (or id) stays. One that is left out is removed, which is refused while it is held or has future bookings. All of them share the calendar's opening hours, slot length and turnover. One booking takes one table or seat. Make it look like the real place: ask the person for the layout, or read it off a photo or sketch they give you. The same plan can be moved around by hand on the calendar's dashboard page. floor_plan null removes the plan, and people book the calendar itself again.",
-      inputSchema: { calendar_id: CalendarId, floor_plan: FloorPlanArg.nullable() },
+        "Use this when you own a calendar where people pick their own table, seat or spot, to draw what there is and where it stands, or to change that drawing. People then see the plan on the booking page, coloured by what is free, and book one table or seat. The whole plan is replaced: call get_floor_plan first when there is one, and send everything back with your change. A table or seat keeps its bookings as long as its name (or id) stays. One that is left out is removed, which is refused while it is held or has future bookings. All of them share the calendar's opening hours, slot length and turnover. One booking takes one table or seat. Make it look like the real place: ask the person for the layout, or read it off a photo or sketch they give you. The same plan can be moved around by hand on the calendar's dashboard page. floor_plan null, with the revision from get_floor_plan, removes the plan, and people book the calendar itself again.",
+      inputSchema: {
+        calendar_id: CalendarId,
+        floor_plan: FloorPlanArg.nullable(),
+        revision: z.number().optional().describe("Only with floor_plan null: the revision of the plan to remove, from get_floor_plan"),
+      },
     },
-    async ({ calendar_id, floor_plan }) => {
-      const set = await calendars.setFloor(caller.principalId, calendar_id, floor_plan && toFloorPlanInput(floor_plan));
+    async ({ calendar_id, floor_plan, revision }) => {
+      const set = await calendars.setFloor(caller.principalId, calendar_id, floor_plan && toFloorPlanInput(floor_plan), revision);
       if (!set.ok) return refused(set.error);
       return ok({ ...describeCalendar(set.value), ...(set.value.floor && { next: AFTER_PLAN }) });
     }
@@ -238,7 +242,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Delete a calendar",
       description:
-        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled on the dashboard first. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
+        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled on the dashboard first. It is also refused for the few minutes in which somebody is booking a time on it. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
       annotations: { destructiveHint: true },
       inputSchema: { calendar_id: CalendarId },
     },

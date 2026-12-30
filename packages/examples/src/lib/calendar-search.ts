@@ -4,7 +4,7 @@ import { dateRangeInZone } from "../examples/builder/schedule";
 import { HORIZON_DAYS, type Outcome } from "./bookable-service";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
 import type { FloorItem } from "./floor-plan";
-import { cutPlaceTimes, freeAtEach, isPlace } from "./place-times";
+import { freeAtEach, isPlace, timesBetween, turnoverMs } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
 import { sliceIntoSlots, slotReadStart, type Slot } from "./slots";
 
@@ -160,18 +160,23 @@ function readsOf(matching: readonly Candidate[]): Candidate[][] {
   return groups;
 }
 
-function freeSlots({ record, spots }: Candidate, free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
-  const openHours = free[record.id] ?? [];
-  if (!isPlace(record) || !spots) return sliceIntoSlots(openHours, record.slotMinutes * 60_000, now).map((s) => ({ ...s, spots: null }));
+/** A calendar with the asked hours of the asked days there. */
+interface Asked extends Candidate {
+  readonly windows: readonly Slot[];
+}
+
+function freeSlots({ record, spots, windows }: Asked, free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  if (!isPlace(record) || !spots) return sliceIntoSlots(free[record.id] ?? [], record.slotMinutes * 60_000, now).map((s) => ({ ...s, spots: null }));
   const byId = new Map(spots.map((s) => [s.id, s]));
-  return freeAtEach(cutPlaceTimes(record, openHours, now), [...byId.keys()], free).flatMap(({ free: ids, ...time }) =>
+  const times = windows.flatMap((w) => timesBetween(record, Math.max(now, w.start), w.end));
+  return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) =>
     ids.length === 0 ? [] : [{ ...time, spots: { free: ids.length, first: ids.slice(0, SPOTS_PER_SLOT).flatMap((id) => byId.get(id) ?? []) } }]
   );
 }
 
 async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
-  const asked = near.map((found) => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
-  const ends = asked.flatMap(({ windows }) => windows.map((w) => w.end));
+  const asked = near.map((found): Asked => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
+  const ends = asked.flatMap(({ record, windows }) => windows.map((w) => w.end + (isPlace(record) ? turnoverMs(record) : 0)));
   const free = await deps.dt.availability.getMany({
     resourceIds: asked.flatMap(idsOf),
     start: slotReadStart(now),

@@ -38,7 +38,7 @@ export function HoldForm({
       <div className="flex flex-col items-center gap-1 text-center">
         <p className="text-muted-foreground text-sm">{title}</p>
         <p className="text-lg font-semibold">{when}</p>
-        <p className="text-muted-foreground text-xs">{priceLabel}</p>
+        {priceCents ? <p className="font-medium tabular-nums">{priceLabel}</p> : null}
         <Badge variant={secondsLeft <= 60 ? "destructive" : "secondary"} className="mt-1 gap-1 tabular-nums">
           <Clock className="size-3" />
           {mmss} left
@@ -92,6 +92,8 @@ export function HoldForm({
         <p className="text-muted-foreground text-center text-xs">
           {autoPayCard === null ? "You pay on Stripe's page." : `Auto-pay charges ${autoPayCard}.`} Cancel before it starts and you get everything back.
         </p>
+      ) : priceCents ? (
+        <p className="text-muted-foreground text-center text-xs">Nothing is charged now. You pay them directly.</p>
       ) : null}
     </>
   );

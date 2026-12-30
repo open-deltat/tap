@@ -102,13 +102,13 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const slot = await next();
     if (!slot) throw new Error("expected a free time");
     const held = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
     await releaseHold(booking, court, held.holdId);
     expect(await next()).toEqual(slot);
 
     const again = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
     must(await commitHold(booking, court, again.holdId, "Anna", null, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
   });
 
   test("of twenty people who found the same time, one gets it", async () => {

@@ -12,6 +12,7 @@ import {
   MAX_FLOOR_SIDE,
   MAX_ITEM_NAME_LENGTH,
   MAX_ITEM_PEOPLE,
+  TURN_STEP,
   checkFloorPlan,
   type FloorPlan,
 } from "@open-deltat/examples/lib/floor-plan";
@@ -40,6 +41,8 @@ import { FloorStart } from "./floor-start";
 
 const NONE: ReadonlySet<string> = new Set();
 const HISTORY = 100;
+/** One press of Turn, in the plan's own steps: two presses put a table the other way round. */
+const EIGHTH = 45 / TURN_STEP;
 
 /** What the pointer is doing between down and up. Each step is worked out from the draft it began with. */
 type Gesture = { from: Draft; x: number; y: number; changed?: boolean } & (
@@ -94,12 +97,19 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
+  /** Once saving was refused, the reason stays until it is gone. Before that, the colours are enough. */
+  const recheck = (next: Draft) =>
+    setError((shown) => {
+      if (shown === null) return null;
+      const checked = checkFloorPlan(inputOf(next, revision));
+      return checked.ok ? null : checked.error;
+    });
   const remember = (before: Draft) => setPast((p) => [...p.slice(1 - HISTORY), before]);
   const edit = (next: Draft, field: string | null = null) => {
     if (next === draft) return;
     if (field === null || field !== lastField.current) remember(draft);
     lastField.current = field;
-    setError(null);
+    recheck(next);
     setDraft(next);
   };
   const undo = () => {
@@ -108,7 +118,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
     lastField.current = null;
     setPast(past.slice(0, -1));
     setDraft(before);
-    setError(null);
+    recheck(before);
   };
   const add = (added: { draft: Draft; keys: ReadonlySet<string> }) => {
     edit(added.draft);
@@ -124,9 +134,12 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
     const checked = checkFloorPlan(input);
     if (!checked.ok) {
       setError(checked.error);
-      setSelected(wrong);
+      // One of them, the one moved last if it can be told: two that overlap would move together and never part.
+      const [one] = [...[...selected].filter((key) => wrong.has(key)), ...wrong];
+      if (one !== undefined) setSelected(new Set([one]));
       return;
     }
+    setError(null);
     const keys = items.map((i) => i.key);
     startSaving(async () => {
       const result = await saveFloorPlan(calendarId, input).catch(() => ({ ok: false, error: "No answer, so the plan may not be saved. Try again." }) as const);
@@ -138,6 +151,9 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
       const sent = withIds(draft);
       setSaved(sent);
       setDraft((current) => (current === draft ? sent : withIds(current)));
+      // A drag that began meanwhile goes on from its own start, which needs the ids as well.
+      const g = gesture.current;
+      if (g) g.from = g.from === draft ? sent : withIds(g.from);
       setPast([]);
       setRevision(stored?.revision ?? 0);
       router.refresh();
@@ -204,7 +220,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
     if (!g || g.kind === "select") return;
     if (g.changed) {
       lastField.current = null;
-      setError(null);
+      recheck(draft);
       remember(g.from);
     } else if (g.kind === "move") setSelected(new Set([g.pressed]));
   };
@@ -269,7 +285,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
         <div className="rounded-2xl border border-dt-line bg-dt-surface p-3 sm:p-5" onKeyDown={onKey}>
           <FloorSurface
             ref={svg}
-            plan={draft}
+            room={draft}
             label="The room. Move with the arrow keys, remove with Delete."
             onPointerDown={pressRoom}
             onPointerMove={drag}
@@ -327,7 +343,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
           )}
           {chosen.length === 0 ? null : (
             <div className="grid grid-cols-3 gap-2">
-              <Button variant="outline" className="h-11 sm:h-9" onClick={() => edit(turn(draft, selected, 1))} aria-label="Turn by 15 degrees">
+              <Button variant="outline" className="h-11 sm:h-9" onClick={() => edit(turn(draft, selected, EIGHTH))} aria-label="Turn by 45 degrees">
                 <RotateCw /> Turn
               </Button>
               <Button variant="outline" className="h-11 sm:h-9" onClick={() => add(duplicate(draft, selected))}>
@@ -346,17 +362,24 @@ function Drawing({ calendarId, floor, priceLabel, currency, start }: EditorProps
 
 type Edit = (next: Draft, field?: string) => void;
 
+/** null is no price of its own, undefined is not a price. */
+function centsOf(text: string): number | null | undefined {
+  if (text.trim() === "") return null;
+  const value = Number(text.trim().replace(",", "."));
+  return Number.isFinite(value) && value >= 0 ? Math.round(value * 100) : undefined;
+}
+
 function Room({ draft, edit }: { draft: Draft; edit: Edit }) {
   const items = itemsOf(draft);
   const people = items.reduce((sum, i) => sum + i.people, 0);
   return (
     <>
       <p className="text-lg font-semibold tracking-tight tabular-nums text-dt-ink">
-        {items.length} to book, for {people} {people === 1 ? "person" : "people"}
+        {items.length === 0 ? "Add your first table or seat" : `${items.length} to book, for ${people} ${people === 1 ? "person" : "people"}`}
       </p>
       <div className="grid grid-cols-2 gap-3">
-        <NumberField label="Room width" value={draft.width} min={4} max={MAX_FLOOR_SIDE} onChange={(width) => edit(resizeRoom(draft, { width }), "room")} />
-        <NumberField label="Room depth" value={draft.height} min={4} max={MAX_FLOOR_SIDE} onChange={(height) => edit(resizeRoom(draft, { height }), "room")} />
+        <NumberField label="Squares across" value={draft.width} min={4} max={MAX_FLOOR_SIDE} onChange={(width) => edit(resizeRoom(draft, { width }), "room")} />
+        <NumberField label="Squares down" value={draft.height} min={4} max={MAX_FLOOR_SIDE} onChange={(height) => edit(resizeRoom(draft, { height }), "room")} />
       </div>
     </>
   );
@@ -370,13 +393,17 @@ function Selected({ draft, chosen, edit, priceLabel, currency }: { draft: Draft;
   const items = chosen.flatMap((t) => (t.kind === "item" ? [t] : []));
   const [first] = items;
   const same = items.every((i) => i.priceCents === first?.priceCents);
-  const [price, setPrice] = useState(first && same && first.priceCents !== null ? String(first.priceCents / 100) : "");
+  const priceCents = same ? (first?.priceCents ?? null) : null;
+  /** As it was typed, "12." included, for as long as the plan says the same. After Undo it does not. */
+  const [typed, setTyped] = useState("");
+  const typedCents = centsOf(typed);
+  const price = typedCents === undefined || (same && typedCents === priceCents) ? typed : priceCents === null ? "" : String(priceCents / 100);
 
   const all = (change: Parameters<typeof patch>[2], field: string) => edit(items.reduce((d, i) => patch(d, i.key, change), draft), field);
   const typePrice = (text: string) => {
-    setPrice(text);
-    const value = text.trim() === "" ? null : Number(text.trim().replace(",", "."));
-    if (value === null || (Number.isFinite(value) && value >= 0)) all({ priceCents: value === null ? null : Math.round(value * 100) }, "price");
+    setTyped(text);
+    const cents = centsOf(text);
+    if (cents !== undefined) all({ priceCents: cents }, "price");
   };
 
   return (
@@ -405,8 +432,8 @@ function Selected({ draft, chosen, edit, priceLabel, currency }: { draft: Draft;
       {only ? (
         <>
           <div className="grid grid-cols-2 gap-3">
-            <NumberField label="Width" value={only.width} min={1} max={MAX_FLOOR_SIDE} onChange={(width) => edit(resize(draft, only.key, width, only.height), "size")} />
-            <NumberField label="Depth" value={only.height} min={1} max={MAX_FLOOR_SIDE} onChange={(height) => edit(resize(draft, only.key, only.width, height), "size")} />
+            <NumberField label="Squares across" value={only.width} min={1} max={MAX_FLOOR_SIDE} onChange={(width) => edit(resize(draft, only.key, width, only.height), "size")} />
+            <NumberField label="Squares down" value={only.height} min={1} max={MAX_FLOOR_SIDE} onChange={(height) => edit(resize(draft, only.key, only.width, height), "size")} />
           </div>
           <div role="group" aria-label="Shape" className="grid grid-cols-2 gap-1 rounded-md bg-dt-sunken p-1">
             {FLOOR_SHAPES.map((shape) => (

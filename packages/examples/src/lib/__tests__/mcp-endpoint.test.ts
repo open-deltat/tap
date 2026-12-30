@@ -520,8 +520,20 @@ describe("tables and seats through MCP", () => {
     const stale = await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: plan });
     expect(String(stale.body.message)).toContain("changed this plan in the meantime");
 
-    expect((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: null })).body).toMatchObject({ floor_plan: null });
+    expect((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan: null, revision: 2 })).body).toMatchObject({ floor_plan: null });
     expect([...meetings.state.resources.values()].filter((r) => r.parentId === id)).toEqual([]);
+  });
+
+  test("a plan is only replaced or removed by someone who says which one they saw", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    for (const floor_plan of [cafe.floor_plan, null]) {
+      expect(String((await call(owner, "set_floor_plan", { calendar_id: id, floor_plan })).body.message)).toContain("Read it first");
+      const wrong = await call(owner, "set_floor_plan", { calendar_id: id, floor_plan, revision: 7 });
+      expect(String(wrong.body.message)).toContain("changed this plan in the meantime");
+    }
+    expect(names((await call(owner, "get_floor_plan", { calendar_id: id })).body.floor_plan)).toEqual(["Window", "B1", "B2", "B3"]);
   });
 
   test("a day lists the times and names what is not free", async () => {

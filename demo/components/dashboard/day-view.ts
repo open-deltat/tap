@@ -1,7 +1,6 @@
 import { expandRecurrence } from "@open-deltat/client/recurrence";
 import { dateRangeInZone, weekToRanges, type WeekHours } from "@open-deltat/examples/builder/schedule";
 import { dayKeyIn, type DayKey } from "@/components/booking/open-days";
-import { sliceIntoSlots } from "@/components/booking/slots";
 
 // One day of a calendar, as the instants its timeline is drawn on. Positions are real time, never the
 // numbers on the clock: when the clocks go back, two bookings an hour apart both read 02:00, and a
@@ -24,24 +23,6 @@ export const dayFromToday = (now: number, timeZone: string, offset: number): Day
 /** How many days `day` lies from the calendar's today. */
 export const offsetFromToday = (now: number, timeZone: string, day: DayKey): number =>
   (Date.parse(day) - Date.parse(dayKeyIn(now, timeZone))) / DAY_MS;
-
-/**
- * The times a place offers that begin on `day`, those already past included. Counted from when it
- * opens, as deltat's are, so an opening that runs over midnight is not cut there.
- */
-export function timesOnDay(day: DayKey, timeZone: string, week: WeekHours, slotMs: number, gapMs: number): Span[] {
-  const near = (days: number) => new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
-  const open = weekToRanges(week)
-    .flatMap((r) => expandRecurrence({ daysOfWeek: [r.dow], startTime: r.startTime, endTime: r.endTime, fromDate: near(-1), toDate: near(1), timeZone }))
-    .sort((a, b) => a.start - b.start)
-    .reduce<Span[]>((merged, next) => {
-      const before = merged.at(-1);
-      return before && next.start <= before.end
-        ? [...merged.slice(0, -1), { start: before.start, end: Math.max(before.end, next.end) }]
-        : [...merged, next];
-    }, []);
-  return sliceIntoSlots(open, slotMs, 0, gapMs).filter((t) => dayKeyIn(t.start, timeZone) === day);
-}
 
 export interface DayView<B extends Span, H extends Span> {
   axisStart: number;

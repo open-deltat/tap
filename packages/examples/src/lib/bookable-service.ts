@@ -4,9 +4,10 @@ import { normalizeBookableName, type BookableRecord, type BookableRegistry } fro
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
-import { isPlace, placeTimes } from "./place-times";
+import { isPlace, offersTime } from "./place-times";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
@@ -176,6 +177,7 @@ export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one
 
 /** With a plan, people book its tables or seats. A booking on the calendar itself would block none of them. */
 export const PICK_FROM_PLAN = "Pick a table or a seat on the plan: each is booked by itself.";
+export const CHANGED_BY_OWNER = "The owner is changing this right now, so nothing was held. Look again in a moment.";
 
 /** Hold a time. `account` is the verified principal who asks, or null for someone signed out. */
 export async function holdSlot(
@@ -197,9 +199,9 @@ export async function holdSlot(
   if (paid && !isOneSlot(record, start, end)) return { ok: false, error: NOT_ONE_SLOT };
   const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
   if (isPlace(place)) {
-    const offered = await placeTimes(deps.dt, place, Math.max(start, Date.now()), start + 1).catch(() => null);
-    if (!offered) return { ok: false, error: "That time could not be checked just now. Try again." };
-    if (!offered.some((t) => t.start === start && t.end === end)) return { ok: false, error: NOT_ONE_SLOT };
+    const offered = start >= Date.now() && (await offersTime(deps.dt, place, { start, end }).catch(() => null));
+    if (offered === null) return { ok: false, error: "That time could not be checked just now. Try again." };
+    if (!offered) return { ok: false, error: NOT_ONE_SLOT };
   }
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
@@ -226,7 +228,9 @@ export async function holdSlot(
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard.
     await deps.dt.holds.place({ id: holdId, resourceId: id, start, end, expiresAt });
-    return { ok: true, value: { holdId, expiresAt } };
+    if (!takenAway(deps.registry, id)) return { ok: true, value: { holdId, expiresAt } };
+    if (await releaseForSure(deps.dt, holdId)) deps.openHolds.close(holdId);
+    return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {
     // The reply may have been lost after the hold was placed, so it stops counting only once deltat
     // says it is gone.

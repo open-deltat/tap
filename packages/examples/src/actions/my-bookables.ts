@@ -70,7 +70,7 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
 }
 
-/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). null goes back to booking the calendar itself. */
+/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). Taking a plan away again is only in set_floor_plan. */
 export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change the plan." };

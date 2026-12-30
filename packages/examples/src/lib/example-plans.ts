@@ -32,13 +32,14 @@ export function restaurantPlan(): FloorPlanArg {
   });
   const barY = MARGIN + rooms.length * ROOM_HEIGHT;
   const tables = rooms.flatMap((r) => r.tables);
-  const stools = { name: `${restaurant.BAR.name} `, seats: restaurant.BAR.capacity, x: MARGIN, y: barY + 3, size: 1, step: 2 };
+  // B1, B2 and so on: a whole word would be too small to read on a stool.
+  const stools = { name: restaurant.BAR.name.charAt(0), seats: restaurant.BAR.capacity, x: MARGIN, y: barY + 2, size: 2 };
   return {
     width: Math.max(...tables.map((t) => t.x + t.width)) + MARGIN,
     height: barY + 4 + MARGIN,
     tables_or_seats: tables,
     rows: [stools],
-    labels: [...rooms.map((r) => r.label), { text: restaurant.BAR.name, x: MARGIN, y: barY, width: stools.seats * stools.step - 1, height: 2 }],
+    labels: [...rooms.map((r) => r.label), { text: restaurant.BAR.name, x: MARGIN, y: barY, width: stools.seats * stools.size, height: 2 }],
   };
 }
 

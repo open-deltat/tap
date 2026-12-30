@@ -6,7 +6,8 @@ import type { Notifier, OwnerNotice } from "./notify";
 import { describeSpan } from "./meeting-request-service";
 import { hashManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
-import { HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { passStatus, usesLeft, type BookingPass, type BookingPassStore, type PassAction, type PassStatus } from "./booking-passes";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
@@ -458,6 +459,10 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         const expiresAt = Math.min(now() + HOLD_TTL_MS, pass.expiresAt);
         const placed = await deps.dt.holds.place({ resourceId: pass.calendarId, start, end, expiresAt }).catch(holdRefusalText);
         if (typeof placed === "string") return refuseAndGiveBack(placed);
+        if (takenAway(deps.registry, pass.calendarId)) {
+          await deps.dt.holds.release(placed.id).catch(() => {});
+          return refuseAndGiveBack(CHANGED_BY_OWNER);
+        }
         const added = deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller });
         if (!added) {
           // Spent or revoked while the hold was being placed: give the time straight back.
