@@ -13,12 +13,28 @@ umask 077
 mkdir -p backups
 file=backups/$(date +%Y-%m-%d-%H%M%S).tar.gz
 
+# Docker calls a paused site unhealthy until it has looked again, and whoever starts the site in that
+# moment, as update.sh does, is told that it does not work.
+wait_until_healthy() {
+  for _ in $(seq 60); do
+    [ "$(docker compose ps site --format '{{.Health}}')" != healthy ] || return 0
+    sleep 1
+  done
+  echo "The backup is good, but the site has not answered for a minute since. What it says: docker compose logs --tail 50" >&2
+}
+
 # Paused, so that the calendars and the accounts are from the same moment.
 trap 'docker compose unpause >/dev/null 2>&1 || true; rm -f "$file.part"' EXIT
 trap 'exit 1' INT TERM HUP
-docker compose pause >/dev/null 2>&1 || echo "The site is not running. Copying its files as they are." >&2
+running=yes
+docker compose pause >/dev/null 2>&1 || {
+  running=''
+  echo "The site is not running. Copying its files as they are." >&2
+}
 docker compose run --rm -T files tar -C /all -czf - .env data >"$file.part" </dev/null
 # Read back before it counts as a backup: a full disk leaves half a file.
 tar -tzf "$file.part" >/dev/null
 mv "$file.part" "$file"
+docker compose unpause >/dev/null 2>&1 || true
+[ -z "$running" ] || wait_until_healthy
 echo "$(pwd)/$file"

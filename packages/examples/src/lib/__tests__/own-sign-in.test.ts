@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { makeWelcome, openAccounts, readWelcome, REFUSED } from "../accounts";
+import { addressBlock } from "../address-block";
+import { MAX_CLIENTS, MAX_UNDER_WAY, openOidcStore } from "../oidc-store";
 import { openOwnSignIn } from "../own-sign-in";
 import { ownSignInEnv } from "../own-sign-in-env";
 import { createRateLimiter } from "../rate-limit";
@@ -19,7 +21,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-async function site({ name = crypto.randomUUID() as string, tries = 20, at = 0 } = {}) {
+async function site({ name = crypto.randomUUID() as string, tries = 20, starts = 1_000, at = 0 } = {}) {
   const path = (file: string) => join(dir, `${name}-${file}.json`);
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(at, "127.0.0.1", resolve));
@@ -35,10 +37,10 @@ async function site({ name = crypto.randomUUID() as string, tries = 20, at = 0 }
     secret: SECRET,
     keysPath: path("keys"),
     storePath: path("store"),
+    startsFrom: createRateLimiter({ limit: starts, windowMs: 60_000 }),
     triesFrom: createRateLimiter({ limit: tries, windowMs: 60_000 }),
-    triesOn: createRateLimiter({ limit: 500, windowMs: 60_000 }),
     arrivals: createRateLimiter({ limit: 30, windowMs: 60_000 }),
-    addressOf: () => "test",
+    addressOf: (req) => String(req.headers["x-from"] ?? "test"),
   });
   server.on("request", async (req, res) => {
     const pathname = new URL(req.url ?? "/", issuer).pathname;
@@ -52,13 +54,12 @@ async function site({ name = crypto.randomUUID() as string, tries = 20, at = 0 }
 }
 
 /** Follows redirects and keeps cookies, as a browser does. */
-function browser() {
-  const jar = new Map<string, string>();
+function browser(jar = new Map<string, string>(), from = "test") {
   return async function go(url: string, form?: Record<string, string>): Promise<{ url: string; status: number }> {
     const res = await fetch(url, {
       method: form ? "POST" : "GET",
       redirect: "manual",
-      headers: { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") },
+      headers: { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; "), "x-from": from },
       body: form && new URLSearchParams(form),
     });
     for (const line of res.headers.getSetCookie()) {
@@ -184,17 +185,157 @@ describe("a site that signs people in by itself", () => {
     expect((await register(issuer, "javascript:alert(1)")).status).toBe(400);
   });
 
-  test("a list of passwords stops being tried", async () => {
+  test("a list of passwords stops being tried, and only where it is tried from", async () => {
     const { issuer, accounts } = await site({ tries: 3 });
     await accounts.signUp({ email: "ada@example.org", name: "Ada", password: PASSWORD });
-    const go = browser();
-    const page = await go(authorize(issuer).url);
-    const answers: (string | null)[] = [];
-    for (const password of ["one", "two", "three", PASSWORD]) {
-      answers.push(new URL((await go(page.url, { act: "sign-in", email: "ada@example.org", password })).url).searchParams.get("error"));
-    }
-    expect(answers).toEqual(["wrong", "wrong", "wrong", "slow"]);
+    const tryFrom = async (from: string, password: string) => {
+      const go = browser(new Map(), from);
+      const page = await go(authorize(issuer).url);
+      const { searchParams } = new URL((await go(page.url, { act: "sign-in", email: "ada@example.org", password })).url);
+      return searchParams.has("code") ? "in" : searchParams.get("error");
+    };
+    // Sent together, so that none of them sees the others fail.
+    const guesses = await Promise.all(Array.from({ length: 6 }, (_, i) => tryFrom("a stranger", `guess ${i}`)));
+    expect(guesses.sort()).toEqual(["slow", "slow", "slow", "wrong", "wrong", "wrong"]);
+    expect(await tryFrom("a stranger", PASSWORD)).toBe("slow");
+    // Signing in counts for nothing, so a clubhouse with one address is not kept out by its own members.
+    for (let i = 0; i < 5; i++) expect(await tryFrom("the clubhouse", PASSWORD)).toBe("in");
   });
+
+  test("sign-ins begun and left stop at a limit per address, and keep nobody else out", async () => {
+    const { issuer, accounts } = await site({ starts: 3 });
+    await accounts.signUp({ email: "ada@example.org", name: "Ada", password: PASSWORD });
+    const begun = await Promise.all(Array.from({ length: 5 }, () => fetch(authorize(issuer).url, { redirect: "manual", headers: { "x-from": "a stranger" } })));
+    expect(begun.map((r) => r.status).sort()).toEqual([303, 303, 303, 429, 429]);
+    const go = browser(new Map(), "somebody else");
+    const page = await go(authorize(issuer).url);
+    expect((await go(page.url, { act: "sign-in", email: "ada@example.org", password: PASSWORD })).url).toContain("code=");
+  });
+});
+
+/** One person signed in on the site, with an assistant connected. */
+async function settled(at: Awaited<ReturnType<typeof site>>, who: { act: "sign-up" | "sign-in"; email: string; password: string }) {
+  const { issuer } = at;
+  const jar = new Map<string, string>();
+  const go = browser(jar);
+  const start = authorize(issuer);
+  const page = await go(start.url);
+  const done = await go(page.url, { name: "Somebody", ...who });
+  const swap = (code: string, client_id: string, redirect_uri: string, code_verifier: string) =>
+    token(issuer, { grant_type: "authorization_code", code, client_id, redirect_uri, code_verifier }).then((got) => got.body);
+  const codeIn = (url: string) => new URL(url).searchParams.get("code") ?? "";
+  const web = await swap(codeIn(done.url), "site", `${issuer}/callback`, start.verifier);
+
+  const redirect_uri = "http://127.0.0.1:9/callback";
+  const { body: client } = await register(issuer, redirect_uri);
+  const client_id = client.client_id ?? "";
+  const ask = authorize(issuer, { client_id, redirect_uri });
+  const agreed = await go((await go(ask.url)).url, { act: "agree" });
+  const helper = await swap(codeIn(agreed.url), client_id, redirect_uri, ask.verifier);
+
+  const whoIs = async (accessToken: string | undefined) => (await fetch(`${issuer}/oauth2/userinfo`, { headers: { authorization: `Bearer ${accessToken}` } })).status;
+  const refresh = (id: string, refresh_token: string | undefined) => token(issuer, { grant_type: "refresh_token", client_id: id, refresh_token: refresh_token ?? "" });
+  return {
+    jar,
+    /** Which of the ways in still work. */
+    async waysIn() {
+      const copy = browser(new Map(jar));
+      return {
+        browser: (await copy(authorize(issuer).url)).url.includes("code="),
+        siteToken: (await whoIs(web.access_token)) === 200,
+        assistantToken: (await whoIs(helper.access_token)) === 200,
+        siteRefresh: (await refresh("site", web.refresh_token)).status === 200,
+        assistantRefresh: (await refresh(client_id, helper.refresh_token)).status === 200,
+      };
+    },
+  };
+}
+const ALL = { browser: true, siteToken: true, assistantToken: true, siteRefresh: true, assistantRefresh: true };
+const NONE = { browser: false, siteToken: false, assistantToken: false, siteRefresh: false, assistantRefresh: false };
+
+describe("who is left in an account", () => {
+  const welcomeLink = (at: Awaited<ReturnType<typeof site>>, email: string, owner: boolean) => {
+    const known = at.accounts.byEmail(email);
+    return `${at.issuer}/welcome/${makeWelcome({ email, owner, accounts: known ? [known] : [], secret: SECRET, now: Date.now() })}`;
+  };
+
+  test("a stranger who took the owner's email first is out when the owner arrives, and the owner starts empty", async () => {
+    const at = await site();
+    const stranger = await settled(at, { act: "sign-up", email: "ada@example.org", password: "the stranger's one" });
+    const before = at.accounts.byEmail("ada@example.org");
+    await browser()(welcomeLink(at, "ada@example.org", true), { name: "Ada", password: PASSWORD });
+    expect(await stranger.waysIn()).toEqual(NONE);
+    const owner = at.accounts.byEmail("ada@example.org");
+    expect(owner).toMatchObject({ name: "Ada", owner: true });
+    expect(owner?.id).not.toBe(before?.id);
+    expect(at.accounts.get(before?.id ?? "")).toBeUndefined();
+    expect(openAccounts(at.path("accounts")).get(before?.id ?? "")).toBeUndefined();
+    expect(await (await settled(at, { act: "sign-in", email: "ada@example.org", password: PASSWORD })).waysIn()).toEqual(ALL);
+  });
+
+  test.each([false, true])("a new password throws out whoever was in, and the account stays the same one (owner's link: %p)", async (ownersLink) => {
+    const name = crypto.randomUUID();
+    const at = await site({ name });
+    await browser()(welcomeLink(at, "ada@example.org", true), { name: "Ada", password: "the first password" });
+    const intruder = await settled(at, { act: "sign-in", email: "ada@example.org", password: "the first password" });
+    const other = await settled(at, { act: "sign-up", email: "ben@example.org", password: PASSWORD });
+    const before = at.accounts.byEmail("ada@example.org");
+    await browser()(welcomeLink(at, "ada@example.org", ownersLink), { name: "Ada", password: PASSWORD });
+    expect(at.accounts.byEmail("ada@example.org")).toMatchObject({ id: before?.id, owner: true });
+    await at.stop();
+    // After a restart too, from what is on disk.
+    await site({ name, at: at.port });
+    expect(await intruder.waysIn()).toEqual(NONE);
+    expect(await other.waysIn()).toEqual(ALL);
+  });
+
+  test("signing out ends it for a copy of the cookies too, and leaves the assistant connected", async () => {
+    const at = await site();
+    const person = await settled(at, { act: "sign-up", email: "ada@example.org", password: PASSWORD });
+    await at.signIn.signOut(person.jar.get("dt_account") ?? "");
+    // The site's token runs out by itself within the hour.
+    expect(await person.waysIn()).toEqual({ ...ALL, browser: false, siteRefresh: false });
+    await at.signIn.signOut("made up");
+    await at.signIn.signOut("");
+  });
+});
+
+describe("what a sign-in store does when it is full", () => {
+  const always = () => true;
+  test("sign-ins under way push out only each other, and never one that is done", async () => {
+    const store = openOidcStore(join(dir, "full.json"), always);
+    await store("Session").upsert("done", { uid: "done" }, 3_600);
+    for (let i = 0; i <= MAX_UNDER_WAY; i++) await store("Interaction").upsert(`i${i}`, { uid: `u${i}` }, 3_600);
+    expect(await store("Interaction").find("i0")).toBeUndefined();
+    expect(await store("Interaction").find(`i${MAX_UNDER_WAY}`)).toBeDefined();
+    expect(await store("Session").find("done")).toBeDefined();
+    await store("Session").upsert("another", { uid: "another" }, 3_600);
+    expect(await store("Session").find("another")).toBeDefined();
+  });
+
+  test("assistants nobody let in make room after a day", async () => {
+    const clock = { at: Date.now() };
+    const store = openOidcStore(join(dir, "clients.json"), always, () => clock.at)("Client");
+    const add = (id: string) => store.upsert(id, { client_id: id, client_id_issued_at: Math.floor(clock.at / 1000) }, 0);
+    for (let i = 0; i < MAX_CLIENTS; i++) await add(`c${i}`);
+    expect(add("one more")).rejects.toThrow("full");
+    clock.at += 25 * 3_600_000;
+    await add("one more");
+    expect(await store.find("one more")).toBeDefined();
+  });
+});
+
+test.each([
+  ["203.0.113.7", "203.0.113.7"],
+  ["::ffff:203.0.113.7", "203.0.113.7"],
+  ["2001:db8:1:2::1", "2001:db8:1:2::/64"],
+  ["2001:0db8:0001:0002:ffff:ffff:ffff:ffff", "2001:db8:1:2::/64"],
+  ["2001:db8::1", "2001:db8:0:0::/64"],
+  ["::1", "0:0:0:0::/64"],
+  ["fe80::1%en0", "fe80:0:0:0::/64"],
+  ["unknown", "unknown"],
+])("%s is counted as %s", (ip, block) => {
+  expect(addressBlock(ip)).toBe(block);
 });
 
 describe("accounts", () => {

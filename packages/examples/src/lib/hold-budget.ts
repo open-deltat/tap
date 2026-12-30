@@ -25,3 +25,8 @@ export function createHoldBudget(now: () => number = Date.now): (caller: HoldCal
     return anonymous.check("all").allowed ? "allowed" : "sign-in";
   };
 }
+
+// One budget however somebody asks, on the site or through an assistant. On globalThis for the
+// registry's reason (public-registry.ts).
+const shared = globalThis as typeof globalThis & { __deltatHoldBudget?: ReturnType<typeof createHoldBudget> };
+export const holdBudget = (shared.__deltatHoldBudget ??= createHoldBudget());

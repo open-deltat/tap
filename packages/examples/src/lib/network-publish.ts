@@ -36,6 +36,8 @@ export interface PublishDeps {
   readonly name: string;
   /** Whether people and their assistants can sign in here. */
   readonly assistants: boolean;
+  /** Whether only its operators set up calendars here (maySetUpCalendars in accounts-live.ts). */
+  readonly operatorsOnly: boolean;
   readonly now: () => number;
 }
 
@@ -100,6 +102,7 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
     address,
     name: deps.name,
     assistants: deps.assistants,
+    operatorsOnly: deps.operatorsOnly,
     keys: { keys: [{ kty, crv, kid, x }] },
     listings: await Promise.all(listings.map((l) => signListing(l, signer, kid))),
   };

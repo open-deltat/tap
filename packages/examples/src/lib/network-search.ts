@@ -8,8 +8,12 @@ import { sliceIntoSlots, type Slot } from "./slots";
 // Search over the copies of other servers' listings. The free times are as old as the copy, and the
 // place is booked at its owner's server, which has the last word on the time and the price.
 
-/** So that nobody fills the page: a website is a name somebody pays for, a listing is not. */
-export const MAX_PER_WEBSITE = 5;
+/**
+ * So that nobody fills the page. By owner, because one person can have any number of listings and of
+ * websites; and by server, because a server can make up any number of owners.
+ */
+export const MAX_PER_OWNER = 5;
+export const MAX_PER_SERVER = 10;
 
 export interface HitElsewhere {
   readonly listing: Omit<NetworkListing, "free">;
@@ -33,9 +37,8 @@ const hostOf = (address: string) => new URL(address).host;
 export const bookingLinkOf = ({ address, id, priceCents, currency }: NetworkListing, day: string | null): string =>
   `${address}/b/${id}?${new URLSearchParams({ ...(day && { day }), seen: `${priceCents ?? 0}${currency}` })}`;
 
-function hit(state: ServerState, { listing }: Copy, km: number, query: SearchQuery, now: number): HitElsewhere[] {
-  const windows = windowsIn(listing.timezone, query, now);
-  const spans = listing.free.map(([start, end]) => ({ start, end }));
+function hit(state: ServerState, { listing }: Copy, km: number, windows: readonly Slot[], now: number): HitElsewhere[] {
+  const spans = listing.free.map(([start, end]) => ({ start, end })).filter((span) => windows.some((w) => span.start < w.end && span.end > w.start));
   const slots = sliceIntoSlots(spans, listing.slotMinutes * 60_000, now)
     .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
     .sort((a, b) => a.start - b.start);
@@ -77,12 +80,18 @@ export function searchElsewhere(states: readonly ServerState[], input: unknown, 
 
   const hits: HitElsewhere[] = [];
   const from = new Map<string, number>();
+  const windowsOf = new Map<string, readonly Slot[]>();
   for (const { state, copy, km } of near) {
     if (hits.length >= MAX_RESULTS) break;
-    const already = from.get(copy.listing.website) ?? 0;
-    if (already >= MAX_PER_WEBSITE) continue;
-    const found = hit(state, copy, km, query, now);
-    if (found.length > 0) from.set(copy.listing.website, already + 1);
+    const owner = `${state.address} ${copy.listing.owner}`;
+    const [byOwner, byServer] = [from.get(owner) ?? 0, from.get(state.address) ?? 0];
+    if (byOwner >= MAX_PER_OWNER || byServer >= MAX_PER_SERVER) continue;
+    const zone = copy.listing.timezone;
+    const windows = windowsOf.get(zone) ?? windowsIn(zone, query, now);
+    windowsOf.set(zone, windows);
+    const found = hit(state, copy, km, windows, now);
+    if (found.length === 0) continue;
+    from.set(owner, byOwner + 1).set(state.address, byServer + 1);
     hits.push(...found);
   }
   return hits;

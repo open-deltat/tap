@@ -16,14 +16,16 @@ for needed in .env data/deltat/ data/site/; do
   printf '%s\n' "$inside" | grep -qxF "$needed" || { echo "This is not a backup of a site: $needed is missing in it." >&2; exit 1; }
 done
 
-if [ -e .env ]; then
-  docker compose --profile https down
+umask 077
+if [ -e .env ] || [ -e data ]; then
   aside=before-restore-$(date +%Y-%m-%d-%H%M%S)
-  mkdir -m 700 "$aside"
-  docker compose run --rm -T files sh -c "mv /all/data /all/$aside/ && cp /all/.env /all/$aside/.env" </dev/null
+  mkdir "$aside"
+  # Docker does nothing without the settings. Where they are lost, the ones in the backup have to do.
+  if [ -e .env ]; then cp .env "$aside/.env"; else tar -xzf "$from" .env; fi
+  docker compose --profile https down
+  [ ! -e data ] || docker compose run --rm -T files mv /all/data "/all/$aside/data" </dev/null
   echo "What was here is now in $(pwd)/$aside"
 fi
-umask 077
 tar -xzf "$from" .env
 docker compose run --rm -T files tar -C /all -xzf - data <"$from"
 docker compose up -d --build --wait

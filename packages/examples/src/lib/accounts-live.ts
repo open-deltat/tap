@@ -1,4 +1,5 @@
-import { openAccounts, readWelcome, type Accounts } from "./accounts";
+import type { VerifiedPrincipal } from "@open-deltat/mcp";
+import { holderOf, openAccounts, readWelcome, type Accounts } from "./accounts";
 import { signsInByItself } from "./own-site";
 
 // One store per process, shared by server.ts and the Next app it hosts, like the registry
@@ -10,6 +11,18 @@ export const accounts = (): Accounts => (shared.__deltatAccounts ??= openAccount
 
 export const openWelcome = (token: string) =>
   readWelcome(token, { accounts: accounts(), secret: process.env.SESSION_SECRET?.trim() ?? "", now: Date.now() });
+
+/**
+ * A token check that also refuses a token whose person has a new password since. Only a site that
+ * signs people in by itself can know that.
+ */
+export function stillSignedIn(verify: (token: string) => Promise<VerifiedPrincipal | null>): (token: string) => Promise<VerifiedPrincipal | null> {
+  if (!signsInByItself()) return verify;
+  return async (token) => {
+    const principal = await verify(token);
+    return principal && holderOf(token, accounts()) ? principal : null;
+  };
+}
 
 /**
  * On a site that signs people in by itself, only its owners set up calendars: anybody may make an

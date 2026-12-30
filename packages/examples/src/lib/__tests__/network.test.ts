@@ -4,11 +4,11 @@ import { CompactSign, importJWK } from "jose";
 import { createNetworkCopies, serversFrom } from "../network-copies";
 import { GOOD_FOR_MS, readDocument, signListing, type ListingsDocument, type NetworkListing } from "../network-listing";
 import { listingsDocument, openSigningKey } from "../network-publish";
-import { MAX_PER_WEBSITE, searchElsewhere } from "../network-search";
+import { MAX_PER_OWNER, MAX_PER_SERVER, searchElsewhere } from "../network-search";
 import { checkListing } from "../listings";
 import { openBookableRegistry } from "../public-bookables";
 import type { PublicFetch } from "../public-fetch";
-import { linksOn, linksTo } from "../website-links";
+import { MAX_LINKS, linksOn, linksTo } from "../website-links";
 import { ANNA, NOW, OWNER, fakeDeltaT, tmpPath } from "./meeting-fixtures";
 
 const BOOK = "https://book.club.example";
@@ -30,7 +30,7 @@ async function documentOf(listings: readonly unknown[], change: Partial<Listings
   const signer = await importJWK(signWith, "EdDSA");
   const { kty, crv, kid, x } = key;
   const signed = await Promise.all(listings.map((l) => signListing(l as NetworkListing, signer as CryptoKey, kid)));
-  return JSON.stringify({ format: "tap-listings/1", address: BOOK, name: "Club", assistants: true, keys: { keys: [{ kty, crv, kid, x }] }, listings: signed, ...change } satisfies ListingsDocument);
+  return JSON.stringify({ format: "tap-listings/1", address: BOOK, name: "Club", assistants: true, operatorsOnly: false, keys: { keys: [{ kty, crv, kid, x }] }, listings: signed, ...change } satisfies ListingsDocument);
 }
 
 /** The internet: what each address answers, changed as the test goes. */
@@ -45,9 +45,9 @@ function network(pages: Record<string, string | null>) {
 }
 const link = (href: string, rel = "") => `<nav><a class="b" href="${href}" ${rel && `rel="${rel}"`}>Book</a></nav>`;
 
-async function shown(listings: readonly NetworkListing[], website: string | null, address = BOOK) {
-  const { fetchPublic } = network({ [`${address}/.well-known/tap.json`]: await documentOf(listings, { address }), [CLUB]: website });
-  const copies = createNetworkCopies({ servers: [address], fetchPublic, now: () => NOW });
+async function shown(listings: readonly NetworkListing[], website: string | null, change: Partial<ListingsDocument> = {}) {
+  const { fetchPublic } = network({ [`${BOOK}/.well-known/tap.json`]: await documentOf(listings, change), [CLUB]: website });
+  const copies = createNetworkCopies({ servers: [BOOK], fetchPublic, now: () => NOW });
   await copies.refresh();
   return copies.states().flatMap((s) => s.shown.map((c) => c.listing.id));
 }
@@ -61,7 +61,7 @@ describe("what a server publishes", () => {
       const checked = checkListing({ kind: "sport/tennis-court", place: "Cologne", lat: 50.94, lon: 6.96, website });
       if (listed && checked.ok) registry.updateOwned(id, owner, { listing: checked.value });
     };
-    return { add, document: () => listingsDocument({ dt, registry, key, address: BOOK, name: "Club", assistants: true, now: () => NOW }) };
+    return { add, document: () => listingsDocument({ dt, registry, key, address: BOOK, name: "Club", assistants: true, operatorsOnly: true, now: () => NOW }) };
   }
 
   test("only calendars whose owner listed them and named a website, and it reads back as written", async () => {
@@ -156,8 +156,12 @@ describe("an invented owner with a real club's name", () => {
   test("the club that links to its booking page is shown, with its other courts", async () => {
     expect(await shown([listing(), listing({ id: "court2" })], link(`${BOOK}/b/court1`))).toEqual(["court1", "court2"]);
   });
-  test("a link to the front page is enough where one owner has the whole server", async () => {
-    expect(await shown([listing(), listing({ id: "court2" })], link(BOOK))).toEqual(["court1", "court2"]);
+  test("a link to the front page is enough only where nobody but the operators sets up calendars", async () => {
+    const both = [listing(), listing({ id: "court2", owner: "owner-b" })];
+    expect(await shown(both, link(BOOK), { operatorsOnly: true })).toEqual(["court1", "court2"]);
+    // A stranger is the only owner so far on a server that anybody may use, and names a website that
+    // links to that server for reasons of its own.
+    expect(await shown([listing()], link(BOOK), { operatorsOnly: false })).toEqual([]);
   });
 
   test.each([
@@ -177,8 +181,6 @@ describe("an invented owner with a real club's name", () => {
   test("on the club's own server host, next to the real club, using the club's website", async () => {
     const fake = listing({ id: "fake", name: "Court 1", owner: "owner-b" });
     expect(await shown([listing(), fake], link(`${BOOK}/b/court1`))).toEqual(["court1"]);
-    // With two owners a link to the front page speaks for neither.
-    expect(await shown([listing(), fake], link(BOOK))).toEqual([]);
   });
 
   test("a website that forwards to another name speaks for nobody", async () => {
@@ -186,12 +188,12 @@ describe("an invented owner with a real club's name", () => {
       address === CLUB ? { ok: true, url: new URL("https://parked.example/"), body: link(`${BOOK}/b/court1`) } : { ok: true, url: new URL(address), body: await documentOf([listing()]) };
     const copies = createNetworkCopies({ servers: [BOOK], fetchPublic, now: () => NOW });
     await copies.refresh();
-    expect(copies.states()[0]).toMatchObject({ shown: [], withheld: [{ website: CLUB, listings: 1 }] });
+    expect(copies.states()[0]).toMatchObject({ shown: [], withheld: [{ website: CLUB, listings: 1, why: "no link" }] });
   });
 
   test("a name somebody registered to look like the club's is still shown, under that name", async () => {
     const lookalike = "https://tennisclub-cologne-booking.example/";
-    const { fetchPublic } = network({ [`${BOOK}/.well-known/tap.json`]: await documentOf([listing({ website: lookalike })]), [lookalike]: link(BOOK) });
+    const { fetchPublic } = network({ [`${BOOK}/.well-known/tap.json`]: await documentOf([listing({ website: lookalike })]), [lookalike]: link(`${BOOK}/b/court1`) });
     const copies = createNetworkCopies({ servers: [BOOK], fetchPublic, now: () => NOW });
     await copies.refresh();
     expect(searchElsewhere(copies.states(), QUERY, NOW)[0]?.website).toBe("tennisclub-cologne-booking.example");
@@ -208,7 +210,7 @@ describe("an invented owner with a real club's name", () => {
 describe("servers that are slow, down or huge", () => {
   test("copies of a server that went down stay until they run out, then go", async () => {
     const clock = { now: NOW };
-    const net = network({ [`${BOOK}/.well-known/tap.json`]: await documentOf([listing()]), [CLUB]: link(BOOK) });
+    const net = network({ [`${BOOK}/.well-known/tap.json`]: await documentOf([listing()]), [CLUB]: link(`${BOOK}/b/court1`) });
     const copies = createNetworkCopies({ servers: [BOOK], fetchPublic: net.fetchPublic, now: () => clock.now });
     await copies.refresh();
     net.pages[`${BOOK}/.well-known/tap.json`] = null;
@@ -224,7 +226,7 @@ describe("servers that are slow, down or huge", () => {
 
   test("a website that is down for a night keeps its word; one that took the link off loses it", async () => {
     const clock = { now: NOW };
-    const net = network({ [CLUB]: link(BOOK) });
+    const net = network({ [CLUB]: link(`${BOOK}/b/court1`) });
     const copies = createNetworkCopies({ servers: [BOOK], fetchPublic: net.fetchPublic, now: () => clock.now });
     const readAgain = async () => {
       net.pages[`${BOOK}/.well-known/tap.json`] = await documentOf([listing({ signedAt: clock.now, expires: clock.now + GOOD_FOR_MS })]);
@@ -237,7 +239,7 @@ describe("servers that are slow, down or huge", () => {
     expect(await readAgain()).toBe(1);
     clock.now += 4 * DAY_MS;
     expect(await readAgain()).toBe(0);
-    net.pages[CLUB] = link(BOOK);
+    net.pages[CLUB] = link(`${BOOK}/b/court1`);
     clock.now += 2 * HOUR;
     expect(await readAgain()).toBe(1);
     net.pages[CLUB] = "<p>new website</p>";
@@ -249,7 +251,7 @@ describe("servers that are slow, down or huge", () => {
     const good = await documentOf([listing()]);
     const fetchPublic: PublicFetch = async (address) => {
       if (address.startsWith("https://slow")) return new Promise(() => {});
-      return { ok: true, url: new URL(address), body: address === CLUB ? link(BOOK) : good };
+      return { ok: true, url: new URL(address), body: address === CLUB ? link(`${BOOK}/b/court1`) : good };
     };
     const copies = createNetworkCopies({ servers: ["https://slow.example", BOOK], fetchPublic, now: () => NOW });
     void copies.refresh();
@@ -264,15 +266,61 @@ describe("servers that are slow, down or huge", () => {
     expect(net.asked.length).toBeLessThanOrEqual(21);
   });
 
-  test("a thousand courts of one website fill five places, and the next club is still found", async () => {
-    const flood = Array.from({ length: 1_000 }, (_, i) => ({ signed: "", listing: listing({ id: `c${i}` }) }));
-    const next = { signed: "", listing: listing({ id: "next", lat: 50.95, website: "https://next.example/" }) };
-    const state = { address: BOOK, name: "Club", assistants: true, shown: [...flood, next], withheld: [], refused: 0, readAt: NOW, trouble: null };
+  test("every club on a big server gets its turn, and one that is still waiting is reported as waiting", async () => {
+    const clock = { now: NOW };
+    const clubs = Array.from({ length: 45 }, (_, i) => ({ id: `c${i}`, website: `https://club${i}.example/`, owner: `o${i}` }));
+    const net = network(Object.fromEntries(clubs.map(({ id, website }) => [website, link(`${BOOK}/b/${id}`)])));
+    const copies = createNetworkCopies({ servers: [BOOK], fetchPublic: net.fetchPublic, now: () => clock.now });
+    const round = async () => {
+      net.pages[`${BOOK}/.well-known/tap.json`] = await documentOf(clubs.map((c) => listing({ ...c, signedAt: clock.now, expires: clock.now + GOOD_FOR_MS })));
+      await copies.refresh();
+      clock.now += 5 * 60_000;
+      const [state] = copies.states();
+      return { shown: state?.shown.length, waiting: state?.withheld.filter((w) => w.why === "not checked yet").length };
+    };
+    expect(await round()).toEqual({ shown: 20, waiting: 25 });
+    expect(await round()).toEqual({ shown: 40, waiting: 5 });
+    // From here on all of them stay, also while the first ones are asked again.
+    for (let i = 0; i < 30; i++) expect(await round()).toEqual({ shown: 45, waiting: 0 });
+  });
+
+  const stateOf = (address: string, shown: readonly NetworkListing[]) =>
+    ({ address, name: "Club", assistants: true, shown: shown.map((l) => ({ signed: "", listing: l })), withheld: [], refused: 0, readAt: NOW, trouble: null });
+  const near = stateOf("https://next.example", [listing({ id: "next", address: "https://next.example", lat: 50.95 })]);
+
+  test("one owner's thousand courts, each with a website of its own, fill five places", () => {
+    const flood = Array.from({ length: 1_000 }, (_, i) => listing({ id: `c${i}`, website: `https://s${i}.evil.example/` }));
     const started = performance.now();
-    const hits = searchElsewhere([state], QUERY, NOW);
-    expect(hits).toHaveLength(MAX_PER_WEBSITE + 1);
-    expect(hits.at(-1)?.listing.id).toBe("next");
+    const hits = searchElsewhere([stateOf(BOOK, [...flood, listing({ id: "honest", owner: "owner-b", lat: 50.945 })]), near], QUERY, NOW);
+    expect(hits.map((h) => h.listing.id).slice(MAX_PER_OWNER)).toEqual(["honest", "next"]);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  test("a server that makes up a new owner for each listing does not fill the page either", () => {
+    const flood = Array.from({ length: 1_000 }, (_, i) => listing({ id: `c${i}`, owner: `o${i}` }));
+    const hits = searchElsewhere([stateOf(BOOK, flood), near], QUERY, NOW);
+    expect(hits.map((h) => h.listing.id).slice(MAX_PER_SERVER)).toEqual(["next"]);
+  });
+
+  test("how much there is to look at is not up to the server that wrote it", async () => {
+    const FAR = 8.64e15;
+    const free = async (spans: [number, number][], slotMinutes = 15) =>
+      (await readDocument(await documentOf([listing({ free: spans, slotMinutes })]), BOOK, NOW))?.copies[0]?.listing.free;
+    const until = NOW + 14 * DAY_MS;
+    expect(await free([[NOW, FAR]])).toEqual([[NOW, until]]);
+    // Open since 1970: cut without moving where its slots begin.
+    const [[start = 0] = []] = (await free([[10 * 60_000, FAR]])) ?? [];
+    expect((start - 10 * 60_000) % (15 * 60_000)).toBe(0);
+    expect(NOW - start).toBeLessThan(15 * 60_000);
+    expect(await free([[0, NOW], [until, FAR]])).toEqual([]);
+    // Two weeks, fifteen hundred times over.
+    expect(await free(Array.from({ length: 1_500 }, () => [NOW, FAR]))).toBeUndefined();
+
+    const endless = await readDocument(await documentOf(Array.from({ length: 200 }, (_, i) => listing({ id: `c${i}`, slotMinutes: 15, free: [[0, FAR]] }))), BOOK, NOW);
+    const started = performance.now();
+    expect(searchElsewhere([stateOf(BOOK, endless?.copies.map((c) => c.listing) ?? [])], { ...QUERY, from: "10:01", to: "10:10" }, NOW)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(linksOn("<a href=/>".repeat(MAX_LINKS * 2), new URL(CLUB))).toHaveLength(MAX_LINKS);
   });
 });
 

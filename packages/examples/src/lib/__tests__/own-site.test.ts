@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { unreadableFiles } from "../data-files";
+import { dataFiles, unreadableFiles } from "../data-files";
 import { DELTAT_PAGES, notOnOwnSite } from "../own-site";
 
 const APP = join(import.meta.dir, "../../../../../demo/app");
@@ -24,11 +24,13 @@ describe("a site somebody runs themselves", () => {
   });
 });
 
-test("files that cannot be read are named; a folder that is not there has none", () => {
+test("a file of ours that cannot be read is named; one that is missing or not ours is no reason to stop", () => {
   const dir = mkdtempSync(join(tmpdir(), "data-files-"));
-  writeFileSync(join(dir, "good.json"), "{}");
-  writeFileSync(join(dir, "cut.json"), '{"records":[');
-  writeFileSync(join(dir, "cut.json.tmp"), "{");
-  expect(unreadableFiles(dir)).toEqual([join(dir, "cut.json")]);
-  expect(unreadableFiles(join(dir, "none"))).toEqual([]);
+  const at = (name: string) => join(dir, name);
+  writeFileSync(at("accounts.json"), "{}");
+  writeFileSync(at("cut.json"), '{"records":[');
+  writeFileSync(at("somebody's notes.json"), "not json");
+  const paths = dataFiles({ ACCOUNTS_PATH: at("accounts.json"), PUBLIC_BOOKABLES_PATH: ` ${at("cut.json")} `, SIGN_INS_PATH: at("none.json") });
+  expect(unreadableFiles(paths)).toEqual([at("cut.json")]);
+  expect(dataFiles({})).toContain("./data/public-bookables.json");
 });

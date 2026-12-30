@@ -2,7 +2,7 @@ import { authConfig } from "./auth-config";
 import { dtPublic } from "./deltat";
 import { createNetworkCopies, serversFrom, type NetworkCopies } from "./network-copies";
 import { listingsDocument, openSigningKey } from "./network-publish";
-import { ownSite } from "./own-site";
+import { ownSite, signsInByItself } from "./own-site";
 import { publicBaseUrl } from "./public-base-url";
 import { publicFetch } from "./public-fetch-live";
 import { publicRegistry } from "./public-registry";
@@ -25,7 +25,7 @@ export function publishedListings(): Promise<string> | null {
   if (!made.document || Date.now() - made.at > FRESH_MS) {
     made.at = Date.now();
     made.document = openSigningKey(process.env.LISTING_KEY_PATH?.trim() || "./data/listing-key.json")
-      .then((key) => listingsDocument({ dt: dtPublic, registry: publicRegistry, key, address, name: ownSite()?.name ?? "Δt", assistants: authConfig() !== null, now: Date.now }))
+      .then((key) => listingsDocument({ dt: dtPublic, registry: publicRegistry, key, address, name: ownSite()?.name ?? "Δt", assistants: authConfig() !== null, operatorsOnly: signsInByItself(), now: Date.now }))
       .then((document) => JSON.stringify(document));
     // A failed one is not kept for a minute.
     made.document.catch(() => (made.document = null));

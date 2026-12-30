@@ -45,6 +45,10 @@ const terms = (record: BookableRecord) => ({
   currency: record.currency,
 });
 
+const costsMoreThan = (record: BookableRecord, agreedCents: number) => (record.priceCents ?? 0) > agreedCents;
+const priceRose = (record: BookableRecord) =>
+  `The price is ${terms(record).price} now, more than the person agreed to. Ask them, then try again with expected_price_cents ${record.priceCents ?? 0}.`;
+
 export function registerBookingTools(server: McpServer, deps: BookingToolDeps, caller: BookingCaller): void {
   const pageOf = (id: string) => `${deps.bookingBase}/b/${id}`;
   const paidHere = (id: string) => `This time is paid by card, which a person does themselves: give them ${pageOf(id)}`;
@@ -96,9 +100,7 @@ export function registerBookingTools(server: McpServer, deps: BookingToolDeps, c
       if (!at.ok) return refused(at.message);
       const record = deps.registry.get(calendar_id);
       if (!record) return refused("That calendar does not exist.");
-      if (expected_price_cents !== undefined && (record.priceCents ?? 0) > expected_price_cents) {
-        return refused(`The price is ${terms(record).price} now, more than you were told. Ask the person, then hold again with the new price.`);
-      }
+      if (expected_price_cents !== undefined && costsMoreThan(record, expected_price_cents)) return refused(priceRose(record));
       if (deps.payments.takesPayment(calendar_id)) return refused(paidHere(calendar_id));
       if (deps.budget({ principalId: caller.principalId }) !== "allowed") return refused("Too many holds just now. Try again later.");
       const end = at.ms + record.slotMinutes * 60_000;
@@ -123,13 +125,15 @@ export function registerBookingTools(server: McpServer, deps: BookingToolDeps, c
       inputSchema: {
         calendar_id: Calendar,
         hold_id: z.string().max(64),
+        expected_price_cents: z.number().int().min(0).describe("The price the person agreed to: price_cents from hold_time. If the owner has raised it since, nothing is booked"),
         your_name: z.string().max(60).optional().describe("Only if you are asked for it: who the booking is for"),
       },
     },
-    async ({ calendar_id, hold_id, your_name }) => {
-      const contact = await caller.contact();
+    async ({ calendar_id, hold_id, expected_price_cents, your_name }) => {      const contact = await caller.contact();
       const name = your_name?.trim() || contact?.name;
       if (!name) return refused("Your sign-in gives no name. Ask the person who the booking is for, and pass it as your_name.");
+      const record = deps.registry.get(calendar_id);
+      if (record && costsMoreThan(record, expected_price_cents)) return refused(priceRose(record));
       const booked = await service.commitHold(deps, calendar_id, hold_id, name, contact?.email ?? null, caller.principalId);
       if (!booked.ok) return refused(booked.error);
       return ok({ booked: true, booking_id: booked.value.bookingId, see_and_cancel: `${deps.bookingBase}/dashboard/bookings` });

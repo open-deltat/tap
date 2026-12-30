@@ -37,7 +37,7 @@ describe("an assistant books for the person it signed in as", () => {
     const call = await as(ANNA);
     const held = await call("hold_time", { start: START, expected_price_cents: 2400 });
     expect(held).toMatchObject({ refused: false, price: "24.00 EUR", written_by_owner: { name: "Simon's week" } });
-    const booked = await call("book_time", { hold_id: held.hold_id });
+    const booked = await call("book_time", { hold_id: held.hold_id, expected_price_cents: held.price_cents });
     expect(booked).toMatchObject({ refused: false, booked: true });
     expect(await details.get(booked.booking_id ?? "")).toMatchObject({ account: ANNA, name: annaContact.name, email: annaContact.email });
     expect(state.bookings[0]?.label).not.toContain("Anna");
@@ -51,11 +51,21 @@ describe("an assistant books for the person it signed in as", () => {
     expect((await call("hold_time", { start: START, expected_price_cents: 3000 })).refused).toBe(false);
   });
 
+  test("a price raised while the time was held is not booked until the person agrees to it", async () => {
+    const { as, registry, state } = await setup({ priceCents: 2400 });
+    const call = await as(ANNA);
+    const held = await call("hold_time", { start: START });
+    registry.updateOwned("cal1", OWNER, { priceCents: 9900 });
+    expect(await call("book_time", { hold_id: held.hold_id, expected_price_cents: 2400 })).toMatchObject({ refused: true, message: expect.stringContaining("99.00 EUR") });
+    expect(state.bookings).toEqual([]);
+    expect((await call("book_time", { hold_id: held.hold_id, expected_price_cents: 9900 })).refused).toBe(false);
+  });
+
   test("nobody books or releases somebody else's hold", async () => {
     const { as, state } = await setup();
     const held = await (await as(ANNA))("hold_time", { start: START });
     const ben = await as(BEN);
-    expect((await ben("book_time", { hold_id: held.hold_id })).refused).toBe(true);
+    expect((await ben("book_time", { hold_id: held.hold_id, expected_price_cents: 0 })).message).toContain("not open");
     expect((await ben("release_time", { hold_id: held.hold_id })).refused).toBe(true);
     expect(state.released).toEqual([]);
     expect((await (await as(ANNA))("release_time", { hold_id: held.hold_id })).refused).toBe(false);
@@ -66,8 +76,8 @@ describe("an assistant books for the person it signed in as", () => {
     const { as } = await setup();
     const call = await as(ANNA, null);
     const held = await call("hold_time", { start: START });
-    expect((await call("book_time", { hold_id: held.hold_id })).message).toContain("your_name");
-    expect((await call("book_time", { hold_id: held.hold_id, your_name: "Anna" })).refused).toBe(false);
+    expect((await call("book_time", { hold_id: held.hold_id, expected_price_cents: 0 })).message).toContain("your_name");
+    expect((await call("book_time", { hold_id: held.hold_id, expected_price_cents: 0, your_name: "Anna" })).refused).toBe(false);
   });
 
   test("a paid time is the person's to pay, and a calendar with requests is asked, not booked", async () => {

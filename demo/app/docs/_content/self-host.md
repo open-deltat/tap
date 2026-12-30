@@ -19,7 +19,7 @@ Done trying? This removes the site and everything in it: `docker compose down`, 
 ## Put it on a server
 
 1. **A server.** Any Linux computer that is always on. With 4 GB of memory you are safe; building the site needs the most, running it much less. Install [Docker Engine](https://docs.docker.com/engine/install/), which brings `docker compose`.
-2. **A name.** With whoever sells you your domain, point a name such as `book.example.org` at the server's address (an A record, and AAAA if it has IPv6). Choose it well: it is part of every account, and "Changing the address" below says what a change takes.
+2. **A name.** With whoever sells you your domain, point a name such as `book.example.org` at the server's IPv4 address (an A record). Make no AAAA record, for IPv6: Docker would show the site one and the same address for everybody who comes that way, and somebody who guesses passwords would lock all of them out. Choose it well: it is part of every account, and "Changing the address" below says what a change takes.
 3. **Open ports 80 and 443** in the server's firewall. Port 3000 stays closed; the site only answers there to the server itself.
 4. **Run the setup** on the server:
 
@@ -47,6 +47,8 @@ docker compose exec site bun run scripts/welcome-link.ts ada@example.org --owner
 
 Leave out `--owner` for a guest. The link works once, for a day. Whoever has it is that person.
 
+A new password signs that person out everywhere and disconnects their assistants, so this is also what to do when somebody else got into an account. If a guest becomes an owner, they get a new, empty account: the site cannot know who made the old one, and what was booked with it no longer shows under "Your bookings". The bookings themselves stay.
+
 **Your legal notice.** In many countries a site needs one, and one about privacy: you now keep people's names and emails. Put its address in `.env` as `LEGAL_NOTICE_URL` and run `docker compose up -d`. It is then linked on every page.
 
 **Money.** A price is shown to whoever books. The site does not collect it yet; people pay you as they do today.
@@ -57,7 +59,7 @@ Leave out `--owner` for a guest. The link works once, for a day. Whoever has it 
 ./backup.sh
 ```
 
-This writes everything into one file in `backups`: calendars, bookings, accounts, settings and keys. The site stands still for a second or two. Whoever has the file has all of that, so guard it, and keep a copy on another computer. A backup on the same disk is lost with the disk.
+This writes everything into one file in `backups`: calendars, bookings, accounts, settings and keys. The site stands still for a second or two, and the script ends when it answers again. Whoever has the file has all of that, so guard it, and keep a copy on another computer. A backup on the same disk is lost with the disk.
 
 Every night at three, with `crontab -e` and your own path:
 
@@ -88,6 +90,7 @@ It makes a backup, fetches the newest version, builds and starts it. If the new 
 - **What does it say?** `docker compose logs --tail 50 site`, and the same with `deltat` or `https`.
 - **The disk is full.** The pages still open, and new bookings and accounts are refused. Nothing that was confirmed is lost. Make room (`docker system prune` removes old builds, and look in `backups`), and it goes on by itself.
 - **It does not start and names a file it cannot read.** It stops on purpose, because starting would overwrite that file with an empty one. Restore a backup.
+- **It does not start and says that something in `NETWORK_SERVERS` is not an address.** Correct it in `.env`, then `docker compose up -d`.
 - **Everybody has to sign in again.** `SESSION_SECRET` in `.env` changed.
 
 ## Changing the address

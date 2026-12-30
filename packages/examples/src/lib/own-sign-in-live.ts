@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { accounts, openWelcome } from "./accounts-live";
+import { addressBlock } from "./address-block";
 import { openOwnSignIn, type OwnSignIn } from "./own-sign-in";
 import { signsInByItself } from "./own-site";
 import { publicBaseUrl } from "./public-base-url";
@@ -18,10 +19,11 @@ export async function startOwnSignIn(addressOf: (req: IncomingMessage) => string
     secret: process.env.SESSION_SECRET?.trim() ?? "",
     keysPath: process.env.SIGN_IN_KEYS_PATH?.trim() || "./data/sign-in-keys.json",
     storePath: process.env.SIGN_INS_PATH?.trim() || "./data/sign-ins.json",
+    // Enough for everybody in one clubhouse, who share an address.
+    startsFrom: createRateLimiter({ limit: 300, windowMs: 15 * 60_000 }),
     triesFrom: createRateLimiter({ limit: 20, windowMs: 15 * 60_000 }),
-    triesOn: createRateLimiter({ limit: 500, windowMs: 15 * 60_000 }),
     arrivals: createRateLimiter({ limit: 30, windowMs: 3_600_000 }),
-    addressOf,
+    addressOf: (req) => addressBlock(addressOf(req)),
   }));
 }
 

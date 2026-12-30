@@ -1,3 +1,4 @@
+import { stillSignedIn } from "./accounts-live";
 import { authConfig, mcpAudience, mcpVerifier } from "./auth-config";
 import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
@@ -9,7 +10,7 @@ import { fetchVerifiedContact } from "./userinfo";
 import { createRateLimiter } from "./rate-limit";
 import { bookingDetails } from "./booking-details-live";
 import { dtPublic } from "./deltat";
-import { createHoldBudget } from "./hold-budget";
+import { holdBudget } from "./hold-budget";
 import { openHolds } from "./open-holds-live";
 import { payments } from "./payments-live";
 import { protectedResourceMetadata, type McpEndpointDeps } from "./mcp-endpoint";
@@ -29,7 +30,7 @@ function buildDeps(): McpEndpointDeps | null {
   return {
     // One person, one id, whichever of the provider's issuers signed the token: an MCP client's token
     // and the site's session come from different WorkOS issuers for the same user (auth-config.ts).
-    verify: mcpVerifier(config, mcpAudience()),
+    verify: stillSignedIn(mcpVerifier(config, mcpAudience())),
     resourceMetadataUrl: `${publicBaseUrl}${METADATA_PATH}`,
     service: meetings,
     passes: bookingPasses,
@@ -43,7 +44,7 @@ function buildDeps(): McpEndpointDeps | null {
         : Promise.resolve(null),
     // A signed-in agent may be chatty; this bounds a runaway one, not a person.
     limiter: createRateLimiter({ limit: 600, windowMs: 3_600_000 }),
-    booking: { dt: dtPublic, registry: publicRegistry, openHolds, details: bookingDetails, payments, budget: createHoldBudget(), bookingBase: publicBaseUrl },
+    booking: { dt: dtPublic, registry: publicRegistry, openHolds, details: bookingDetails, payments, budget: holdBudget, bookingBase: publicBaseUrl },
   };
 }
 

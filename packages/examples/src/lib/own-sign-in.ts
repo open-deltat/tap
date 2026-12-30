@@ -1,9 +1,9 @@
 import { createPublicKey } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { exportJWK, generateKeyPair, jwtVerify } from "jose";
+import { exportJWK,generateKeyPair, jwtVerify } from "jose";
 import Provider, { errors, type JWK, type KoaContextWithOIDC } from "oidc-provider";
 import { z } from "zod";
-import { REFUSED, isRefusal, type Account, type Accounts, type Refusal, type Welcome } from "./accounts";
+import { REFUSED, SIGN_IN_CLAIM, holderOf, isRefusal, signInId, type Account, type Accounts, type Refusal, type Welcome } from "./accounts";
 import { readJsonFile, writeJsonFile } from "./json-file";
 import { openOidcStore } from "./oidc-store";
 import { SITE_CLIENT_ID } from "./own-sign-in-env";
@@ -26,12 +26,16 @@ export interface OwnSignInDeps {
   readonly secret: string;
   readonly keysPath: string;
   readonly storePath: string;
-  /** Tries from one address. */
+  /** Sign-ins begun from one address. */
+  readonly startsFrom: RateLimiter;
+  /**
+   * Failed tries from one address. There is no limit per account: a stranger could use that one up,
+   * and keep out the person who has the right password.
+   */
   readonly triesFrom: RateLimiter;
-  /** Tries on one account from anywhere. Far higher, or anybody could keep its owner out. */
-  readonly triesOn: RateLimiter;
   /** New accounts and new assistants from one address. */
   readonly arrivals: RateLimiter;
+  /** What a visitor is counted by (address-block.ts). */
   readonly addressOf: (req: IncomingMessage) => string;
 }
 
@@ -44,6 +48,8 @@ export interface OwnSignIn {
   /** Answers the request if it belongs to sign-in; otherwise leaves it alone. */
   handle(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean>;
   view(uid: string): Promise<SignInView | null>;
+  /** Ends the sign-in this browser's ACCOUNT_COOKIE names, also for anybody who copied its cookies. */
+  signOut(cookie: string): Promise<void>;
 }
 
 const PrivateKey = z.looseObject({ kty: z.literal("RSA"), kid: z.string(), n: z.string(), e: z.string(), d: z.string() });
@@ -97,7 +103,7 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
   const claimsOf = ({ id, name, email }: Account) => ({ sub: id, name, email, email_verified: false });
 
   const provider: Provider = new Provider(issuer, {
-    adapter: openOidcStore(deps.storePath),
+    adapter: openOidcStore(deps.storePath, (id) => accounts.signedInAs(id) !== undefined),
     jwks: { keys: [signer satisfies JWK] },
     clients: [
       {
@@ -137,8 +143,18 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
     issueRefreshToken: (_ctx, client) => client.grantTypeAllowed("refresh_token"),
     expiresWithSession: () => false,
     findAccount: (_ctx, id) => {
-      const account = accounts.get(id);
+      const account = accounts.signedInAs(id);
       return account && { accountId: id, claims: () => claimsOf(account) };
+    },
+    formats: {
+      customizers: {
+        jwt(_ctx, token, jwt) {
+          const signIn = "accountId" in token ? token.accountId : undefined;
+          const account = accounts.signedInAs(signIn ?? "");
+          if (!account) throw new errors.InvalidGrant("this sign-in has ended");
+          jwt.payload = { ...jwt.payload, sub: account.id, [SIGN_IN_CLAIM]: signIn };
+        },
+      },
     },
     interactions: { url: (_ctx, { uid }) => `/sign-in/${uid}` },
     // The site's own sign-in needs no consent. An assistant's does, once.
@@ -176,14 +192,20 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
     if (!client) return null;
     const assistant = client.clientId === SITE_CLIENT_ID ? null : (client.clientName ?? "An assistant");
     if (interaction.prompt.name === "login") return { kind: "sign-in", forAssistant: assistant };
-    const account = accounts.get(interaction.session?.accountId ?? "");
+    const account = accounts.signedInAs(interaction.session?.accountId ?? "");
     if (!assistant || !account) return null;
     const back = new URL(String(interaction.params.redirect_uri));
     return { kind: "agree", assistant, returnsTo: isWeb(back.href) ? back.host : `${back.protocol}//`, email: account.email };
   }
 
-  const mayTry = (req: IncomingMessage, email: string) =>
-    deps.triesFrom.check(deps.addressOf(req)).allowed && deps.triesOn.check(email.trim().toLowerCase()).allowed;
+  async function signOut(cookie: string): Promise<void> {
+    const session = await provider.Session.find(cookie);
+    if (!session) return;
+    // The grant is what the site's refresh token hangs on. An assistant has its own, and stays connected.
+    const grant = await provider.Grant.find(session.grantIdFor(SITE_CLIENT_ID) ?? "");
+    await grant?.destroy();
+    await session.destroy();
+  }
 
   async function submitted(req: IncomingMessage, res: ServerResponse, uid: string): Promise<void> {
     const text = await bodyOf(req);
@@ -202,12 +224,15 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
       const grant = await grantTo(accountId, String(interaction.params.client_id), mcp);
       return finish({ consent: { grantId: grant.jti } });
     }
-    if (!mayTry(req, field("email"))) return again("slow");
-    if (joining && !deps.arrivals.check(`account ${deps.addressOf(req)}`).allowed) return again("slow");
+    const from = deps.addressOf(req);
+    if (!deps.triesFrom.check(from).allowed) return again("slow");
+    if (joining && !deps.arrivals.check(`account ${from}`).allowed) return again("slow");
     const who = joining
       ? await accounts.signUp({ email: field("email"), name: field("name"), password: field("password") })
       : await accounts.signIn({ email: field("email"), password: field("password") });
-    return who.ok ? finish({ login: { accountId: who.value.id } }) : again(who.why);
+    if (!who.ok) return again(who.why);
+    deps.triesFrom.forgive(from);
+    return finish({ login: { accountId: signInId(who.value) } });
   }
 
   async function welcomed(req: IncomingMessage, res: ServerResponse, token: string): Promise<void> {
@@ -222,12 +247,13 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
   async function userinfo(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const [scheme, token] = (req.headers.authorization ?? "").split(" ");
     const verified = scheme === "Bearer" && token ? await jwtVerify(token, publicKey, { issuer, audience: [issuer, mcp], algorithms: ["RS256"] }).catch(() => null) : null;
-    const account = accounts.get(verified?.payload.sub ?? "");
+    const account = verified && token ? holderOf(token, accounts) : undefined;
     return account ? reply(res, 200, claimsOf(account)) : reply(res, 401, { error: "invalid_token" });
   }
 
   return {
     view,
+    signOut,
     async handle(req, res, pathname) {
       const [, first, second, ...more] = pathname.split("/");
       if (req.method === "POST" && first === "sign-in" && second && more.length === 0) {
@@ -245,6 +271,11 @@ export async function openOwnSignIn(deps: OwnSignInDeps): Promise<OwnSignIn> {
       const discovery = pathname === "/.well-known/oauth-authorization-server" || pathname === "/.well-known/openid-configuration";
       if (first !== "oauth2" && !discovery) return false;
       if (discovery) req.url = "/.well-known/openid-configuration";
+      if (pathname === "/oauth2/authorize" && !deps.startsFrom.check(deps.addressOf(req)).allowed) {
+        res.writeHead(429, { "content-type": "text/plain" });
+        res.end("Too many sign-ins were started from your address just now. Try again in a quarter of an hour.");
+        return true;
+      }
       if (pathname === "/oauth2/register" && req.method === "POST") {
         const text = deps.arrivals.check(`assistant ${deps.addressOf(req)}`).allowed ? await bodyOf(req) : null;
         if (text === null) {

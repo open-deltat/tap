@@ -11,8 +11,8 @@ const AT_ONCE = 4;
 const HOUR_MS = 3_600_000;
 /** How long a website that does not answer keeps the word it gave. One that answers without the link loses it at once. */
 const WEBSITE_GRACE_MS = 72 * HOUR_MS;
-/** One server cannot send this one to look at thousands of websites. */
-export const MAX_WEBSITES = 20;
+/** One server cannot send this one to look at thousands of websites at once. The rest wait for the next rounds, the longest waiting first. */
+export const WEBSITES_PER_ROUND = 20;
 
 type Trouble = Extract<Fetched, { ok: false }>["why"] | "unreadable";
 
@@ -22,8 +22,8 @@ export interface ServerState {
   readonly assistants: boolean;
   /** Shown in search. */
   readonly shown: readonly Copy[];
-  /** Listings whose website does not link to them, by website. For the operator. */
-  readonly withheld: readonly { readonly website: string; readonly listings: number }[];
+  /** Listings that are not shown, by website, and why. For the operator. */
+  readonly withheld: readonly { readonly website: string; readonly listings: number; readonly why: "no link" | "not checked yet" }[];
   readonly refused: number;
   readonly readAt: number | null;
   /** Why the last read failed. */
@@ -60,34 +60,34 @@ export function createNetworkCopies(deps: { servers: readonly string[]; fetchPub
   const states = new Map(deps.servers.map((address) => [address, nothing(address)]));
   const websites = new Map<string, WebsiteWord>();
 
-  async function wordOf(website: string): Promise<readonly URL[]> {
+  async function ask(website: string): Promise<void> {
     const known = websites.get(website);
-    if (known && known.askAgainAt > now()) return known.links;
     const links = await frontPageLinks(website, deps.fetchPublic);
     const silent = known && known.goodAt + WEBSITE_GRACE_MS > now() ? known : { links: [], goodAt: 0 };
     // Only links to servers that are read here are worth keeping.
     const word = links ? { links: links.filter((link) => states.has(link.origin)), goodAt: now() } : silent;
     websites.set(website, { links: word.links, goodAt: word.goodAt, askAgainAt: now() + HOUR_MS });
-    return word.links;
   }
 
   /** Split a server's copies into those a website stands behind and the rest. */
-  async function backed({ address, copies }: ReadDocument): Promise<Pick<ServerState, "shown" | "withheld">> {
-    const oneOwner = new Set(copies.map((c) => c.listing.owner)).size === 1;
+  async function backed({ address, operatorsOnly, copies }: ReadDocument): Promise<Pick<ServerState, "shown" | "withheld">> {
     const sites = [...Map.groupBy(copies, (c) => c.listing.website)];
-    const checked = await Promise.all(
-      sites.map(async ([website, on], i) => {
-        const { front, ids } = linksTo(i < MAX_WEBSITES ? await wordOf(website) : [], address);
-        // A link to one court speaks for the same owner's other courts, and never for another owner's.
-        const owners = new Set(copies.filter((c) => ids.has(c.listing.id)).map((c) => c.listing.owner));
-        const stands = (c: Copy) => owners.has(c.listing.owner) || (front && oneOwner);
-        return { website, shown: on.filter(stands), left: on.filter((c) => !stands(c)).length };
-      })
-    );
-    return {
-      shown: checked.flatMap((c) => c.shown),
-      withheld: checked.flatMap(({ website, left }) => (left > 0 ? [{ website, listings: left }] : [])),
-    };
+    const askAgainAt = (website: string) => websites.get(website)?.askAgainAt ?? 0;
+    const due = sites.map(([website]) => website).filter((w) => askAgainAt(w) <= now()).sort((a, b) => askAgainAt(a) - askAgainAt(b));
+    await Promise.all(due.slice(0, WEBSITES_PER_ROUND).map(ask));
+
+    const ownerOf = new Map(copies.map((c) => [c.listing.id, c.listing.owner]));
+    const checked = sites.map(([website, on]) => {
+      const word = websites.get(website);
+      const { front, ids } = linksTo(word?.links ?? [], address);
+      // A link to one court speaks for the same owner's other courts, and never for another owner's. One
+      // to the front page speaks for whoever set up calendars there, and that can be anybody.
+      const owners = new Set([...ids].map((id) => ownerOf.get(id)));
+      const stands = (c: Copy) => owners.has(c.listing.owner) || (front && operatorsOnly);
+      const left = on.filter((c) => !stands(c)).length;
+      return { shown: on.filter(stands), withheld: left > 0 ? [{ website, listings: left, why: word ? ("no link" as const) : ("not checked yet" as const) }] : [] };
+    });
+    return { shown: checked.flatMap((c) => c.shown), withheld: checked.flatMap((c) => c.withheld) };
   }
 
   async function read(address: string): Promise<ServerState> {

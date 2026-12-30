@@ -19,10 +19,11 @@ export const FORMAT = "tap-listings/1";
 export const FREE_DAYS = 14;
 export const GOOD_FOR_MS = 3_600_000;
 export const MAX_LISTINGS = 2_000;
-/** A calendar cut into quarter hours for two weeks stays far below this. */
+/** Also the most slots in them: two weeks of quarter hours, day and night, are 1344. */
 export const MAX_FREE_SPANS = 1_500;
 export const MAX_DOCUMENT_BYTES = 8_000_000;
 
+const DAY_MS = 86_400_000;
 const ALGORITHM = "EdDSA";
 const Id = z.string().regex(/^[0-9A-Za-z_-]{1,64}$/);
 const At = z.number().int().min(0).max(8.64e15);
@@ -73,6 +74,8 @@ const Document = z.object({
   name: Words(MAX_BOOKABLE_NAME_LENGTH),
   /** Whether assistants can sign in and book at <address>/mcp. */
   assistants: z.boolean(),
+  /** Whether only the people who run the server set up calendars on it. If so, a link to its front page speaks for all of them. */
+  operatorsOnly: z.boolean(),
   keys: z.object({ keys: z.array(Key).min(1).max(4) }),
   listings: z.array(z.string().max(100_000)).max(MAX_LISTINGS),
 });
@@ -91,9 +94,29 @@ export interface ReadDocument {
   readonly address: string;
   readonly name: string;
   readonly assistants: boolean;
+  readonly operatorsOnly: boolean;
   readonly copies: readonly Copy[];
   /** Listings that were unreadable, not signed by this server, for another address, or out of date. */
   readonly refused: number;
+}
+
+/**
+ * The free time in it that lies between now and the end of what is published, or null when that is
+ * more than a calendar can have. Every search cuts it into slots, so how much there is of it must not
+ * be up to another server: one span until the year 9999 is a few bytes to send and hours of work.
+ */
+function freeWithin({ free, slotMinutes }: NetworkListing, now: number): NetworkListing["free"] | null {
+  const slotMs = slotMinutes * 60_000;
+  const until = now + FREE_DAYS * DAY_MS;
+  const cut = free.flatMap(([start, end]): [number, number][] => {
+    // Whole slots only: the calendar's slots begin where the span does.
+    const from = start + Math.max(0, Math.floor((now - start) / slotMs)) * slotMs;
+    const to = Math.min(end, until);
+    return to - from >= slotMs ? [[from, to]] : [];
+  });
+  const slots = cut.reduce((sum, [start, end]) => sum + Math.floor((end - start) / slotMs), 0);
+  // Only spans that lie across each other come to more than this.
+  return slots <= MAX_FREE_SPANS ? cut : null;
 }
 
 /** What `body`, fetched from `address`, says. Null when it is no such document or speaks for another address. */
@@ -107,7 +130,7 @@ export async function readDocument(body: string, address: string, now: number): 
   })();
   const parsed = Document.safeParse(json);
   if (!parsed.success || parsed.data.address !== address) return null;
-  const { name, assistants, keys, listings } = parsed.data;
+  const { name, assistants, operatorsOnly, keys, listings } = parsed.data;
   const keySet = createLocalJWKSet({ keys: keys.keys satisfies JWK[] });
   const read = await Promise.all(
     listings.map(async (signed): Promise<Copy | null> => {
@@ -120,9 +143,10 @@ export async function readDocument(body: string, address: string, now: number): 
       const { data } = listing;
       // A clock a little ahead is common; a listing good until next year would outlive its owner's changes.
       const current = data.address === address && data.expires > now && data.signedAt < now + GOOD_FOR_MS;
-      return current ? { signed, listing: { ...data, expires: Math.min(data.expires, now + GOOD_FOR_MS) } } : null;
+      const free = freeWithin(data, now);
+      return current && free ? { signed, listing: { ...data, free, expires: Math.min(data.expires, now + GOOD_FOR_MS) } } : null;
     })
   );
   const byId = new Map(read.flatMap((copy) => (copy ? [[copy.listing.id, copy] as const] : [])));
-  return { address, name, assistants, copies: [...byId.values()], refused: listings.length - byId.size };
+  return { address, name, assistants, operatorsOnly, copies: [...byId.values()], refused: listings.length - byId.size };
 }

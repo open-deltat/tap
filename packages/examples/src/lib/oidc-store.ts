@@ -10,7 +10,9 @@ const KEPT = ["Client", "Grant", "RefreshToken", "Session"];
 /** An assistant that registered and was never let in is forgotten after a day. Anybody can register one. */
 const UNUSED_CLIENT_MS = 24 * 3_600_000;
 export const MAX_CLIENTS = 2_000;
-const MAX_ROWS = 100_000;
+const MAX_KEPT = 100_000;
+/** Anybody can begin a sign-in and leave it there. Beyond this many, the oldest is dropped. */
+export const MAX_UNDER_WAY = 10_000;
 
 const Row = z.object({ payload: z.looseObject({}), until: z.number().nullable() });
 type Row = z.infer<typeof Row>;
@@ -19,36 +21,51 @@ const StoreFile = z.object({ version: z.literal(1), rows: z.array(z.tuple([z.str
 /** An id can be the secret itself (a refresh token is its own id), so the file is keyed by hashes. */
 const keyOf = (model: string, id: string) => `${model}:${createHash("sha256").update(id).digest("base64url")}`;
 
-export function openOidcStore(path: string, now: () => number = Date.now): (model: string) => Adapter {
-  const rows = new Map<string, Row>(readJsonFile(path, StoreFile, { version: 1, rows: [] }).rows);
-  const kept = (key: string) => KEPT.some((model) => key.startsWith(`${model}:`));
+/**
+ * `signedIn` says whether an account id, as the library knows it, still stands. What belongs to one
+ * that does not is gone: a new password ends every sign-in and every assistant from before it.
+ */
+export function openOidcStore(path: string, signedIn: (accountId: string) => boolean, now: () => number = Date.now): (model: string) => Adapter {
+  const keptRows = new Map<string, Row>(readJsonFile(path, StoreFile, { version: 1, rows: [] }).rows);
+  const underWay = new Map<string, Row>();
 
+  const stands = ({ payload, until }: Row) => (until === null || until > now()) && (typeof payload.accountId !== "string" || signedIn(payload.accountId));
   const sweep = () => {
-    const usedClients = new Set([...rows].filter(([key]) => key.startsWith("Grant:")).map(([, row]) => row.payload.clientId));
-    for (const [key, { payload, until }] of rows) {
+    const usedClients = new Set([...keptRows].filter(([key]) => key.startsWith("Grant:")).map(([, row]) => row.payload.clientId));
+    for (const [key, row] of keptRows) {
+      const { payload } = row;
       const unused = key.startsWith("Client:") && !usedClients.has(payload.client_id) && Number(payload.client_id_issued_at) * 1000 < now() - UNUSED_CLIENT_MS;
-      if (unused || (until !== null && until <= now())) rows.delete(key);
+      if (unused || !stands(row)) keptRows.delete(key);
     }
-  };
-  const change = (key: string, act: () => void) => {
-    act();
-    if (!kept(key)) return;
-    sweep();
-    writeJsonFile(path, { version: 1, rows: [...rows].filter(([k]) => kept(k)) });
   };
 
   return (model) => {
+    const kept = KEPT.includes(model);
+    const rows = kept ? keptRows : underWay;
+    const save = () => {
+      if (kept) writeJsonFile(path, { version: 1, rows: [...keptRows] });
+    };
+    const makeRoom = () => {
+      if (!kept) {
+        const [oldest] = underWay.keys();
+        if (underWay.size >= MAX_UNDER_WAY && oldest !== undefined) underWay.delete(oldest);
+        return;
+      }
+      sweep();
+      const clients = model === "Client" ? [...keptRows.keys()].filter((key) => key.startsWith("Client:")).length : 0;
+      if (keptRows.size >= MAX_KEPT || clients >= MAX_CLIENTS) throw new Error("The sign-in store is full.");
+    };
     const read = (key: string): AdapterPayload | undefined => {
       const row = rows.get(key);
-      return row && (row.until === null || row.until > now()) ? { ...row.payload } : undefined;
+      return row && stands(row) ? { ...row.payload } : undefined;
     };
     return {
       async upsert(id, { jti, ...rest }, expiresIn) {
         const key = keyOf(model, id);
         const payload = model === "RefreshToken" || jti === undefined ? rest : { ...rest, jti };
-        const count = [...rows.keys()].filter((k) => k.startsWith(`${model}:`)).length;
-        if (!rows.has(key) && (rows.size >= MAX_ROWS || (model === "Client" && count >= MAX_CLIENTS))) throw new Error("The sign-in store is full.");
-        change(key, () => rows.set(key, { payload, until: expiresIn ? now() + expiresIn * 1000 : null }));
+        if (!rows.has(key)) makeRoom();
+        rows.set(key, { payload, until: expiresIn ? now() + expiresIn * 1000 : null });
+        save();
       },
       async find(id) {
         const found = read(keyOf(model, id));
@@ -62,16 +79,17 @@ export function openOidcStore(path: string, now: () => number = Date.now): (mode
       async consume(id) {
         const key = keyOf(model, id);
         const row = rows.get(key);
-        if (row) change(key, () => rows.set(key, { ...row, payload: { ...row.payload, consumed: Math.floor(now() / 1000) } }));
+        if (!row) return;
+        rows.set(key, { ...row, payload: { ...row.payload, consumed: Math.floor(now() / 1000) } });
+        save();
       },
       async destroy(id) {
-        const key = keyOf(model, id);
-        if (rows.has(key)) change(key, () => rows.delete(key));
+        if (rows.delete(keyOf(model, id))) save();
       },
       async revokeByGrantId(grantId) {
-        const mine = [...rows].filter(([key, row]) => key.startsWith(`${model}:`) && row.payload.grantId === grantId).map(([key]) => key);
-        const [first] = mine;
-        if (first) change(first, () => mine.forEach((key) => rows.delete(key)));
+        const mine = [...rows].filter(([key, row]) => key.startsWith(`${model}:`) && row.payload.grantId === grantId);
+        mine.forEach(([key]) => rows.delete(key));
+        if (mine.length > 0) save();
       },
     };
   };

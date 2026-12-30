@@ -11,6 +11,8 @@ import { askable, type PublicFetch } from "./public-fetch";
 
 const MAX_PAGE_BYTES = 3_000_000;
 const PAGE_MS = 10_000;
+/** Far more than any front page has. Three megabytes hold 300,000. */
+export const MAX_LINKS = 5_000;
 /** A page, a comment or an advertisement that marks its link as not its own word does not count. */
 const NOT_ITS_WORD = ["nofollow", "ugc", "sponsored"];
 
@@ -28,6 +30,7 @@ export function linksOn(html: string, page: URL): URL[] {
   new HTMLRewriter()
     .on("a[href]", {
       element(a) {
+        if (links.length >= MAX_LINKS) return;
         const rel = (a.getAttribute("rel") ?? "").toLowerCase().split(/\s+/);
         // The parser hands attributes over as they are written, and & is the one that addresses contain.
         const href = (a.getAttribute("href") ?? "").trim().replaceAll("&amp;", "&");

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { decodeJwt } from "jose";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { bookerEmail, type Outcome } from "./bookable-service";
@@ -25,6 +26,20 @@ const Account = z.object({
   passwordAt: z.number(),
 });
 export type Account = Readonly<z.infer<typeof Account>>;
+/**
+ * What a sign-in is remembered under: the account and the password it was made with. Every session,
+ * token and connected assistant carries it, so a new password ends all of them at once.
+ */
+export const signInId = ({ id, passwordAt }: Account): string => `${id}.${passwordAt}`;
+/** Where an access token carries it. */
+export const SIGN_IN_CLAIM = "sign_in";
+
+/** Whose sign-in a token of this site is from, or undefined once that person has a new password. The caller has checked the signature. */
+export function holderOf(token: string, accounts: Pick<Accounts, "signedInAs">): Account | undefined {
+  const { [SIGN_IN_CLAIM]: signIn } = decodeJwt(token);
+  return typeof signIn === "string" ? accounts.signedInAs(signIn) : undefined;
+}
+
 const AccountsFile = z.object({ version: z.literal(1), accounts: z.array(Account) });
 
 export const MIN_PASSWORD = 10;
@@ -49,9 +64,17 @@ const no = (why: Refusal) => ({ ok: false, why }) as const;
 
 export interface Accounts {
   get(id: string): Account | undefined;
+  /** The account a sign-in is for, while its password is still the one it was made with. */
+  signedInAs(signInId: string): Account | undefined;
   signUp(input: { email: string; name: string; password: string }): Promise<Answer<Account>>;
   signIn(input: { email: string; password: string }): Promise<Answer<Account>>;
-  /** Set the password of the account the link names, or make that account. */
+  /**
+   * Set the password of the account the link names, or make that account.
+   *
+   * An owner's link does not raise an account that only books: emails are not verified, so a stranger
+   * may have made it. It is replaced by a new one, and what the stranger booked or connected stays
+   * with an account that no longer exists.
+   */
   welcome(link: Welcome, input: { name: string; password: string }): Promise<Answer<Account>>;
   byEmail(email: string): Account | undefined;
 }
@@ -99,9 +122,11 @@ export function openAccounts(path: string): Accounts {
   const byId = new Map(readAccounts(path).map((a) => [a.id, a]));
   const find = (email: string) => [...byId.values()].find((a) => a.email === email);
   const save = (account: Account): Account => {
-    const next = [...byId.values()].filter((a) => a.id !== account.id).concat(account);
+    const others = [...byId.values()].filter((a) => a.email !== account.email);
     // The file first: an account that is not on disk must not look like one.
-    writeJsonFile(path, { version: 1, accounts: next });
+    writeJsonFile(path, { version: 1, accounts: [...others, account] });
+    const replaced = find(account.email);
+    if (replaced) byId.delete(replaced.id);
     byId.set(account.id, account);
     return account;
   };
@@ -110,6 +135,10 @@ export function openAccounts(path: string): Accounts {
 
   return {
     get: (id) => byId.get(id),
+    signedInAs(wanted) {
+      const account = byId.get(wanted.split(".")[0] ?? "");
+      return account && signInId(account) === wanted ? account : undefined;
+    },
     byEmail: (email) => find(email.trim().toLowerCase()),
 
     async signUp({ email: rawEmail, name: rawName, password }) {
@@ -141,17 +170,10 @@ export function openAccounts(path: string): Accounts {
       // Two people opening one link at once: the second finds the password newer than the link.
       if (find(email)?.passwordAt !== before?.passwordAt) return no("link");
       const now = Date.now();
+      const kept = before && (before.owner || !owner) ? before : { id: ulid(), owner, createdAt: now };
       return {
         ok: true,
-        value: save({
-          id: before?.id ?? ulid(),
-          email,
-          name,
-          passwordHash,
-          owner: owner || (before?.owner ?? false),
-          createdAt: before?.createdAt ?? now,
-          passwordAt: Math.max(now, (before?.passwordAt ?? 0) + 1),
-        }),
+        value: save({ ...kept, email, name, passwordHash, passwordAt: Math.max(now, (before?.passwordAt ?? 0) + 1) }),
       };
     },
   };

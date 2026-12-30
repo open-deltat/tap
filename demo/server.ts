@@ -58,6 +58,9 @@ const wsIp = new WeakMap<WebSocket, string>();
 const perIp = new Map<string, number>();
 let wsTotal = 0;
 
+// Read here, before anybody is answered: an address in NETWORK_SERVERS that is none stops the start.
+const network = networkCopies();
+
 const app = next({ dev });
 const handle = app.getRequestHandler();
 
@@ -365,8 +368,8 @@ void settlePayments();
 // The listings of the servers this search was told about. Every search looks at the copies, never at them.
 const READ_NETWORK_EVERY_MS = 300_000;
 async function readNetwork(): Promise<void> {
-  await networkCopies().refresh();
-  const troubled = networkCopies().states().filter((s) => s.trouble !== null || s.withheld.length > 0);
+  await network.refresh();
+  const troubled = network.states().filter((s) => s.trouble !== null || s.withheld.length > 0);
   troubled.forEach((s) => console.log(`network: ${s.address} ${s.trouble ?? `withheld ${JSON.stringify(s.withheld)}`}`));
   setTimeout(() => void readNetwork(), READ_NETWORK_EVERY_MS);
 }
