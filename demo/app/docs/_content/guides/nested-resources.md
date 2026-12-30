@@ -80,4 +80,18 @@ await db.bookings.create([
 - **Two businesses are two trees,** even when one person owns both.
 - **Keep ratings, photos and addresses in your own database,** under the resource's id. Add them up along the tree there.
 
+## When something comes up
+
+| It happens | What to do |
+|---|---|
+| A doctor is ill | Close that doctor with a `blocking: true` rule. Appointments stay, so `bookings.get` tells you whom to call. |
+| A doctor leaves | Close them, tell the patients, then delete. **Deleting a resource deletes its bookings and holds with it**, and nothing warns you. |
+| A guest wants one room for the whole week | Ask with `getMany`. `getCombined` with `minAvailable: 1` also says yes when they would have to change rooms. |
+| A match needs a hall that is sold in thirds | Book the three thirds in one call. Never sell the hall itself as well. |
+| Two classes share a room | Make the room a resource and book it with each class. Classes under one studio don't block each other. |
+| A car stays on the lift overnight | Don't put the lift under the workshop: it would close with it. Only the mechanic has working hours. |
+| It rains on the terrace | Make the terrace a level of its own, and close that. |
+
+Each of these is [a test against a real Δt](https://github.com/open-deltat/tap/tree/main/packages/client/integration/setups), one file per kind of business.
+
 The calendars people create on this site have two levels, a calendar and its tables or seats. Deeper trees are for apps built with the SDK.
