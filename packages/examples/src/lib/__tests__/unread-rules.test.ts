@@ -21,14 +21,14 @@ afterEach(() => spyOn(console, "error").mockRestore());
 
 const BROKEN = { bookingsPerDay: "a few", bookingsPerPerson: 3 };
 
-/** cal1 with rules in its file that this version cannot read. */
-async function broken(mode: "instant" | "request" = "instant") {
+/** cal1 with something in its file that this version cannot read. */
+async function broken(mode: "instant" | "request" = "instant", stored: object = { rules: BROKEN }) {
   const s = setupPasses();
   s.registry.updateOwned("cal1", OWNER, { bookingMode: mode });
   const pass = s.mint();
   const inFile = async (): Promise<{ records: { id: string; rules?: unknown }[] }> => Bun.file(s.registryPath).json();
   const file = await inFile();
-  await Bun.write(s.registryPath, JSON.stringify({ ...file, records: file.records.map((r) => (r.id === "cal1" ? { ...r, rules: BROKEN } : r)) }));
+  await Bun.write(s.registryPath, JSON.stringify({ ...file, records: file.records.map((r) => (r.id === "cal1" ? { ...r, ...stored } : r)) }));
   const rulesInFile = async () => (await inFile()).records.find((r) => r.id === "cal1")?.rules;
   return { ...s, pass, rulesInFile };
 }
@@ -93,6 +93,16 @@ describe("rules that cannot be read", () => {
     expect(await s.rulesInFile()).toMatchObject({ bookingsPerDay: 4, bookingsPerPerson: 3 });
     expect((await holdSlot(s, "cal1", T, T + 30 * MIN, ANNA)).ok).toBe(true);
   });
+});
+
+test("a time zone that cannot be read does not take the owner's other calendars off their list", async () => {
+  const s = await broken("instant", { timezone: "Mars/Base" });
+  expect((await s.calendars.create(OWNER, { name: "Another", timezone: "UTC" })).ok).toBe(true);
+  const listed = await s.calendars.list(OWNER);
+  expect(listed.ok && listed.value.map(({ name, nobodyCanBook }) => ({ name, nobodyCanBook }))).toEqual([
+    { name: "Another", nobodyCanBook: null },
+    { name: "Simon's week", nobodyCanBook: expect.stringContaining("time zone") },
+  ]);
 });
 
 test("the owner books as far ahead as ever", () => {

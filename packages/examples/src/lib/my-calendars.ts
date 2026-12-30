@@ -271,7 +271,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     slotMinutes: record.slotMinutes,
     takesMeetingRequests: takesRequestsIn(record.bookingMode),
     rules: record.rules,
-    nobodyCanBook: whyNobodyCanBook({ ...record, turnoverMinutes: bufferMinutesOf(kernel.bufferAfter) }, now()),
+    nobodyCanBook: isKnownTimeZone(record.timezone)
+      ? whyNobodyCanBook({ ...record, turnoverMinutes: bufferMinutesOf(kernel.bufferAfter) }, now())
+      : "Nobody can book: this calendar's time zone could not be read. Whoever runs this site has to correct it.",
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
     price: record.priceCents === null ? null : { cents: record.priceCents, currency: record.currency },
