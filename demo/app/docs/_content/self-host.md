@@ -12,13 +12,17 @@ cd tap/self-host
 ./setup.sh --address http://localhost:3000 --name "Trying it" --email you@example.org
 ```
 
-The first start builds the site and takes a few minutes. Then `setup.sh` prints a link. Open it, choose a password, and you are the owner. Make a calendar on the dashboard, open its booking page in another browser, make an account there, and book a time.
+The first start builds the site and takes a few minutes. Then `setup.sh` prints a link. Open it, choose a password, and you are the owner.
+
+Calendars are made by telling an assistant; the website has no form for it. Here it has to be an assistant that runs on this same computer, such as Claude Code: the dashboard has the line that connects it. One in the cloud cannot reach `localhost`, and that includes claude.ai and the connectors of Claude Desktop. Sign in when it asks, and tell it which calendar you want. Then open the booking page in another browser, make an account there, and book a time.
+
+**On a rented server**, `localhost` is that server and not the computer in front of you. Run this on your own computer and leave it open while you try things: `ssh -L 3000:localhost:3000 you@your-server`. Then `http://localhost:3000` opens the site.
 
 Done trying? This removes the site and everything in it: `docker compose down`, then delete the `tap` folder (on Linux with `sudo`, because Docker owns the data files).
 
 ## Put it on a server
 
-1. **A server.** Any Linux computer that is always on. With 4 GB of memory you are safe; building the site needs the most, running it much less. Install [Docker Engine](https://docs.docker.com/engine/install/), which brings `docker compose`.
+1. **A server.** Any Linux computer that is always on, with at least 2 GB of memory. Building the site needs that much, running it far less; with 1 GB the build is cut off. About 5 GB of the disk is in use after the setup, and updates and backups add to it. Install Git and [Docker Engine](https://docs.docker.com/engine/install/), which brings `docker compose`. One computer runs one site.
 2. **A name.** With whoever sells you your domain, point a name such as `book.example.org` at the server's IPv4 address (an A record). Make no AAAA record, for IPv6: Docker would show the site one and the same address for everybody who comes that way, and somebody who guesses passwords would lock all of them out. Choose it well: it is part of every account, and "Changing the address" below says what a change takes.
 3. **Open ports 80 and 443** in the server's firewall. Port 3000 stays closed; the site only answers there to the server itself.
 4. **Run the setup** on the server:
@@ -37,7 +41,7 @@ If the browser warns about the certificate, the name does not point at the serve
 
 ## Set up your calendars
 
-On the dashboard, or by telling an assistant. Any assistant that speaks MCP can do it: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough.
+You make them by telling an assistant. Any assistant that speaks MCP can do it, in the cloud too: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough. The dashboard then shows your calendars, and there you change their hours and see who booked.
 
 Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site does not email such links:
 
@@ -83,7 +87,7 @@ To put one back:
 ./restore.sh backups/2027-01-31-030000.tar.gz
 ```
 
-What was there is moved aside, not deleted. On a new server: clone, copy the backup file over, point the name at the new server and run the same command. Do it once before you need it.
+What was there is moved aside, not deleted. On a new server: clone, copy the backup file over, point the name at the new server and run the same command. Do it once before you need it, on another computer.
 
 ## Updates
 
@@ -109,7 +113,7 @@ Change `PUBLIC_BASE_URL` and `SITE_DOMAIN` in `.env`, and add the old address, o
 AUTH_TRUSTED_ISSUERS=https://old.example.org
 ```
 
-Then `docker compose up -d`. Assistants have to be connected again, at the new address.
+Then `docker compose up -d`. Keep that line for good, and after another change list every old address, with commas between them. Assistants have to be connected again, at the new address.
 
 ## Another way to sign in
 

@@ -22,14 +22,17 @@ export interface SavedCardStore {
   save(saved: SavedCard): SavedCard;
 }
 
-export function openSavedCardStore(path: string): SavedCardStore {
+/** `canonicalAccount` maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+export function openSavedCardStore(path: string, { canonicalAccount = (account) => account }: { canonicalAccount?: (account: string) => string } = {}): SavedCardStore {
   // A damaged file throws. Read as empty, it would leave cards at Stripe that nobody can remove.
   const rows = new Map(
     existsSync(path)
       ? z
           .object({ rows: z.array(SavedCard) })
           .parse(JSON.parse(readFileSync(path, "utf-8")))
-          .rows.map((s) => [s.account, s])
+          // Two rows of one person: the one with a card goes last, and so is the one kept.
+          .rows.toSorted((a, b) => Number(a.card !== null) - Number(b.card !== null))
+          .map((s) => [canonicalAccount(s.account), { ...s, account: canonicalAccount(s.account) }])
       : []
   );
   return {

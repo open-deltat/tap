@@ -1,3 +1,4 @@
+import { canonicalPrincipalId } from "./auth-config";
 import { openBookingDetailsStore, type BookingDetailsStore } from "./booking-details";
 
 // The one process-wide booking-details store, on the data volume beside the registry. On globalThis
@@ -6,5 +7,6 @@ import { openBookingDetailsStore, type BookingDetailsStore } from "./booking-det
 const shared = globalThis as typeof globalThis & { __deltatBookingDetails?: BookingDetailsStore };
 
 export const bookingDetails: BookingDetailsStore = (shared.__deltatBookingDetails ??= openBookingDetailsStore(
-  process.env.BOOKING_DETAILS_PATH?.trim() || "./data/booking-details.json"
+  process.env.BOOKING_DETAILS_PATH?.trim() || "./data/booking-details.json",
+  { canonicalAccount: (account) => canonicalPrincipalId(account) }
 ));

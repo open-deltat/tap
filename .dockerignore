@@ -1,7 +1,8 @@
 # What must not get into the image: secrets, people's data, and what is built inside it.
+# No line may begin with "!": to look for exceptions, Docker then opens the folders left out too, and
+# self-host/data belongs to root, so nobody else could build any more.
 **/.env
 **/.env.*
-!**/.env.example
 **/node_modules
 **/.next
 **/dist
