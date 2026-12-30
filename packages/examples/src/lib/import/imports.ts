@@ -118,17 +118,20 @@ export function openImports(path: string, { canonicalOwner = (owner) => owner }:
   shared.now();
   return {
     list: () => [...shared.now().values()],
-    put: (record) => shared.write(new Map([...shared.now(), [record.id, record]])),
+    put(record) {
+      const rows = shared.now();
+      shared.write(rows, new Map([...rows, [record.id, record]]));
+    },
     delete(id) {
       const rows = shared.now();
-      if (rows.has(id)) shared.write(new Map([...rows].filter(([other]) => other !== id)));
+      if (rows.has(id)) shared.write(rows, new Map([...rows].filter(([other]) => other !== id)));
     },
     erase(said) {
       const wanted = said.trim().toLowerCase();
       if (wanted === "") return 0;
       const rows = shared.now();
       const cleaned = [...rows.values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted))).filter((c) => c.deleted > 0);
-      if (cleaned.length > 0) shared.write(new Map([...rows, ...cleaned.map(({ record }) => [record.id, record] as const)]));
+      if (cleaned.length > 0) shared.write(rows, new Map([...rows, ...cleaned.map(({ record }) => [record.id, record] as const)]));
       return cleaned.reduce((n, c) => n + c.deleted, 0);
     },
   };

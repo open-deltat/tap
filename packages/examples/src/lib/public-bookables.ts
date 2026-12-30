@@ -353,11 +353,12 @@ export function openBookableRegistry(
   };
 
   const write = (id: string, record: StoredRecord | null): void => {
-    const next = new Map(shared.now());
+    const rows = shared.now();
+    const next = new Map(rows);
     if (record) next.set(id, record);
     else next.delete(id);
     dropIndexes();
-    shared.write(next);
+    shared.write(rows, next);
   };
 
   // Not a secret: the id is in the public booking URL, so an early return on an unknown id leaks
