@@ -18,6 +18,8 @@ Done trying? This removes the site and everything in it: `docker compose down`, 
 
 ## Take bookings without a domain
 
+**delt.at does not give out names yet.** Until it does, use a domain of your own, as described under "Put it on a server". What follows is how it will work.
+
 Your site can have a short name at delt.at, such as `club`. People then book at `https://club.delt.at`, and your computer needs no domain, no certificate and no open port. It can stand at home.
 
 ```bash

@@ -8,10 +8,11 @@ page is for whoever runs delt.at.
 
 | Setting | Why |
 |---|---|
+| `GIVE_NAMES=1` | Turns names on. First put the terms for lent names online, and take the line that says names are not given out yet out of the guide (`demo/app/docs/_content/self-host.md`). |
 | `TRUST_PROXY=1` | Limits count by address. Without it every owner's server seems to call from the proxy, and only the first ten get a line. |
 | `NAME_SUBDOMAINS=1` | Pages move from `delt.at/at/club` to `club.delt.at`. Only after the record and the certificate below work. |
 
-The names are in `data/names.json`, on the volume that is backed up. The file also has the secret that
+The names are in `data/names.json`, on the site's volume, which needs a backup. The file also has the secret that
 makes the ids under which owners' servers know our guests. If it is lost, every guest is a stranger to
 every owner's server, and names can be claimed by anybody again.
 

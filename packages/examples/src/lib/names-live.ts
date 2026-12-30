@@ -13,7 +13,7 @@ import { nameAddress } from "./name-address";
 import { createNameHub, type NameHub } from "./name-hub";
 import { startNameLink, type NameLink } from "./name-link";
 import { NOTHING_OFFLINE, openNameRegistry, readOffline, type Offline } from "./name-registry";
-import { namesAt, namesPath, offlinePath, wantedName } from "./name-settings";
+import { givesNames, namesAt, namesPath, offlinePath, wantedName } from "./name-settings";
 import { openHolds } from "./open-holds-live";
 import { ownSite } from "./own-site";
 import { ownerNotifier } from "./owner-notifier";
@@ -47,9 +47,9 @@ function offlineNames(path: string): () => Offline {
   };
 }
 
-/** Null where names are not given out: on a site somebody runs themselves, and without an address or a sign-in. */
+/** Null where names are not given out: not turned on, on a site somebody runs themselves, and without an address or a sign-in. */
 export function nameHub(): NameHub | null {
-  if (ownSite() || !publicBaseUrl || !authConfig()) return null;
+  if (!givesNames() || ownSite() || !publicBaseUrl || !authConfig()) return null;
   return (shared.__deltatNameHub ??= createNameHub({
     names: openNameRegistry({ path: namesPath(), offline: offlineNames(offlinePath()), canonicalAccount: canonicalPrincipalId }),
     at: publicBaseUrl,

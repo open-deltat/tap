@@ -70,6 +70,8 @@ services:
       # 1 behind a proxy that replaces X-Forwarded-For, as Coolify's does. Without it every owner's
       # server seems to call from the proxy's address, and only the first ten get a line (name-hub.ts).
       TRUST_PROXY: ${TRUST_PROXY:-}
+      # 1 to give out names such as /at/club to accounts and to people's own servers (docs/names.md).
+      GIVE_NAMES: ${GIVE_NAMES:-}
       # 1 once *.<this site's host> leads here with a certificate (docs/names.md). Until then the page
       # of a name is at /at/<name>. Turning it on signs everybody out once.
       NAME_SUBDOMAINS: ${NAME_SUBDOMAINS:-}
