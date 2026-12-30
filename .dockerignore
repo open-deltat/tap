@@ -9,3 +9,5 @@
 demo/data
 calendar/data
 self-host
+# For people to copy. The app does not use it, and its tools would add 70 MB.
+packages/own-data

@@ -7,7 +7,7 @@ import { pageMetadata, techArticleLd, breadcrumbLd } from "@/lib/seo";
 const SEO = {
   title: "Names, tickets and prices in your own database",
   description:
-    "Δt keeps the time, your Postgres keeps the rest. One row per booking, how to fill it step by step, and what happens when either side breaks halfway.",
+    "Δt keeps the time, your Postgres keeps the rest. A Drizzle schema to copy, with add-ons for tickets, payments, hires and more, that stays right when either side breaks halfway.",
   path: "/docs/guides/your-own-data",
 };
 

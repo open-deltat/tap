@@ -22,6 +22,7 @@ jobs:
       - run: cd packages/mcp && bun run build
       # Regression guard for the SDK and shared date logic (bun runs *.test.ts natively).
       - run: bun test
+      - run: cd packages/own-data && bun run typecheck
 
   publishable:
     name: Publishable (clean checkout)
@@ -116,7 +117,7 @@ jobs:
           DELTAT_INTEGRATION_PORT=5433 \
           DELTAT_INTEGRATION_PASSWORD="$DELTAT_PASSWORD" \
           TZ=Europe/Berlin \
-            bun test packages/client/integration/ packages/examples/integration/ packages/cli/integration/ packages/mcp/integration/
+            bun test packages/client/integration/ packages/examples/integration/ packages/cli/integration/ packages/mcp/integration/ packages/own-data/integration/
       - name: Print the server log
         if: failure()
         run: cat "$RUNNER_TEMP/deltat.log"
