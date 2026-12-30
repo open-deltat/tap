@@ -19,9 +19,17 @@ The highest numbers protect the site for everybody, so they are the same for eve
 
 You are not bound by your own rules. On your calendar you can book a full day, a time that starts in five minutes, or leave a required question open. Only how far your hours are written ahead counts for you too.
 
+Rules that leave nobody a time to book are refused, for example 14 days of notice when people see 7 days ahead, or dates that are over. When the dates you set run out later, the dashboard says so, and so does your assistant.
+
+## When you approve bookings yourself
+
+A request keeps no time free. Until you answer, somebody else can still get that time. A person who asks again for the same time still has one request, and you see what they wrote last.
+
+Your own limits do not stop you. If an approval goes past one of them, you are told which one. **Nothing is charged** for what you approve, also when the calendar has a price. Agree with the guest how they pay you.
+
 ## Limits per person need an account
 
-A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you limit how many bookings one person has ahead, people have to sign in to book, and the dashboard says so. The limit on reserved times does not reach people who book without an account.
+A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you limit how many bookings one person has ahead, people have to sign in to book, and the dashboard says so. A request that waits for your answer counts like a booking, so nobody gets past the limit by asking first and booking after. The limit on reserved times does not reach people who book without an account.
 
 ## What a required email proves
 
@@ -31,11 +39,15 @@ That somebody typed an address. Nobody checks that it is theirs. If you need to 
 
 A question asks for a short text, a long text, a number (with a smallest and a largest), a phone number, one choice from a list, or yes or no. Each one is required or not. People see what is missing next to the field, and keep what they typed.
 
+If you change the words, the kind or the choices of a question, it counts as a new one. Somebody who is filling in the form just then is asked again, so an answer never ends up under a question they did not see.
+
 You and the person who booked see the answers, and nobody else. They are kept with the name on the site. The time database, search, calendar feeds and notifications never get them. When a person's data is erased, their answers go too. Do not ask for passwords, card numbers or identity numbers.
 
 ## Days and weeks
 
 A day runs from midnight to midnight by the calendar's own clock, also when the clocks change. A week starts on Monday. Tables booked together are one booking. A full day shows as full, and it opens again when somebody cancels.
+
+Somebody who signed in and is filling in the form keeps their place on the day. Somebody without an account does not, because one visitor could otherwise close your whole week without booking anything. For them the day is counted when they book. If the last place went to somebody else meanwhile, they are told so.
 
 ## When you change a rule
 
@@ -56,6 +68,8 @@ An assistant that books for somebody is told the rules before it holds anything:
 - `find_free_times` leaves out what the rules refuse, marks a time with `needs_approval` if you have to approve it, and names in `asks_for` what has to be filled in, each question with its id and type.
 - `hold_time` says until when the booking can be cancelled.
 - `book_held_time` takes `answers` by question id. If one is missing or wrong, nothing is booked, `missing` names it, and the hold stays, so the assistant can ask the person and try again.
-- `request_meeting` takes the same `answers`, for times you approve.
+- `request_meeting` takes the same `answers`, for times you approve. Asked again for the same time, it replaces the note and the answers.
+- When a sign-in shares no email address and you require one, the assistant asks the person and passes it as `your_email`.
+- `list_my_calendars` and `update_calendar` say `nobody_can_book` when your dates have run out.
 
 Questions and answers are other people's words. The tools mark them, so that an assistant reads them as data and does not follow them as instructions.
