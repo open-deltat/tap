@@ -19,6 +19,8 @@ export interface MyBookingRow {
   when: string;
   started: boolean;
   withPass: boolean;
+  /** What was paid by card, e.g. "€20.00", or null. */
+  paid: string | null;
 }
 
 export function MyBookingsList({ bookings }: { bookings: readonly MyBookingRow[] }) {
@@ -43,7 +45,7 @@ function BookingRow({ booking }: { booking: MyBookingRow }) {
       const result = await cancelMyBooking(booking.id).catch(
         () => ({ ok: false, error: "We could not reach the server. Try again." }) as const
       );
-      if (result.ok) toast.success(`Cancelled: ${booking.when}`);
+      if (result.ok) toast.success(`Cancelled: ${booking.when}${booking.paid ? `. ${booking.paid} is going back to your card.` : ""}`);
       else toast.error(result.error);
       // After a refusal too: the list on screen may be the thing that is out of date.
       start(() => {
@@ -63,6 +65,7 @@ function BookingRow({ booking }: { booking: MyBookingRow }) {
           >
             {booking.calendarName}
           </Link>
+          {booking.paid ? <p className="text-[13px] tabular-nums text-dt-ink-2">{booking.paid} paid</p> : null}
         </div>
         {booking.started ? (
           <span className="shrink-0 text-[13px] text-dt-ink-3">Started</span>
@@ -75,6 +78,7 @@ function BookingRow({ booking }: { booking: MyBookingRow }) {
       {asking ? (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-dt-ink-2">
+            {booking.paid ? `You get ${booking.paid} back. ` : null}
             Someone else can book this time once you cancel.{booking.withPass ? " You do not get your booking pass back." : null}
           </p>
           <div className="flex shrink-0 gap-2">

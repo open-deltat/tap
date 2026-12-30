@@ -3,6 +3,9 @@ import { notFound } from "next/navigation";
 import { ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
+import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { formatMoney } from "@open-deltat/examples/lib/money";
+import { CardPayments } from "@/components/dashboard/card-payments";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
@@ -13,7 +16,6 @@ import { BookingAccess } from "@/components/dashboard/booking-access";
 import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
-import { formatPrice } from "@/components/booking/price";
 import { AmbientBackground } from "@/components/ambient-background";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
@@ -24,7 +26,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const result = await getCalendar(id);
   if (!result.ok) notFound();
   const { record, bookings, holds } = result.value;
-  const inbox = await calendarMeetingRequests(id);
+  const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
+  const [inbox, seller] = await Promise.all([calendarMeetingRequests(id), mySellerState()]);
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode === "request" || requests.length > 0;
@@ -44,7 +47,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <CalendarClock className="size-3" /> {record.slotMinutes}-min slots
             </Badge>
             <Badge variant="muted" className="gap-1.5">
-              <Tag className="size-3" /> {formatPrice(record.priceCents, record.currency)}
+              <Tag className="size-3" /> {price ?? "Free"}
             </Badge>
             <Badge variant="muted" className="gap-1.5">
               <Globe className="size-3" /> {record.timezone}
@@ -113,13 +116,22 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             <h3 className="text-sm font-medium">Search</h3>
             <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} />
           </div>
+          {seller === "unavailable" ? null : (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
+              <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
+            </div>
+          )}
           <p className="text-muted-foreground border-t pt-6 text-sm">
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
             browser at creation.
           </p>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
-            <p className="text-muted-foreground text-xs">Removes the calendar and every booking on it. This cannot be undone.</p>
+            <p className="text-muted-foreground text-xs">
+              Removes the calendar and every booking on it. This cannot be undone.
+              {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
+            </p>
             <DeleteCalendarButton id={id} name={record.name} />
           </div>
         </TabsContent>

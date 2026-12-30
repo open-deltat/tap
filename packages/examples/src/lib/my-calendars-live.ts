@@ -3,6 +3,7 @@ import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { bookingPasses } from "./booking-passes-live";
 import { createMyCalendars, type MyCalendarsService } from "./my-calendars";
+import { payments } from "./payments-live";
 
 // The one process-wide calendar service for the hosted MCP, beside the registry it writes. Kept on
 // globalThis like the registry: the per-owner cap counts creates in flight in memory, and a second
@@ -14,4 +15,5 @@ export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= c
   registry: publicRegistry,
   bookingBase: publicBaseUrl,
   revokePasses: (owner, calendarId) => bookingPasses.revokeAllOn(owner, calendarId),
+  payments,
 }));

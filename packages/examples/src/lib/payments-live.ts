@@ -1,0 +1,45 @@
+import { createAutoPay, type AutoPay } from "./auto-pay";
+import { dtPublic } from "./deltat";
+import { bookingDetails } from "./booking-details-live";
+import { stripePayments, type CardPayments } from "./card-payments";
+import { openHolds } from "./open-holds-live";
+import { publicRegistry } from "./public-registry";
+import { createPurchases, type Purchases } from "./purchase-service";
+import { openPurchaseStore } from "./purchases";
+import { openSavedCardStore } from "./saved-cards";
+import { openSellerAccountStore } from "./seller-accounts";
+
+/**
+ * Stripe, only with a test key. Real money needs terms of sale, a refund policy and invoices first, so
+ * a live key set by mistake must not start charging people.
+ */
+function cardProvider(): CardPayments | null {
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!key) return null;
+  if (key.startsWith("sk_test_") || key.startsWith("rk_test_")) return stripePayments(key);
+  console.error("STRIPE_SECRET_KEY is not a test key. Card payments stay off.");
+  return null;
+}
+
+// The one process-wide payment service. On globalThis for the registry's reason (public-registry.ts):
+// the timer in the custom server and the pages in the Next app must take turns on the same purchase.
+const shared = globalThis as typeof globalThis & { __deltatPayments?: { payments: Purchases; autoPay: AutoPay } };
+
+function open(): { payments: Purchases; autoPay: AutoPay } {
+  const cards = cardProvider();
+  const autoPay = createAutoPay({ saved: openSavedCardStore(process.env.SAVED_CARDS_PATH?.trim() || "./data/saved-cards.json"), cards });
+  const payments = createPurchases({
+    dt: dtPublic,
+    registry: publicRegistry,
+    openHolds,
+    details: bookingDetails,
+    purchases: openPurchaseStore(process.env.PURCHASES_PATH?.trim() || "./data/purchases.json"),
+    sellers: openSellerAccountStore(process.env.SELLER_ACCOUNTS_PATH?.trim() || "./data/seller-accounts.json"),
+    autoPay,
+    cards,
+    now: Date.now,
+  });
+  return { payments, autoPay };
+}
+
+export const { payments, autoPay } = (shared.__deltatPayments ??= open());

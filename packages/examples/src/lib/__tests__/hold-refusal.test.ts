@@ -31,10 +31,10 @@ const cases: [string, Error, string][] = [
 
 describe("a refused hold", () => {
   test.each(cases)("on the booking page: %s", async (_, err, error) => {
-    const { dt, registry, openHolds } = setupPasses();
+    const { dt, registry, openHolds, payments } = setupPasses();
     registry.register({ id: "open", name: "Open desk", slotMinutes: 30, timezone: "UTC" });
     dt.holds.place = () => Promise.reject(err);
-    expect(await holdSlot({ dt, registry, openHolds }, "open", T, T + 30 * MIN, GUEST)).toEqual({ ok: false, error });
+    expect(await holdSlot({ dt, registry, openHolds, payments },"open", T, T + 30 * MIN, GUEST)).toEqual({ ok: false, error });
   });
 
   test.each(cases)("with a booking pass: %s", async (_, err, error) => {

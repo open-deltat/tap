@@ -1,0 +1,327 @@
+import { createHash } from "node:crypto";
+import type { AutoPay } from "./auto-pay";
+import { bookableHold, type HoldDeps, type Outcome } from "./bookable-service";
+import { opaqueRef, type BookingDetailsStore } from "./booking-details";
+import { createCalendarWrites } from "./calendar-writes";
+import type { CardPayments, CheckoutState } from "./card-payments";
+import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
+import { describeSpan } from "./meeting-request-service";
+import type { Purchase, PurchaseStore } from "./purchases";
+import type { SellerAccountStore } from "./seller-accounts";
+
+// Paying for a held time. In this order, always: the card is reserved, the hold becomes a booking,
+// the card is charged (FED-07). So nobody is charged without a booking, and whoever loses the time
+// while typing a card number only has a reservation released.
+//
+// Every step can run again. A purchase is moved on by the person's own page, and by `settleAll` every
+// few seconds, which finishes what a closed tab, a lost reply or a restart left behind.
+
+export interface PurchaseDeps extends HoldDeps {
+  details: BookingDetailsStore;
+  purchases: PurchaseStore;
+  sellers: SellerAccountStore;
+  autoPay: Pick<AutoPay, "cardFor">;
+  /** Null when this server has no card provider set up. */
+  cards: CardPayments | null;
+  now: () => number;
+}
+
+export type PurchaseStatus =
+  /** Not paid yet. The time is held until `until`, and `url` is where to pay. */
+  | { readonly kind: "unpaid"; readonly url: string; readonly until: number }
+  | { readonly kind: "working" }
+  | { readonly kind: "paid" }
+  | { readonly kind: "not_charged"; readonly why: "unpaid" | "taken" | "refused" }
+  /** Cancelled. The money is on its way back. */
+  | { readonly kind: "refunded" };
+
+export type PurchaseView = Pick<Purchase, "start" | "end" | "amountCents" | "currency"> & { readonly status: PurchaseStatus };
+
+export type SellerState = "unavailable" | "none" | "unfinished" | "ready";
+
+export interface Purchases {
+  /** Whether a time on this calendar is paid by card here, because its owner takes card payments. */
+  takesPayment(calendarId: string): boolean;
+  start(input: {
+    calendarId: string;
+    holdId: string;
+    bookedBy: string;
+    email: string | null;
+    account: string;
+    returnUrl: string;
+    /** The price on an auto-pay button. Null when the person was told they pay at Stripe. */
+    agreed: { amountCents: number; currency: string } | null;
+  }): Promise<Outcome<{ url: string }>>;
+  view(account: string, purchaseId: string): Promise<Outcome<PurchaseView>>;
+  /** What was paid for a booking and would be refunded, or null if it was not paid for here. */
+  paidFor(bookingId: string): { amountCents: number; currency: string } | null;
+  /**
+   * The booking is being cancelled. Once this resolves it will be gone and the money given back, even
+   * if the server stops right then. So it is awaited before the booking is cancelled, never after.
+   * "started" goes to one caller only, however many cancel at once.
+   */
+  refundBooking(bookingId: string): Promise<"not_paid" | "started" | "under_way">;
+  /** The same for everything still ahead on a calendar that is being deleted. */
+  refundCalendar(calendarId: string): Promise<void>;
+  settleAll(): Promise<void>;
+  sellerState(owner: string): Promise<SellerState>;
+  /** Where the owner sets up card payments with Stripe. */
+  connectSeller(owner: string, returnUrl: string): Promise<Outcome<{ url: string }>>;
+}
+
+const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+const NOT_STARTED = "The payment could not be started. Nothing was charged. Try again in a moment.";
+/** Someone in a stolen session could book their own calendar. Past this, the card has to be typed at Stripe. */
+export const AUTO_PAY_A_DAY_CENTS = 20_000;
+
+export function createPurchases(deps: PurchaseDeps): Purchases {
+  const { dt, registry, purchases, sellers, autoPay, details, openHolds, now } = deps;
+  // One step at a time for each purchase: the person's page and the timer often arrive together.
+  const inTurn = createCalendarWrites();
+
+  const provider = (): CardPayments => {
+    if (!deps.cards) throw new Error("Card payments are not set up on this server.");
+    return deps.cards;
+  };
+  const to = (p: Purchase, state: Purchase["state"], booker = p.booker): Purchase => purchases.save({ ...p, state, booker });
+
+  const sellerOf = (calendarId: string): string | null => {
+    const owner = registry.ownerOf(calendarId);
+    const seller = owner === undefined ? undefined : sellers.get(owner);
+    return seller?.ready && (registry.get(calendarId)?.priceCents ?? 0) > 0 ? seller.accountId : null;
+  };
+
+  /** What this account paid or is paying for in the last 24 hours, whatever the way. */
+  const spentToday = (account: string): number =>
+    purchases
+      .forAccount(account)
+      .filter((p) => p.createdAt > now() - 86_400_000 && !["void", "cancelling", "refunded"].includes(p.state.kind))
+      .reduce((sum, p) => sum + p.amountCents, 0);
+
+  /** The booking this purchase already made, if an earlier run got that far and then stopped. */
+  const alreadyBooked = async (p: Purchase): Promise<string | undefined> => {
+    const bookings = await dt.bookings.get(p.calendarId, { start: p.start, end: p.end }).catch((err: unknown) => {
+      if (isDefiniteRefusal(err)) return [];
+      throw err;
+    });
+    return bookings.find((b) => b.label === p.label)?.id;
+  };
+
+  const cancelInDeltat = async (bookingId: string): Promise<void> => {
+    await dt.bookings.cancel(bookingId).catch((err: unknown) => {
+      if (!isDefiniteRefusal(err)) throw err;
+    });
+    await details.erase({ bookingId });
+  };
+
+  /** Run the one step a purchase is at. The same purchase back means it is waiting or finished. */
+  async function step(p: Purchase): Promise<Purchase> {
+    switch (p.state.kind) {
+      case "reserving": {
+        // Asked even when the hold has lapsed: an earlier try may have reserved the money, and only the
+        // same request again finds out. The step after this one gives it back.
+        const reserved = await provider().reserve(p, p.state);
+        return to(p, reserved ? { kind: "authorized", paymentId: reserved.paymentId } : { kind: "paying", checkout: null });
+      }
+      case "paying": {
+        const { checkout } = p.state;
+        const lapsed = now() >= p.holdExpiresAt;
+        if (checkout === null) {
+          return lapsed
+            ? to(p, { kind: "void", why: "unpaid" }, null)
+            : to(p, { kind: "paying", checkout: await provider().openCheckout(p) });
+        }
+        const seen: CheckoutState = lapsed
+          ? await provider().closeCheckout(p.seller, checkout.id)
+          : await provider().readCheckout(p.seller, checkout.id);
+        if (seen.kind === "authorized") return to(p, { kind: "authorized", paymentId: seen.paymentId });
+        return seen.kind === "open" ? p : to(p, { kind: "void", why: "unpaid" }, null);
+      }
+      case "authorized": {
+        const { paymentId } = p.state;
+        const earlier = await alreadyBooked(p);
+        const outcome = earlier
+          ? ({ kind: "booked", bookingId: earlier } as const)
+          : await commitAndConfirm(dt, { resourceId: p.calendarId, holdId: p.id, start: p.start, end: p.end, label: p.label });
+        if (outcome.kind === "unknown") return p;
+        openHolds.close(p.id);
+        if (outcome.kind === "booked") return to(p, { kind: "booked", paymentId, bookingId: outcome.bookingId });
+        await provider().giveBack(p.seller, paymentId);
+        return to(p, { kind: "void", why: "taken" }, null);
+      }
+      case "booked": {
+        const { paymentId, bookingId } = p.state;
+        // After the row that says "booked": a cancel finds its booking through these details, and by
+        // then it finds the payment too.
+        if (p.booker) {
+          await details.put({
+            bookingId,
+            calendarId: p.calendarId,
+            account: p.account,
+            name: p.booker.name,
+            email: p.booker.email,
+            note: null,
+            source: "web",
+            createdAt: now(),
+          });
+        }
+        if (await provider().charge(p.seller, paymentId)) return to(p, { kind: "paid", paymentId, bookingId }, null);
+        await cancelInDeltat(bookingId);
+        return to(p, { kind: "void", why: "refused" }, null);
+      }
+      case "cancelling": {
+        const { paymentId, bookingId } = p.state;
+        await cancelInDeltat(bookingId);
+        await provider().giveBack(p.seller, paymentId);
+        return to(p, { kind: "refunded", paymentId, bookingId }, null);
+      }
+      case "paid":
+      case "refunded":
+      case "void":
+        return p;
+    }
+  }
+
+  /** Move a purchase on as far as it goes right now. Throws where the next run has to try again. */
+  const advance = (id: string): Promise<Purchase | undefined> =>
+    inTurn(id, async () => {
+      let current = purchases.get(id);
+      while (current) {
+        const next: Purchase = await step(current);
+        if (next === current) return current;
+        current = next;
+      }
+      return undefined;
+    });
+
+  /**
+   * Only the mark, in turn because a step that is running would save over it. `settleAll` does the
+   * rest. True when this call set it.
+   */
+  const markForRefund = ({ id }: Purchase): Promise<boolean> =>
+    inTurn(id, async () => {
+      const current = purchases.get(id);
+      if (current?.state.kind !== "paid" && current?.state.kind !== "booked") return false;
+      const { paymentId, bookingId } = current.state;
+      to(current, { kind: "cancelling", paymentId, bookingId }, null);
+      return true;
+    });
+
+  function statusOf(p: Purchase): PurchaseStatus {
+    switch (p.state.kind) {
+      case "paying":
+        return p.state.checkout && now() < p.holdExpiresAt
+          ? { kind: "unpaid", url: p.state.checkout.url, until: p.holdExpiresAt }
+          : { kind: "working" };
+      case "reserving":
+      case "authorized":
+      case "booked":
+        return { kind: "working" };
+      case "paid":
+        return { kind: "paid" };
+      case "cancelling":
+      case "refunded":
+        return { kind: "refunded" };
+      case "void":
+        return { kind: "not_charged", why: p.state.why };
+    }
+  }
+
+  return {
+    takesPayment: (calendarId) => sellerOf(calendarId) !== null,
+
+    async start({ calendarId, holdId, bookedBy, email, account, returnUrl, agreed }) {
+      const checked = bookableHold(deps, calendarId, holdId, bookedBy, email, account);
+      if (!checked.ok) return checked;
+      const { hold, name, mail, record } = checked.value;
+      const seller = sellerOf(calendarId);
+      if (seller === null || record.priceCents === null) return fail("This time is not paid by card here.");
+      const { priceCents: amountCents, currency } = record;
+
+      if (!purchases.get(holdId)) {
+        // Nobody sees the price again after an auto-pay click, so it has to be the one they clicked on.
+        const seenThisPrice = agreed?.amountCents === amountCents && agreed.currency === currency;
+        const card = seenThisPrice && spentToday(account) + amountCents <= AUTO_PAY_A_DAY_CENTS ? autoPay.cardFor(account) : null;
+        purchases.save({
+          id: holdId,
+          calendarId,
+          start: hold.start,
+          end: hold.end,
+          holdExpiresAt: hold.expiresAt,
+          account,
+          seller,
+          amountCents,
+          currency,
+          label: opaqueRef(),
+          booker: { name, email: mail },
+          page: { title: record.name, when: describeSpan(hold.start, hold.end, record.timezone), returnUrl },
+          createdAt: now(),
+          state: card ? { kind: "reserving", customerId: card.customerId, cardId: card.cardId } : { kind: "paying", checkout: null },
+        });
+      }
+      await advance(holdId).catch((err: unknown) => {
+        console.error("A payment could not move on yet:", err instanceof Error ? err.message : "unknown error");
+      });
+      const state = purchases.get(holdId)?.state;
+      if (state?.kind !== "paying") return { ok: true, value: { url: returnUrl } };
+      return state.checkout ? { ok: true, value: { url: state.checkout.url } } : fail(NOT_STARTED);
+    },
+
+    async view(account, purchaseId) {
+      const mine = purchases.get(purchaseId);
+      if (!mine || mine.account !== account) return fail("There is no such payment on your account.");
+      const moved = await advance(purchaseId).catch(() => undefined);
+      const p = moved ?? purchases.get(purchaseId) ?? mine;
+      const { start, end, amountCents, currency } = p;
+      // Stripe did not answer, so they may just have paid: never ask them to pay again on a guess.
+      const status: PurchaseStatus = !moved && p.state.kind === "paying" ? { kind: "working" } : statusOf(p);
+      return { ok: true, value: { start, end, amountCents, currency, status } };
+    },
+
+    paidFor(bookingId) {
+      const p = purchases.forBooking(bookingId);
+      return p && (p.state.kind === "paid" || p.state.kind === "booked") ? { amountCents: p.amountCents, currency: p.currency } : null;
+    },
+
+    async refundBooking(bookingId) {
+      const p = purchases.forBooking(bookingId);
+      if (!p) return "not_paid";
+      return (await markForRefund(p)) ? "started" : "under_way";
+    },
+
+    async refundCalendar(calendarId) {
+      await Promise.all(purchases.forCalendar(calendarId).filter((p) => p.start > now()).map(markForRefund));
+    },
+
+    async settleAll() {
+      for (const { id } of purchases.unfinished()) {
+        await advance(id).catch((err: unknown) => {
+          console.warn(`Purchase ${id} could not move on yet:`, err instanceof Error ? err.message : "unknown error");
+        });
+      }
+    },
+
+    async sellerState(owner) {
+      if (!deps.cards) return "unavailable";
+      const seller = sellers.get(owner);
+      if (!seller) return "none";
+      const ready = await deps.cards.canCharge(seller.accountId).catch(() => seller.ready);
+      if (ready !== seller.ready) sellers.save({ ...seller, ready });
+      return ready ? "ready" : "unfinished";
+    },
+
+    async connectSeller(owner, returnUrl) {
+      if (!deps.cards) return fail("Card payments are not set up on this server.");
+      try {
+        const known = sellers.get(owner);
+        // Stripe sees a reference that names nobody. It is the same each time, so two clicks make one account.
+        const accountId = known?.accountId ?? (await deps.cards.createSeller(createHash("sha256").update(owner).digest("hex")));
+        if (!known) sellers.save({ owner, accountId, ready: false });
+        return { ok: true, value: { url: await deps.cards.onboardingUrl(accountId, returnUrl) } };
+      } catch (err) {
+        console.error("Stripe setup for a calendar owner could not be started:", err instanceof Error ? err.message : "unknown error");
+        return fail("Stripe could not be reached. Try again in a moment.");
+      }
+    },
+  };
+}

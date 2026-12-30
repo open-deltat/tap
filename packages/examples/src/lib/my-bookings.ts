@@ -4,6 +4,7 @@ import type { BookableRegistry } from "./public-bookables";
 import type { Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
 import type { Notifier } from "./notify";
+import type { Purchases } from "./purchase-service";
 
 // The bookings an account made, on anyone's calendar: what is coming up, and cancelling one.
 //
@@ -15,6 +16,7 @@ export interface MyBookingsDeps {
   registry: BookableRegistry;
   details: BookingDetailsStore;
   meetings: Pick<MeetingService, "bookingCancelled">;
+  payments: Pick<Purchases, "paidFor" | "refundBooking">;
   notify: Notifier;
   now: () => number;
 }
@@ -29,6 +31,8 @@ export interface MyBooking {
   /** It is running, so it can no longer be cancelled. */
   readonly started: boolean;
   readonly source: BookingSource;
+  /** What was paid by card and comes back when it is cancelled, or null. */
+  readonly paid: { readonly amountCents: number; readonly currency: string } | null;
 }
 
 /** The account's bookings that have not ended, soonest first. */
@@ -56,6 +60,7 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
           end: b.end,
           started: b.start <= now,
           source: details.source,
+          paid: deps.payments.paidFor(b.id),
         },
       ];
     })
@@ -77,21 +82,28 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
 
   const booking = await find().catch(() => null);
   if (booking === null) return failed;
+  if (booking && booking.start <= deps.now()) {
+    return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
+  }
+  // Written down first, so a booking that was paid for is never gone without its refund.
+  const refund = await deps.payments.refundBooking(bookingId);
   if (booking) {
-    if (booking.start <= deps.now()) return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
     // A cancel that reports an error may still have happened, so deltat is asked whether it did.
     const stillThere = await deps.dt.bookings.cancel(bookingId).then(
       () => undefined,
       () => find().catch(() => null)
     );
-    if (stillThere !== undefined) return failed;
+    // With a refund written down the cancel is certain: it is tried again until deltat answers.
+    if (stillThere !== undefined && refund === "not_paid") return failed;
   }
 
   if (details.source === "meeting_request") deps.meetings.bookingCancelled(bookingId);
-  // Last, because the row is what lets the account try again. Whoever removes it tells the owner.
+  // Last, because the row is what lets the account try again. Whoever removes it tells the owner,
+  // except for a paid one, whose row the refund may have removed already.
   const removed = await deps.details.erase({ bookingId });
+  const first = refund === "not_paid" ? removed > 0 : refund === "started";
   const record = deps.registry.get(details.calendarId);
-  if (removed > 0 && booking && record) {
+  if (first && booking && record) {
     // The name is quoted, so an owner's agent reads it as data.
     const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${record.name}`;
     // Not waited for: the booking is cancelled whether or not the owner's channel answers.
