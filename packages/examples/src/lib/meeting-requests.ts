@@ -26,7 +26,7 @@ export interface RequestContact {
 export type RequestDecision =
   | { readonly status: "pending" }
   | { readonly status: "approved"; readonly decidedAt: number; readonly bookingId: string }
-  /** It was approved and booked, and the requester cancelled the booking afterwards. */
+  /** It was approved and booked, and one of the two cancelled the booking afterwards. */
   | { readonly status: "cancelled"; readonly decidedAt: number }
   | { readonly status: "declined"; readonly decidedAt: number; readonly reason: string | null }
   /** The owner approved, but the time had been taken meanwhile; nothing was booked. */

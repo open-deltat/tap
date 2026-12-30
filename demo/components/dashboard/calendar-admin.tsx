@@ -2,11 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import {
-  cancelCalendarBooking,
-  deleteCalendar,
-  renameCalendar,
-} from "@open-deltat/examples/actions/my-bookables";
+import { deleteCalendar, renameCalendar } from "@open-deltat/examples/actions/my-bookables";
 
 export function RenameField({ id, initialName }: { id: string; initialName: string }) {
   const router = useRouter();
@@ -39,26 +35,6 @@ export function RenameField({ id, initialName }: { id: string; initialName: stri
       </div>
       {error ? <span className="text-xs text-destructive">{error}</span> : null}
     </div>
-  );
-}
-
-export function CancelBookingButton({ id, bookingId }: { id: string; bookingId: string }) {
-  const router = useRouter();
-  const [pending, start] = useTransition();
-  return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() =>
-        start(async () => {
-          await cancelCalendarBooking(id, bookingId);
-          router.refresh();
-        })
-      }
-      className="text-xs text-destructive underline underline-offset-2 disabled:opacity-60"
-    >
-      {pending ? "cancelling…" : "cancel"}
-    </button>
   );
 }
 

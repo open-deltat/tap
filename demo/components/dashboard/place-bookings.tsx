@@ -1,9 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { toast } from "sonner";
-import { cancelCalendarBooking, getCalendar } from "@open-deltat/examples/actions/my-bookables";
+import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { LabeledTimeline } from "@open-deltat/examples/components/labeled-timeline";
 import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
@@ -14,6 +13,7 @@ import { dayKeyIn, pickerDateOf } from "@/components/booking/open-days";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { cn } from "@/lib/utils";
+import { CancelBooking } from "./cancel-booking";
 import { dayFromToday, dayView } from "./day-view";
 import { liveBooking, type LiveBooking } from "./live-booking";
 
@@ -103,7 +103,7 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
             <p className="text-dt-ink-2">{who(b)}</p>
             {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
           </div>
-          <CancelBooking placeId={place.id} bookingId={b.id} onCancelled={refresh} />
+          <CancelBooking calendarId={place.id} bookingId={b.id} onCancelled={refresh} />
         </li>
       ))}
     </ul>
@@ -214,39 +214,6 @@ export function PlaceBookings({ place, initialBookings, initialHolds }: { place:
           </div>
         </div>
       ) : null}
-    </div>
-  );
-}
-
-/** Asks once more in its own place, since the guest loses the table for good. */
-function CancelBooking({ placeId, bookingId, onCancelled }: { placeId: string; bookingId: string; onCancelled: () => Promise<void> }) {
-  const [asking, setAsking] = useState(false);
-  const [pending, start] = useTransition();
-  const cancel = () =>
-    start(async () => {
-      const result = await cancelCalendarBooking(placeId, bookingId).catch(() => ({ ok: false, error: "No answer, so it may not be cancelled. Try again." }) as const);
-      if (!result.ok) toast.error(result.error);
-      await onCancelled();
-      setAsking(false);
-    });
-  if (!asking) {
-    return (
-      <Button variant="outline" size="sm" className="self-start max-sm:h-11" onClick={() => setAsking(true)}>
-        Cancel booking
-      </Button>
-    );
-  }
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-pretty text-dt-ink">Cancel it for good? No message goes out, so tell them yourself.</p>
-      <div className="flex gap-2">
-        <Button variant="destructive" size="sm" className="max-sm:h-11" disabled={pending} onClick={cancel}>
-          Yes, cancel it
-        </Button>
-        <Button variant="ghost" size="sm" className="max-sm:h-11" disabled={pending} onClick={() => setAsking(false)}>
-          Keep it
-        </Button>
-      </div>
     </div>
   );
 }

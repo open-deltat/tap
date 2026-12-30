@@ -128,7 +128,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;

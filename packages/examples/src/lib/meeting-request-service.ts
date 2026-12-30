@@ -127,7 +127,7 @@ export interface MeetingService {
   forOwner(input: { calendarId: string; owner: string }): Outcome<MeetingRequest[]>;
   approve(input: { requestId: string; owner: string }): Promise<Outcome<MeetingRequest>>;
   decline(input: { requestId: string; owner: string; reason?: string | null }): Outcome<MeetingRequest>;
-  /** The requester cancelled the booking an approval made, so the request no longer reads as booked. */
+  /** The booking an approval made was cancelled, so the request no longer reads as booked. */
   bookingCancelled(bookingId: string): void;
 }
 

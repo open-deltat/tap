@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import {
   scheduleChanges,
@@ -19,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
+import { CancelBooking } from "@/components/dashboard/cancel-booking";
 import { dayFromToday, dayView, offsetFromToday } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
 
@@ -203,6 +205,13 @@ export function LiveSchedule({
     [calendarId]
   );
 
+  const router = useRouter();
+  /** The page too, because a cancelled meeting also changes what the Requests tab says. */
+  const cancelled = () => {
+    reread();
+    router.refresh();
+  };
+
   // Owned calendars live in the public tenant; tell the bridge so it LISTENs on the right one.
   const { status } = useWebSocket({ type: "subscribe", resourceId: calendarId, database: "public", onChange: reread });
   const badge = STATUS[status];
@@ -258,7 +267,7 @@ export function LiveSchedule({
       })),
     });
 
-    return { axisStart, axisEnd, rows, ticks, count: dayBookings.length, open: open.length > 0 };
+    return { axisStart, axisEnd, rows, ticks, bookings: [...dayBookings].sort((a, b) => a.start - b.start), open: open.length > 0 };
   }, [week, shown, holds, day, timezone]);
 
   return (
@@ -316,7 +325,7 @@ export function LiveSchedule({
         />
       ) : (
         <>
-          {view.open || view.count > 0 ? (
+          {view.open || view.bookings.length > 0 ? (
             <LabeledTimeline axisStart={view.axisStart} axisEnd={view.axisEnd} rows={view.rows} ticks={view.ticks} labelWidth={56} />
           ) : (
             <div className="text-muted-foreground rounded-lg border border-dashed px-4 py-10 text-center text-sm">
@@ -329,6 +338,22 @@ export function LiveSchedule({
             <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-dt-accent" /> Booked</span>
             <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-dt-held" /> Hold</span>
           </div>
+
+          {view.bookings.length > 0 ? (
+            <ul aria-label={`Bookings on ${dayLabel}`} className="divide-y divide-dt-line border-y border-dt-line text-sm">
+              {view.bookings.map((b) => (
+                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <p className="font-medium tabular-nums text-dt-ink">
+                      {timeOnly(b.start)} to {timeOnly(b.end)}
+                    </p>
+                    <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                  </div>
+                  <CancelBooking calendarId={calendarId} bookingId={b.id} onCancelled={cancelled} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </>
       )}
 

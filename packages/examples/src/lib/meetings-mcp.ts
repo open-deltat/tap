@@ -169,7 +169,7 @@ export function createMeetingsMcpServer(
     {
       title: "My meeting requests",
       description:
-        "Use this to see what happened to the meetings you asked for: each request with its status (pending, approved, declined, unavailable when the time was taken before the owner approved, withdrawn, cancelled when the requester cancelled it after it was booked, expired when the time came first, or unconfirmed when the owner approved but the booking could not be confirmed; ask the owner). Approved means booked.",
+        "Use this to see what happened to the meetings you asked for: each request with its status (pending, approved, declined, unavailable when the time was taken before the owner approved, withdrawn, cancelled when you or the owner cancelled it after it was booked, expired when the time came first, or unconfirmed when the owner approved but the booking could not be confirmed; ask the owner). Approved means booked.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: { calendar_id: z.string().max(64).optional() },
     },

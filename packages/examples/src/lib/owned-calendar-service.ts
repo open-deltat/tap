@@ -8,6 +8,7 @@ import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builde
 import { calendarWrites } from "./calendar-writes";
 import { inUse, whileClosing } from "./closing";
 import { checkListing, type ListingInput } from "./listings";
+import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
 import {
   HORIZON_DAYS,
@@ -330,7 +331,11 @@ export function setOwnedCalendarListing(
 
 /** Cancel one booking on a calendar the caller owns. */
 export async function cancelOwnedBooking(
-  deps: OwnedDeps & { details: BookingDetailsStore; payments: Pick<Purchases, "refundBooking"> },
+  deps: OwnedDeps & {
+    details: BookingDetailsStore;
+    payments: Pick<Purchases, "refundBooking">;
+    meetings: Pick<MeetingService, "bookingCancelled">;
+  },
   input: { id: string; owner: string; bookingId: string }
 ): Promise<Outcome<null>> {
   const record = deps.registry.authorizeOwner(input.id, input.owner);
@@ -338,12 +343,22 @@ export async function cancelOwnedBooking(
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
-  const bookings = await deps.dt.bookings.getMany(resourceIdsOf(record));
-  const booking = Object.values(bookings).flat().find((b) => b.id === input.bookingId);
+  const find = () =>
+    deps.dt.bookings.getMany(resourceIdsOf(record)).then((all) => Object.values(all).flat().find((b) => b.id === input.bookingId));
+  const booking = await find();
   if (!booking) return { ok: false, error: "That booking is not on this calendar." };
   // Written down first, so a booking that was paid for is never gone without its refund.
-  await deps.payments.refundBooking(booking);
-  await deps.dt.bookings.cancel(input.bookingId);
+  const refund = await deps.payments.refundBooking(booking);
+  // A cancel that reports an error may still have happened, so deltat is asked whether it did.
+  const stillThere = await deps.dt.bookings.cancel(input.bookingId).then(
+    () => undefined,
+    () => find().catch(() => null)
+  );
+  // With a refund written down the cancel is certain: it is tried again until deltat answers.
+  if (stillThere !== undefined && refund === "not_paid") {
+    return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
+  }
+  deps.meetings.bookingCancelled(input.bookingId);
   // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
   await deps.details.erase({ bookingId: input.bookingId }).catch(() => 0);
   return { ok: true, value: null };
