@@ -18,6 +18,7 @@ import { ChevronLeft, ChevronRight, Radio } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
+import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
 // (grey), bookings (green), and active holds (amber) on an hour axis, plus a real-time activity
@@ -27,25 +28,8 @@ import { BookingsMonth } from "@/components/dashboard/bookings-month";
 
 const DAY = 86_400_000;
 
-export interface LiveBooking {
-  id: string;
-  start: number;
-  end: number;
-  /** Who booked, from booking-details (never the kernel); null when no one is on record. */
-  name: string | null;
-  email: string | null;
-}
-
 type Person = Pick<LiveBooking, "name" | "email">;
 
-/** The owner's view of a booking from the calendar read: time from the kernel, person from booking-details. */
-export const liveBooking = (b: { id: string; start: number; end: number; who: { name: string; email: string | null } | null }): LiveBooking => ({
-  id: b.id,
-  start: b.start,
-  end: b.end,
-  name: b.who?.name ?? null,
-  email: b.who?.email ?? null,
-});
 interface LogLine {
   key: string;
   at: number;

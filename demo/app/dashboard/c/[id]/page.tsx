@@ -6,7 +6,8 @@ import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-r
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
-import { LiveSchedule, liveBooking } from "@/components/dashboard/live-schedule";
+import { liveBooking } from "@/components/dashboard/live-booking";
+import { LiveSchedule } from "@/components/dashboard/live-schedule";
 import { ShareLinks } from "@/components/dashboard/share-links";
 import { BookingAccess } from "@/components/dashboard/booking-access";
 import { BookingMode } from "@/components/dashboard/booking-mode";
