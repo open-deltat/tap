@@ -11,7 +11,7 @@ stop() { echo "$1" >&2; exit 1; }
 
 [ $# -eq 1 ] || stop "Which name? For example: ./name.sh club"
 [ -e .env ] || stop "There is no site here yet. Run ./setup.sh first."
-echo "The name is lent to you, not yours. We can take it offline at any time and for any reason. If you need an address that is yours, use a domain of your own."
+echo "The name is lent to you, not yours. We can take it back, and at once if it is used to harm people. If you need an address that is yours, use a domain of your own."
 address=$(docker compose exec -T site bun run scripts/name.ts "$1") || stop "Nothing was changed."
 
 # The name is only letters, digits and hyphens here, so it needs no quotes.

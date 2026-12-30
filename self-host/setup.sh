@@ -47,7 +47,7 @@ fi
 [ -n "$address" ] || address=$(ask "Which address will people open?
   https://book.example.org   a domain of your own that points at this computer
   https://club.delt.at       a short name, no domain needed. It is lent to you, not yours: we can take it
-                             offline at any time and for any reason
+                             back, and at once if it is used to harm people
   http://localhost:3000      only on this computer, to try it
 Address:")
 [ -n "$name" ] || name=$(ask "What is the site called?")

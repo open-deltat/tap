@@ -44,4 +44,4 @@ export function nameOfHost(host: string | null, siteHost: string): string | null
 }
 
 /** Said wherever somebody chooses one. */
-export const NAME_IS_LENT = "The name is lent to you, not yours. We can take it offline at any time and for any reason. If you need an address that is yours, use a domain of your own.";
+export const NAME_IS_LENT = "The name is lent to you, not yours. We can take it back, and at once if it is used to harm people. If you need an address that is yours, use a domain of your own.";

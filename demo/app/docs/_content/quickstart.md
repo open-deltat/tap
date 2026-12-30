@@ -25,7 +25,7 @@ The first time your agent connects, it asks you to sign in. Every calendar it cr
 
 Your account can have one short name, such as `studio`. Its page, `https://delt.at/at/studio`, shows the calendars you have in search and any other you choose; with one calendar it opens that one directly. A calendar that is on neither list stays known only to people with its link. Take a name on your dashboard, or ask your agent to.
 
-The name is lent to you, not yours. We can take it offline at any time and for any reason. You can change it: the old name stops working at once, and nobody else gets it for 90 days. Your calendars, their own links and all bookings stay as they are, also when a name goes offline.
+The name is lent to you, not yours. We can take it back, and at once if it is used to harm people. You can change it: the old name stops working at once, and nobody else gets it for 90 days. Your calendars, their own links and all bookings stay as they are, also when a name goes offline.
 
 ## Or run your own Δt
 

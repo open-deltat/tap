@@ -26,7 +26,7 @@ Your site can have a short name at delt.at, such as `club`. People then book at 
 
 A site you already have gets a name, or another one, with `./name.sh club`. The command prints the address people open. While short addresses are being set up that is `https://delt.at/at/club`.
 
-**The name is lent to you, not yours.** We can take it offline at any time and for any reason. If you need an address that is yours, use a domain of your own, as described below.
+**The name is lent to you, not yours.** We can take it back, and at once if it is used to harm people. If you need an address that is yours, use a domain of your own, as described below.
 
 How it works:
 
