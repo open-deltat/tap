@@ -6,6 +6,8 @@ import { PRICE, setupPurchases } from "./purchase-fixtures";
 
 // An agent booking for its person where the owner takes cards. The free side is in mcp-endpoint.test.ts.
 
+const anna = { account: ANNA, address: "192.0.2.1" };
+
 function setup(bookingBase: string | null = "https://tap.test") {
   const f = setupPurchases();
   const { payments } = f.server();
@@ -19,12 +21,12 @@ function setup(bookingBase: string | null = "https://tap.test") {
     cancelling: f.cancelling,
     notify: async () => {},
     mail: f.mail,
-    holdBudget: createHoldBudget(),
+    holdBudget: createHoldBudget({ anybodySignsUp: () => false }),
     bookingBase,
     now: () => f.clock.now,
   });
   const hold = async () => {
-    const held = await direct.hold(ANNA, { calendarId: "cinema", names: ["SEAT1", "seat2"], start: T, agreedCents: 2 * PRICE });
+    const held = await direct.hold(anna, { calendarId: "cinema", names: ["SEAT1", "seat2"], start: T, agreedCents: 2 * PRICE });
     if (!held.ok) throw new Error(held.error);
     return held.value;
   };
@@ -63,7 +65,7 @@ test("a price is agreed for all the seats together: more is refused before the h
   const { direct, hold, registry, state } = setup();
   const seats = { calendarId: "cinema", names: ["seat1", "seat2"], start: T };
   // What one seat costs is not what two cost.
-  expect(await direct.hold(ANNA, { ...seats, agreedCents: PRICE })).toMatchObject({ ok: false, error: expect.stringContaining(`expected_price_cents ${2 * PRICE}`) });
+  expect(await direct.hold(anna, { ...seats, agreedCents: PRICE })).toMatchObject({ ok: false, error: expect.stringContaining(`expected_price_cents ${2 * PRICE}`) });
   expect(state.placed).toEqual([]);
 
   const { holdId } = await hold();

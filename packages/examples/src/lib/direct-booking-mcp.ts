@@ -24,7 +24,7 @@ const PriceCents = z.number().int().min(0);
 export function registerDirectBookingTools(
   server: McpServer,
   direct: DirectBookings,
-  caller: { readonly principalId: string; readonly contact: () => Promise<RequestContact | null> }
+  caller: { readonly principalId: string; readonly address: string; readonly contact: () => Promise<RequestContact | null> }
 ): void {
   server.registerTool(
     "find_free_times",
@@ -75,7 +75,7 @@ export function registerDirectBookingTools(
     async ({ calendar_id, start, tables_or_seats, expected_price_cents }) => {
       const at = parseInstant(start);
       if (!at.ok) return refused(at.message);
-      const held = await direct.hold(caller.principalId, {
+      const held = await direct.hold({ account: caller.principalId, address: caller.address }, {
         calendarId: calendar_id,
         names: tables_or_seats ?? [],
         start: at.ms,

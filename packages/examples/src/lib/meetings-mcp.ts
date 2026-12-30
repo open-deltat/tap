@@ -28,6 +28,8 @@ export const MEETINGS_MCP_VERSION = "0.6.0";
 export interface MeetingsCaller {
   /** `iss#sub`, verified by the endpoint before this server is built. */
   readonly principalId: string;
+  /** Where the request came from, to count holds by (`addressOf`, address-block.ts). */
+  readonly address: string;
   /** The caller's name and email from the identity provider, fetched once, on first use. */
   readonly contact: () => Promise<RequestContact | null>;
 }
@@ -105,10 +107,11 @@ export function createMeetingsMcpServer(
     const memo: { value: Promise<RequestContact | null> | null } = { value: null };
     return () => (memo.value ??= caller.contact());
   })();
-  registerCalendarTools(server, calendars, { principalId: caller.principalId, contact: contactOnce });
-  registerBookingPassTools(server, passes, { principalId: caller.principalId, contact: contactOnce });
+  const askedOnce: MeetingsCaller = { ...caller, contact: contactOnce };
+  registerCalendarTools(server, calendars, askedOnce);
+  registerBookingPassTools(server, passes, askedOnce);
   registerSearchTool(server, search, bookingBase);
-  registerDirectBookingTools(server, direct, { principalId: caller.principalId, contact: contactOnce });
+  registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
 
   server.registerTool(

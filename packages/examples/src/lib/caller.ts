@@ -1,5 +1,5 @@
 import { headers } from "next/headers";
-import { addressBlock } from "./address-block";
+import { addressOf } from "./address-block";
 
 /**
  * A best-effort identity for rate limiting, and nothing else.
@@ -11,6 +11,5 @@ import { addressBlock } from "./address-block";
  * the site-wide bucket bounds the attacker. Never use this value for authorization.
  */
 export async function callerIp(): Promise<string> {
-  const forwarded = (await headers()).get("x-forwarded-for");
-  return addressBlock(forwarded?.split(",")[0]?.trim() || "local");
+  return addressOf(await headers());
 }

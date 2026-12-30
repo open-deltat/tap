@@ -1,5 +1,8 @@
 import { isIPv4, isIPv6 } from "node:net";
 
+/** What to count the sender of a request by, as far as its headers say (see `callerIp`, caller.ts). */
+export const addressOf = (headers: Pick<Headers, "get">): string => addressBlock(headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local");
+
 /**
  * What to count a visitor by. One IPv6 line comes with 2^64 addresses, so a limit on a single one is
  * no limit: the first half of the address stands for the line. An IPv4 address is counted as it is,

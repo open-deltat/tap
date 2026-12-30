@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
+import { addressOf } from "./address-block";
 import type { MeetingService } from "./meeting-request-service";
 import type { BookingPassService } from "./booking-pass-service";
 import type { DirectBookings } from "./direct-booking";
@@ -72,7 +73,7 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
 
   const server = createMeetingsMcpServer(
     deps.service,
-    { principalId: principal.principalId, contact: () => deps.contactFor(token, principal) },
+    { principalId: principal.principalId, address: addressOf(req.headers), contact: () => deps.contactFor(token, principal) },
     deps.calendarOf,
     deps.passes,
     deps.calendars,

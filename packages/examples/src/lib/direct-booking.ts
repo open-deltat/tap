@@ -11,7 +11,7 @@ import {
   type Outcome,
 } from "./bookable-service";
 import type { GuestNotes } from "./guest-mail";
-import type { HoldBudget } from "./hold-budget";
+import type { HoldBudget, HoldCaller } from "./hold-budget";
 import { formatMoney } from "./money";
 import { cancelMyBooking,listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { timesIn, wholeDay } from "./offered-times";
@@ -107,7 +107,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
      * is what the person was told it costs, perhaps by another site's search; null when nobody said.
      */
     async hold(
-      account: string,
+      caller: HoldCaller & { readonly account: string },
       input: { calendarId: string; names: readonly string[]; start: number; agreedCents: number | null }
     ): Promise<Outcome<HeldTime>> {
       const { calendarId, names, start, agreedCents } = input;
@@ -120,12 +120,12 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       const ids = calendar.floor ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
       const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
       if (rose) return fail(rose);
-      const counted = ownsAll(registry, ids, account) ? null : { principalId: account };
-      if (counted && deps.holdBudget.ask(counted, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
+      const counted = !ownsAll(registry, ids, caller.account);
+      if (counted && deps.holdBudget.ask(caller, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
       const end = start + calendar.slotMinutes * 60_000;
-      const held = await holdTogether(deps, ids, start, end, account);
+      const held = await holdTogether(deps, ids, start, end, caller.account);
       if (!held.ok) {
-        if (counted) deps.holdBudget.refused(counted, ids.length);
+        if (counted) deps.holdBudget.refused(caller, ids.length);
         return held;
       }
       return {

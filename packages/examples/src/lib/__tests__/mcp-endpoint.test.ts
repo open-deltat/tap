@@ -25,7 +25,7 @@ const principals: Record<string, VerifiedPrincipal> = {
   stranger: { principalId: STRANGER, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "stranger" },
 };
 
-function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
+function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsUp = false) {
   const meetings = setupPasses();
   const deps: McpEndpointDeps = {
     verify: async (token) => principals[token] ?? null,
@@ -45,7 +45,7 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
       cancelling: meetings.cancelling,
       notify: async (n) => void meetings.notices.push(n),
       mail: meetings.mail,
-      holdBudget: createHoldBudget(),
+      holdBudget: createHoldBudget({ anybodySignsUp: () => anybodySignsUp }),
       bookingBase: BOOKING_BASE,
       now: () => meetings.clock.now,
     }),
@@ -210,6 +210,22 @@ describe("booking directly through MCP", () => {
     const answers = await Promise.all(starts.map((at) => call(anna, "hold_time", { calendar_id: "cal2", start: at })));
     expect(answers.filter((a) => !a.isError).length).toBeLessThanOrEqual(2);
     expect(meetings.state.placed.length).toBeLessThanOrEqual(2);
+  });
+
+  test("agents of many made-up accounts at one address share its forty holds an hour, and the owner's is exempt", async () => {
+    const made = (token: string): VerifiedPrincipal => ({ principalId: `site#${token}`, tenant: "public", scopes: [], iss: "site", sub: token });
+    const { deps } = endpoint({ verify: async (token) => made(token) }, true);
+    const wanted = { calendar_id: "cal2", start };
+    const refusals: unknown[] = [];
+    for (let i = 0; i < 45; i += 1) {
+      const agent = await connect(deps, `fake${i}`);
+      const held = await call(agent, "hold_time", wanted);
+      if (held.isError) refusals.push(held.body.message);
+      else await call(agent, "release_held_time", { hold_id: held.body.hold_id });
+    }
+    expect(refusals).toEqual(Array(5).fill("Too many holds just now. Try again later."));
+    const theirs = await connect({ ...deps, verify: async () => ({ ...made("ben"), principalId: BEN }) }, "ben");
+    expect(await call(theirs, "hold_time", wanted)).toMatchObject({ isError: false });
   });
 
   test("a wrong name, too many, none, twice the same, or a time nobody offers: refused, and nothing is held", async () => {

@@ -124,7 +124,7 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
         throw new Error("Sign in to book this time.");
       }
-      if (holdBudget.ask({ address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
+      if (holdBudget.ask({ account: null, address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
         { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         msg.resourceId,
@@ -213,6 +213,9 @@ await app.prepare();
 const signIn = await startOwnSignIn(clientIp);
 
 const server = createServer(async (req, res) => {
+  // Where anybody can sign up, limits by address are what holds (hold-budget.ts), and the pages know
+  // the address from this header alone: without a proxy that sets it, a visitor could write their own.
+  if (signIn) req.headers["x-forwarded-for"] = clientIp(req);
   const url = parse(req.url ?? "/", true);
   const pathname = url.pathname ?? "/";
   // Our docs, demos and prices are not part of a site somebody else runs.
