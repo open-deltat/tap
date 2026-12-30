@@ -5,6 +5,8 @@
 // Configured by NOTIFY_WEBHOOK_URL. The body carries the message as both `text` (Slack) and
 // `content` (Discord), so either incoming-webhook URL works as is.
 
+import type { BookableRegistry } from "./public-bookables";
+
 interface NoticeBase {
   /** One line for a human: who, for which calendar, when. */
   readonly text: string;
@@ -42,6 +44,13 @@ const STANDS: Record<OwnerNotice["kind"], string> = {
 export type Notifier = (notice: OwnerNotice) => Promise<void>;
 
 export const silentNotifier: Notifier = async () => {};
+
+/** What happens on an example calendar is made up, so nobody is told. */
+export const exceptExamples =
+  (registry: Pick<BookableRegistry, "get">, notify: Notifier): Notifier =>
+  async (notice) => {
+    if (!registry.get(notice.calendarId)?.example) await notify(notice);
+  };
 
 const TIMEOUT_MS = 5_000;
 

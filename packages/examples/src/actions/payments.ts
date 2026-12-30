@@ -6,6 +6,7 @@ import { SIGN_IN_REQUIRED, type Outcome } from "../lib/bookable-service";
 import type { AutoPayState } from "../lib/auto-pay";
 import { autoPay, payments } from "../lib/payments-live";
 import { siteOrigin } from "../lib/public-base-url";
+import { publicRegistry } from "../lib/public-registry";
 import type { PurchaseView, SellerState } from "../lib/purchase-service";
 import { createRateLimiter } from "../lib/rate-limit";
 
@@ -78,6 +79,7 @@ export async function mySellerState(): Promise<SellerState> {
 export async function setUpCardPayments(calendarId: string): Promise<Outcome<{ url: string }>> {
   const person = await getSessionPrincipal();
   if (!person) return { ok: false, error: "Sign in to set up card payments." };
+  if (publicRegistry.get(calendarId)?.example) return { ok: false, error: "An example takes no money. Set this up on a calendar of your own." };
   if (!perPersonSetups.check(person.principalId).allowed) return { ok: false, error: "Too many tries just now. Try again later." };
   return payments.connectSeller(person.principalId, `${await origin()}/dashboard/c/${encodeURIComponent(calendarId)}`);
 }

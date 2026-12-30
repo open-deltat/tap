@@ -2,6 +2,7 @@ import { canonicalPrincipalId } from "../auth-config";
 import { bookingDetails } from "../booking-details-live";
 import { dtPublic } from "../deltat";
 import { guestMail } from "../guest-mail-live";
+import { meetings } from "../meetings";
 import { myCalendars } from "../my-calendars-live";
 import { payments } from "../payments-live";
 import { publicFetch } from "../public-fetch-live";
@@ -23,6 +24,7 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   details: bookingDetails,
   stillTaken,
   calendars: myCalendars,
+  meetings,
   payments,
   mail: guestMail,
   imports: openImports(path, { canonicalOwner: (owner) => canonicalPrincipalId(owner) }),

@@ -64,6 +64,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     details: meetings.details,
     stillTaken: meetings.stillTaken,
     calendars,
+    meetings: meetings.service,
     payments: meetings.payments,
     mail: meetings.mail,
     imports: openImports(tmpPath(`imports_${crypto.randomUUID()}`)),
@@ -72,5 +73,5 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => meetings.clock.now,
   });
-  return { ...meetings, passes, calendars, imports, store, storePath, mint };
+  return { ...meetings, requests: meetings.store, passes, calendars, imports, store, storePath, mint };
 }

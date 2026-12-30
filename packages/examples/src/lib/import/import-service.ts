@@ -5,9 +5,10 @@ import type { Outcome } from "../bookable-service";
 import { calendarWrites, createCalendarWrites } from "../calendar-writes";
 import { whileClosing } from "../closing";
 import { collapseDisplayText } from "../display-text";
-import { MAX_CALENDARS_PER_OWNER, type MyCalendarsService } from "../my-calendars";
+import { MAX_CALENDARS_PER_OWNER, calendarsLeft, type MyCalendarsService } from "../my-calendars";
 import { deleteOwnedCalendar, openOwnedCalendar } from "../owned-calendar-service";
 import type { GuestNotes } from "../guest-mail";
+import type { MeetingService } from "../meeting-request-service";
 import type { RequestContact } from "../meeting-requests";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../public-bookables";
 import type { PublicFetch } from "../public-fetch";
@@ -165,6 +166,7 @@ export interface ImportDeps {
   readonly details: BookingDetailsStore;
   readonly stillTaken: Pick<StillTaken, "after">;
   readonly calendars: Pick<MyCalendarsService, "create">;
+  readonly meetings: Pick<MeetingService, "forgetCalendar">;
   readonly payments: Pick<Purchases, "refundCalendar" | "paidFor">;
   readonly mail: GuestNotes;
   readonly imports: Imports;
@@ -248,7 +250,7 @@ const rememberFree = ({ id, wholeDay, choice, when, what, in: room, note }: Free
 export function createImportService(deps: ImportDeps): ImportService {
   const now = deps.now ?? Date.now;
   const copy = { dt: deps.dt, details: deps.details, now };
-  const owned = { dt: deps.dt, registry: deps.registry, payments: deps.payments, details: deps.details, mail: deps.mail, now };
+  const owned = { dt: deps.dt, registry: deps.registry, meetings: deps.meetings, payments: deps.payments, details: deps.details, mail: deps.mail, now };
   /** One change at a time for each owner, so that two together don't get past what one account may have. */
   const oneAtATime = createCalendarWrites();
 
@@ -301,7 +303,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     const window = windowUntil(until);
     const reading = await readFrom(source, window, choices, browserZone);
     if (!reading.ok) return reading;
-    return understand(reading.value, choices, { now: window.now, until, browserZone, calendarsLeft: MAX_CALENDARS_PER_OWNER - deps.registry.listOwned(owner).length });
+    return understand(reading.value, choices, { now: window.now, until, browserZone, calendarsLeft: calendarsLeft(deps.registry, owner) });
   }
 
   const calendarsOf = (record: ImportRecord): BookableRecord[] => record.calendarIds.flatMap((id) => deps.registry.authorizeOwner(id, record.owner) ?? []);

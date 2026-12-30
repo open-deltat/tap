@@ -9,7 +9,6 @@ import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
 import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
 import { formatPrice } from "@/components/booking/price";
 import { AmbientBackground } from "@/components/ambient-background";
-import { ConnectAgent } from "@/components/connect-agent";
 import { OwnFooter } from "@/components/own-site/footer";
 
 // The front page of a site somebody runs themselves: what can be booked here. Only calendars whose
@@ -44,7 +43,9 @@ export async function OwnHome({ site }: { site: OwnSite }) {
           ))}
         </ul>
       ) : owner ? (
-        <ConnectAgent />
+        <Button asChild className="h-11 self-start">
+          <Link href="/new">Create a calendar</Link>
+        </Button>
       ) : networkCopies().states().length > 0 ? null : (
         <p className="text-dt-ink-2">Nothing can be booked here yet. If you were sent a link to a calendar, open that link.</p>
       )}

@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
-import { Check } from "lucide-react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Check, Loader2 } from "lucide-react";
 import type { ImportView } from "@open-deltat/examples/lib/import/import-service";
 import type { Ask, Choices, Summary } from "@open-deltat/examples/lib/import/understand";
+import { ExampleMark } from "@/components/example/example-mark";
 import { AllInTable } from "./all-in-table";
 import { MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
+import { exampleFile } from "./example-calendar";
 import { OldCalendar } from "./old-calendar";
 import { Questions } from "./questions";
 import { SourcePicker } from "./source-picker";
@@ -14,13 +16,15 @@ import { Understood } from "./understood";
 import { browserZone, send, type OldCalendar as From } from "./send";
 
 type Step =
+  /** The link on the dashboard goes straight to the made-up one, so the other ways in don't flash by. */
+  | { readonly at: "opening" }
   | { readonly at: "source" }
   | { readonly at: "questions"; readonly from: From; readonly asks: readonly Ask[] }
   | { readonly at: "check"; readonly from: From; readonly summary: Summary }
   | { readonly at: "done"; readonly made: ImportView; readonly bookings: number };
 
-export function ImportWizard() {
-  const [step, setStep] = useState<Step>({ at: "source" });
+export function ImportWizard({ withExample }: { withExample: boolean }) {
+  const [step, setStep] = useState<Step>({ at: withExample ? "opening" : "source" });
   const [choices, setChoices] = useState<Choices>({});
   const [busy, setBusy] = useState<"reading" | "making" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,8 +44,11 @@ export function ImportWizard() {
       // What is on screen still belongs to the choices from before.
       setChoices(before);
       setError(answer.error);
-      // The reason stands above the link and the file, and a phone may be scrolled past it.
-      if (first) window.scrollTo({ top: 0 });
+      if (first) {
+        setStep({ at: "source" });
+        // The reason stands above the link and the file, and a phone may be scrolled past it.
+        window.scrollTo({ top: 0 });
+      }
       return;
     }
     setStep(answer.value.state === "asks" ? { at: "questions", from, asks: answer.value.asks } : { at: "check", from, summary: answer.value.summary });
@@ -66,7 +73,17 @@ export function ImportWizard() {
     setStep({ at: "source" });
   };
 
+  const openExample = useEffectEvent(() => void read({ kind: "example", file: exampleFile(new Date()) }, {}, true));
+  useEffect(() => {
+    if (!withExample) return;
+    // Not at once: in development React mounts twice, and the first one is to ask for nothing.
+    const start = setTimeout(openExample);
+    return () => clearTimeout(start);
+  }, [withExample]);
+
   switch (step.at) {
+    case "opening":
+      return <Loader2 aria-label="Opening the example" className="mx-auto mt-16 size-6 animate-spin text-dt-ink-3 motion-reduce:animate-none" />;
     case "source":
       return <SourcePicker busy={busy !== null} error={error} onPick={(from) => void read(from, {}, true)} />;
     case "questions":
@@ -85,6 +102,7 @@ export function ImportWizard() {
     case "check":
       return (
         <div className="flex flex-col gap-6">
+          {step.from.kind === "example" ? <ExampleMark className="-mb-3 self-start" /> : null}
           <div aria-busy={busy === "reading"} className={busy === "reading" ? "pointer-events-none opacity-60 transition-opacity delay-150 motion-reduce:transition-none" : undefined}>
             <Understood summary={step.summary} choices={choices} onChoose={setChoices} onReread={(wanted) => void read(step.from, wanted, false)} />
           </div>
@@ -98,17 +116,23 @@ export function ImportWizard() {
             />
           ) : null}
           {error ? <Refusal>{error}</Refusal> : null}
-          <div className="flex flex-col gap-3">
-            <p className="text-[14.5px] leading-relaxed text-dt-ink-2">This makes a copy that nobody can book on yet. People keep booking in your old calendar until you switch over.</p>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <MainButton busy={busy !== null} onClick={() => void make(step.from, step.summary)}>
-                {busy === "making" ? "Copying your bookings" : `Copy ${step.summary.bookings === 0 ? "my calendar" : count(step.summary.bookings, "booking")}`}
-              </MainButton>
-              <QuietButton disabled={busy === "making"} onClick={restart}>
-                Use another calendar
-              </QuietButton>
+          {step.from.kind === "example" ? (
+            <MainButton className="self-start" onClick={restart}>
+              Bring my own calendar over
+            </MainButton>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <p className="text-[14.5px] leading-relaxed text-dt-ink-2">This makes a copy that nobody can book on yet. People keep booking in your old calendar until you switch over.</p>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <MainButton busy={busy !== null} onClick={() => void make(step.from, step.summary)}>
+                  {busy === "making" ? "Copying your bookings" : `Copy ${step.summary.bookings === 0 ? "my calendar" : count(step.summary.bookings, "booking")}`}
+                </MainButton>
+                <QuietButton disabled={busy === "making"} onClick={restart}>
+                  Use another calendar
+                </QuietButton>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       );
     case "done":

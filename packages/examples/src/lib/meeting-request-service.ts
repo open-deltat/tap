@@ -116,8 +116,8 @@ function validateSpan(record: BookableRecord, start: number, end: number, now: n
 }
 
 export interface MeetingService {
-  /** Free windows on a calendar that takes requests, clamped to the calendar's horizon. */
-  freeTimes(input: { calendarId: string; start: number; end: number }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
+  /** Free windows on a calendar that takes requests, clamped to the calendar's horizon. `viewer` is the account that asks. */
+  freeTimes(input: { calendarId: string; start: number; end: number; viewer: string }):Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
   request(input: {
     calendarId: string;
     requester: string;
@@ -135,6 +135,10 @@ export interface MeetingService {
   decline(input: { requestId: string; owner: string; reason?: string | null }): Outcome<MeetingRequest>;
   /** The booking an approval made was cancelled, so the request no longer reads as booked. */
   bookingCancelled(bookingId: string): void;
+  /** Put a request by somebody made up on the owner's own example. Null when it is not one. */
+  madeUp(input: { calendarId: string; owner: string; name: string; note: string; start: number; end: number }): MeetingRequest | null;
+  /** Remove every request on a calendar that goes without a trace. */
+  forgetCalendar(calendarId: string): void;
 }
 
 export function createMeetingService(deps: MeetingDeps): MeetingService {
@@ -151,9 +155,9 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
   };
 
   return {
-    async freeTimes({ calendarId, start, end }) {
+    async freeTimes({ calendarId, start, end, viewer }) {
       const record = deps.registry.get(calendarId);
-      if (!record || record.notOpenYet || record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
+      if (!record || record.notOpenYet || isHiddenFrom(deps.registry, record, viewer) ||record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid window.");
       const from = Math.max(start, now());
       const to = Math.min(end, from + MAX_QUERY_WINDOW_MS, now() + HORIZON_DAYS * DAY_MS);
@@ -230,6 +234,16 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
 
     bookingCancelled(bookingId) {
       deps.store.bookingCancelled(bookingId);
+    },
+
+    madeUp({ calendarId, owner, name, note, start, end }) {
+      if (!deps.registry.authorizeOwner(calendarId, owner)?.example) return null;
+      const contact = { name, email: null, emailVerified: false };
+      return deps.store.create({ calendarId, requester: `example#${name}`, contact, start, end, note });
+    },
+
+    forgetCalendar(calendarId) {
+      deps.store.forgetCalendar(calendarId);
     },
 
     withdraw({ requestId, requester }) {

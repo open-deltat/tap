@@ -3,7 +3,7 @@
 import { getSessionPrincipal } from "../lib/auth-session";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
-import type { BookableRecord } from "../lib/public-bookables";
+import { isOwnersOnly, type BookableRecord } from "../lib/public-bookables";
 import * as service from "../lib/bookable-service";
 import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
@@ -13,17 +13,17 @@ import { callerIp } from "../lib/caller";
 // rename or delete it with its secret manage link. Anyone on the internet can call these, so this
 // layer owns who is calling and how often.
 //
-// There is no create here any more. Calendars are created only through the hosted MCP
-// (create_calendar); the bookables made before that keep working through their links.
+// There is no create here any more. A calendar belongs to an account (my-bookables.ts); the bookables
+// made before that keep working through their links.
 
 const deps = { dt: dtPublic, registry: publicRegistry };
 
 export type ManageResult<T> = Outcome<T>;
 
-/** One that is still moving over from an old calendar exists only for its owner: its name and its hours are nobody else's business yet. */
+/** One that is still moving over from an old calendar, or an example, exists only for its owner: its name and its hours are nobody else's business. */
 export async function getPublicBookable(id: string): Promise<BookableRecord | undefined> {
   const record = publicRegistry.get(id);
-  if (!record?.notOpenYet) return record;
+  if (!record || !isOwnersOnly(record)) return record;
   const me = await getSessionPrincipal();
   return me !== null && me.principalId === publicRegistry.ownerOf(id) ? record : undefined;
 }

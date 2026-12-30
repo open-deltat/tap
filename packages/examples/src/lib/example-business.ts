@@ -1,0 +1,149 @@
+import * as restaurant from "../examples/restaurant/structure";
+import type { CreateCalendarArgs } from "./calendars-mcp";
+import type { Listing, ListingKind } from "./listings";
+import { startingPoints } from "./starting-points";
+
+// The made-up business somebody opens from their dashboard to see what a calendar here can do: each
+// feature stands where it lives, in a place with guests, an evening closed for a party and people who
+// wait for an answer. A new feature gets its example here, as a line on the calendar that shows it:
+// what create_calendar takes belongs in `args`, what happens on it afterwards in the lists below. If
+// it is not seen by opening that calendar, it also gets a line on the dashboard (example-group.tsx).
+//
+// Nobody in here is real. A guest is a first name and a letter, and never has an address.
+
+/** Days count from the day it is opened, times by the clock at the place. */
+export interface When {
+  readonly inDays: number;
+  readonly at: string;
+}
+
+export interface ExampleBooking extends When {
+  /** Null is the person who opened the example, so that Your bookings has one as well. */
+  readonly guest: string | null;
+  /** Tables or seats by name, booked in one go. Left out where people book the calendar itself. */
+  readonly tables?: readonly string[];
+}
+
+export interface ExampleRequest extends When {
+  readonly guest: string;
+  readonly note: string;
+  /** Answered already, so it is a booking. */
+  readonly approved?: true;
+}
+
+export interface ExampleClosing {
+  readonly fromDay: number;
+  readonly toDay: number;
+  readonly hours: { readonly from: string; readonly to: string } | null;
+  /** By name; null closes everything. */
+  readonly tables: readonly string[] | null;
+}
+
+export interface ExampleCalendar {
+  readonly args: Omit<CreateCalendarArgs, "timezone">;
+  readonly bookings: readonly ExampleBooking[];
+  readonly requests: readonly ExampleRequest[];
+  readonly closed: readonly ExampleClosing[];
+  /** What search would show it as. It is never in there: only its owner is shown the result. */
+  readonly kind: ListingKind;
+}
+
+/** The example goes by itself after these, and it has guests on each of them. */
+export const EXAMPLE_DAYS = 7;
+
+const GUESTS = [
+  ...["Mara L.", "Jonas W.", "Priya S.", "Tom B.", "Elif K.", "Noah F.", "Greta M.", "Luis O.", "Ada R.", "Finn H."],
+  ...["Yuki T.", "Clara V.", "Omar D.", "Ines P.", "Paul G.", "Leni Z.", "Sami N.", "Ruth E.", "Milo C.", "Zoe A."],
+] as const;
+const guest = (n: number): string => GUESTS[n % GUESTS.length] ?? GUESTS[0];
+
+/** How a full day at the restaurant is seated. The two tables in one line are one large party. */
+const FULL_DAY: readonly { readonly at: string; readonly tables: readonly string[] }[] = [
+  { at: "11:00", tables: ["P1"] },
+  { at: "11:00", tables: ["D3"] },
+  { at: "13:00", tables: ["P2"] },
+  { at: "13:00", tables: ["P4"] },
+  { at: "13:00", tables: ["D2"] },
+  { at: "13:00", tables: ["B1", "B2"] },
+  { at: "15:00", tables: ["P3"] },
+  { at: "15:00", tables: ["D4"] },
+  { at: "17:00", tables: ["P2"] },
+  { at: "17:00", tables: ["D2"] },
+  { at: "17:00", tables: ["VIP1"] },
+  { at: "19:00", tables: ["P2"] },
+  { at: "19:00", tables: ["P4"] },
+  { at: "19:00", tables: ["D3"] },
+  { at: "19:00", tables: ["D5", "D6"] },
+  { at: "19:00", tables: ["B3", "B4", "B5"] },
+];
+
+/** The evening the place is closed for once, for the party in the private room, and who had booked before that. */
+const PARTY = { inDays: 1, from: "17:00", stillComes: "D3" } as const;
+
+/** Times at the restaurant the dashboard points to: two tables booked as one, and the evening nobody new can come. */
+export const LARGE_PARTY: When = { inDays: 0, at: "19:00" };
+export const CLOSED_EVENING: When = { inDays: PARTY.inDays, at: "19:00" };
+
+/** Today is full, and every day after it a little emptier, as days ahead are. */
+const dinners: readonly ExampleBooking[] = Array.from({ length: EXAMPLE_DAYS }, (_, inDays) =>
+  FULL_DAY.flatMap(({ at, tables }, i): ExampleBooking[] => {
+    const comes = inDays === PARTY.inDays && at >= PARTY.from ? at === "19:00" && tables.includes(PARTY.stillComes) : (i * 5 + inDays) % 8 >= inDays;
+    return comes ? [{ inDays, at, tables, guest: guest(inDays * 3 + i) }] : [];
+  })
+).flat();
+
+/** How many come to the class on each day; the second one is full. */
+const CLASS_PLACES = 8;
+const inClass: readonly ExampleBooking[] = [5, CLASS_PLACES, 3, 6, 2, 4, 1].flatMap((people, inDays) =>
+  Array.from({ length: people }, (_, i) => ({ inDays, at: "17:00", guest: guest(inDays * 7 + i) }))
+);
+
+const everyDay = (from: string, to: string) => {
+  const day = [{ from, to }];
+  return { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: day, sunday: day };
+};
+
+const place = startingPoints().find((p) => p.id === "restaurant");
+if (!place) throw new Error("There is no restaurant to start from.");
+
+/** Drawn on the card that opens it. */
+export const EXAMPLE_PLAN = place.plan;
+
+/** The first one is where the person lands. */
+export const EXAMPLE_CALENDARS: readonly ExampleCalendar[] = [
+  {
+    args: place.args,
+    bookings: [...dinners, { inDays: 2, at: "19:00", tables: ["P1"], guest: null }],
+    requests: [],
+    closed: [
+      { fromDay: PARTY.inDays, toDay: PARTY.inDays, hours: { from: PARTY.from, to: "22:00" }, tables: null },
+      { fromDay: 0, toDay: 2, hours: null, tables: [restaurant.BLOCKED_TABLE] },
+    ],
+    kind: "food/restaurant-table",
+  },
+  {
+    args: { name: "Private dining", slot_minutes: 180, weekly_hours: everyDay("18:00", "21:00"), takes_meeting_requests: true },
+    bookings: [],
+    requests: [
+      { inDays: PARTY.inDays, at: "18:00", guest: "Ada R.", note: "Retirement party for sixty. Can we have the whole restaurant?", approved: true },
+      { inDays: 2, at: "18:00", guest: "Jonas W.", note: "Birthday dinner for twelve. Can we bring our own cake?" },
+      { inDays: 2, at: "18:00", guest: "Priya S.", note: "Team dinner, eight people, two of them vegetarian." },
+      { inDays: 5, at: "18:00", guest: "Luis O.", note: "Small wedding party. Is there room for a piano?" },
+    ],
+    closed: [],
+    kind: "room/event-space",
+  },
+  {
+    args: { name: "Pasta class", slot_minutes: 120, weekly_hours: everyDay("17:00", "19:00"), capacity: CLASS_PLACES, price: { amount: 45, currency: "EUR" } },
+    bookings: inClass,
+    requests: [],
+    closed: [],
+    kind: "service/lesson",
+  },
+];
+
+/** The search result an example calendar would be. Whoever renames it still gets one. */
+export const exampleListing = ({ name }: { readonly name: string }): Listing => {
+  const { kind } = EXAMPLE_CALENDARS.find((c) => c.args.name === name) ?? { kind: "food/restaurant-table" };
+  return { kind, place: "Market Square 4, Old Town", lat: 0, lon: 0 };
+};

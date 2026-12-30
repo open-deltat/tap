@@ -3,7 +3,8 @@
 import { useId, useState, type DragEvent } from "react";
 import { FileUp } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
-import { FIELD, MainButton, PANEL, Refusal } from "./controls";
+import { FIELD, MainButton, PANEL, QuietButton, Refusal } from "./controls";
+import { exampleFile } from "./example-calendar";
 import { OtherTable } from "./other-table";
 import { FILE_TYPES, type OldCalendar } from "./send";
 
@@ -110,6 +111,9 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
         </details>
       </section>
       <p className="px-1 text-[13.5px] leading-relaxed text-dt-ink-3">Names and emails in it are shown to you only. Nothing is written to your old calendar.</p>
+      <QuietButton className="self-start" disabled={busy} onClick={() => onPick({ kind: "example", file: exampleFile(new Date()) })}>
+        Try it with a made-up calendar
+      </QuietButton>
     </div>
   );
 }
