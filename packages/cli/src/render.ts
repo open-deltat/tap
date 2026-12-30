@@ -1,4 +1,4 @@
-import type { Change, Refusal, RefusalCode } from "@open-deltat/client";
+import type { Change, CounterOffer, Refusal, RefusalCode } from "@open-deltat/client";
 
 // Output in two registers. Human text by default; with --json, one JSON object per result (one per
 // line for `watch`) in the same field names the MCP server uses, so a model sees one vocabulary.
@@ -137,10 +137,21 @@ const REFUSAL_NEXT: Partial<Record<RefusalCode, string>> = {
   NOT_FOUND: "Check the id. A hold that expired is gone too: place a new hold. A hold_id and a booking_id are not interchangeable.",
 };
 
+/** Whether waiting for the refused time could help. The MCP server says the same; its copy says why there are two. */
+const BLOCKED_BY: Record<NonNullable<CounterOffer["blockedBy"]>, string> = {
+  hold: "The time you asked for is held, not booked. A hold runs out on its own, so that time may open again if you wait.",
+  booking: "The time you asked for is booked. A booking does not run out, so waiting will not help.",
+};
+
+const nextStep = (r: Refusal): string | undefined => {
+  const next = REFUSAL_NEXT[r.code];
+  return next && r.offer?.blockedBy ? `${next} ${BLOCKED_BY[r.offer.blockedBy]}` : next;
+};
+
 /** Same fields as the MCP server's refusals, so a model that learned one reads the other. */
 export function refusalJson(r: Refusal, tz: string): Record<string, unknown> {
   const alternatives = r.offer?.alternatives ?? [];
-  const next = REFUSAL_NEXT[r.code];
+  const next = nextStep(r);
   return {
     error: r.code,
     message: r.message,
@@ -150,13 +161,14 @@ export function refusalJson(r: Refusal, tz: string): Record<string, unknown> {
     ...(r.offer ? { retry_same_time: r.offer.retrySameSpan } : {}),
     ...(alternatives.length ? { alternatives: alternatives.map((a) => span(a.start, a.end, tz)) } : {}),
     ...(r.offer?.schedule === "unscheduled" ? { schedule: "unscheduled" } : {}),
+    ...(r.offer?.blockedBy ? { blocked_by: r.offer.blockedBy } : {}),
     ...(next ? { next } : {}),
   };
 }
 
 export function refusalText(r: Refusal, tz: string): string {
   const alternatives = r.offer?.alternatives ?? [];
-  const next = REFUSAL_NEXT[r.code];
+  const next = nextStep(r);
   const lines = [
     `error ${r.code}: ${clean(r.message)}`,
     ...(alternatives.length

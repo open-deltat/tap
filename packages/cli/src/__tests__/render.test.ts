@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Change } from "@open-deltat/client";
-import { EXIT, changeJson, changeLine, clean, range, refusalJson } from "../render.js";
+import type { Change, Refusal } from "@open-deltat/client";
+import { EXIT, changeJson, changeLine, clean, range, refusalJson, refusalText } from "../render.js";
 
 describe("clean", () => {
   test("strips terminal control sequences from text a stranger wrote", () => {
@@ -64,6 +64,40 @@ describe("refusals", () => {
     );
     expect(j).toMatchObject({ error: "CONFLICT", booked: false, held: false, reserved: false, retry_same_time: true });
     expect(j.alternatives).toEqual([{ start: "1970-01-01T01:00:00.000Z", end: "1970-01-01T02:00:00.000Z", start_local: expect.any(String) }]);
+  });
+
+  describe("say whether waiting could help, only when the server said what is in the way", () => {
+    const refused = (blockedBy?: "hold" | "booking"): Refusal => ({
+      code: "CONFLICT",
+      message: "taken",
+      offer: {
+        kind: "conflict",
+        sqlstate: "40001",
+        retrySameSpan: true,
+        reserved: false,
+        asOf: 0,
+        requested: { start: 0, end: 1 },
+        schedule: "known",
+        ...(blockedBy ? { blockedBy } : {}),
+        alternatives: [],
+      },
+    });
+    const PICK = "Pick another time. Anything listed was free a moment ago but is NOT reserved: hold it before you promise it.";
+
+    test.each([
+      ["hold", "The time you asked for is held, not booked. A hold runs out on its own, so that time may open again if you wait."],
+      ["booking", "The time you asked for is booked. A booking does not run out, so waiting will not help."],
+    ] as const)("%s", (blockedBy, sentence) => {
+      expect(refusalJson(refused(blockedBy), "UTC")).toMatchObject({ blocked_by: blockedBy, next: `${PICK} ${sentence}` });
+      expect(refusalText(refused(blockedBy), "UTC")).toBe(`error CONFLICT: taken\n${PICK} ${sentence}`);
+    });
+
+    test("absent", () => {
+      const j = refusalJson(refused(), "UTC");
+      expect(j).not.toHaveProperty("blocked_by");
+      expect(j.next).toBe(PICK);
+      expect(refusalText(refused(), "UTC")).toBe(`error CONFLICT: taken\n${PICK}`);
+    });
   });
 
   test("every outcome has its own exit code, so a script can branch on $? alone", () => {

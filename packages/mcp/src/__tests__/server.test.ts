@@ -303,6 +303,73 @@ describe("the booking verb a model reaches for", () => {
     expect(body.next).toContain("still accepts bookings");
   });
 
+  describe("a refused hold says whether waiting could help, only when the server said what is in the way", () => {
+    const wanted = Date.parse("2026-06-01T09:00:00Z");
+    const HOUR = 3_600_000;
+    const FREE =
+      "These times were free a moment ago but are NOT reserved. Offer one, then call hold_slot on it before you tell anyone it is theirs.";
+    const HELD = "The time you asked for is held, not booked. A hold runs out on its own, so that time may open again if you wait.";
+
+    const refusedWith = async (detail: { blocked_by?: string; schedule?: string; alternatives: { start: number; end: number }[] }) => {
+      const refusal = Object.assign(new Error("span is already allocated"), {
+        code: "40001",
+        detail: JSON.stringify({
+          deltat: 1,
+          kind: "conflict",
+          sqlstate: "40001",
+          retry_same_span: true,
+          requested: { start: wanted, end: wanted + HOUR },
+          schedule: "known",
+          ...detail,
+        }),
+      });
+      const dt = { holds: { placeMany: () => Promise.reject(refusal) } } as unknown as DeltaT;
+      const result = await (await connect(dt)).callTool({
+        name: "hold_slot",
+        arguments: { calendar_ids: ["cal_1"], start: "2026-06-01T09:00:00Z", end: "2026-06-01T10:00:00Z" },
+      });
+      expect(result.isError).toBe(true);
+      return textOf(result);
+    };
+    const alternatives = [{ start: wanted + 3 * HOUR, end: wanted + 4 * HOUR }];
+
+    test("hold", async () => {
+      expect(JSON.parse(await refusedWith({ blocked_by: "hold", alternatives }))).toMatchObject({
+        blocked_by: "hold",
+        next: `${FREE} ${HELD}`,
+      });
+    });
+
+    test("booking", async () => {
+      expect(JSON.parse(await refusedWith({ blocked_by: "booking", alternatives }))).toMatchObject({
+        blocked_by: "booking",
+        next: `${FREE} The time you asked for is booked. A booking does not run out, so waiting will not help.`,
+      });
+    });
+
+    test("absent", async () => {
+      const body = JSON.parse(await refusedWith({ alternatives }));
+      expect(body).not.toHaveProperty("blocked_by");
+      expect(body.next).toBe(FREE);
+    });
+
+    test("a hold with nothing else free is not a dead end: waiting is the way forward", async () => {
+      expect(JSON.parse(await refusedWith({ blocked_by: "hold", alternatives: [] }))).toMatchObject({
+        booked: false,
+        alternatives: [],
+        blocked_by: "hold",
+        next: `No other free time was found nearby. ${HELD}`,
+      });
+    });
+
+    test("a calendar without opening hours says it too", async () => {
+      const body = JSON.parse(await refusedWith({ blocked_by: "hold", schedule: "unscheduled", alternatives: [] }));
+      expect(body).toMatchObject({ schedule: "unscheduled", blocked_by: "hold" });
+      expect(body.next).toContain("still accepts bookings");
+      expect(body.next).toEndWith(HELD);
+    });
+  });
+
   test("the server reports the package version in the handshake", async () => {
     const pkg = await Bun.file(new URL("../../package.json", import.meta.url)).json();
     // VERSION is stated in server.ts because rootDir rules out importing package.json. This is the
