@@ -30,7 +30,7 @@ One `DeltaT` per database, and reuse it. The `database` value is the tenant, so 
 constructor(options?: DeltaTOptions | Sql)
 ```
 
-Open a connection from options (`host`, `port`, `database`, `username`, `password`, `tls`), or wrap an existing postgres `Sql` instance. Unspecified options fall back to `localhost`, `5433`, database `default` and username `user` (the server ignores the username). Always pass the password the server was started with: the client's own fallback, `deltat`, only works if you started the server with that password. `tls: true` (or `{ ca }` for a private certificate) connects over TLS, always verified.
+Open a connection from options (`host`, `port`, `database`, `username`, `password`, `tls`), or wrap an existing postgres `Sql` instance. Unspecified options fall back to `localhost`, `5433`, database `default` and username `user` (the server ignores the username). Always pass the password the server was started with: the client's own fallback, `deltat`, only works if you started the server with that password. `tls: true` (or `{ ca }` for a private certificate) connects over TLS, always verified. A call that gets no answer for `timeoutMs` (30 seconds unless you say otherwise) ends with the code `QUERY_TIMEOUT`; if it was a write, look whether it happened before you repeat it.
 
 ```ts
 const db = new DeltaT({ host: "localhost", port: 5433, database: "acme", password: process.env.DELTAT_PASSWORD });
@@ -50,7 +50,7 @@ await db.close();
 
 ## resources
 
-A resource is anything you can book. They form a tree: a resource can contain other resources, and only the leaves carry a timeline. Children inherit open hours from their ancestors (open hours override, nearest ancestor wins; blackouts accumulate down the tree). See the [Data model](/docs/data-model) for how that inheritance composes.
+A resource is anything you can book. They form a tree: a resource can contain other resources. Children inherit open hours from their ancestors (open hours override, nearest ancestor wins; blackouts accumulate down the tree). See [Nested resources](/docs/guides/nested-resources) for what passes between the levels and which business fits which tree.
 
 ### create
 
@@ -136,7 +136,7 @@ A rule paints a stretch of a resource's timeline open or closed. Leave `blocking
 async create(items: { resourceId: string; start: number; end: number; blocking?: boolean; }[]): Promise<Rule[]>
 ```
 
-Create one or many rules in one round-trip. Returns the created rules with generated ids.
+Create one or many rules in one round-trip. Returns the created rules with generated ids. A child's rules must lie inside what is open above it, or the call is refused with SQLSTATE `23514`; its parent's hours can go first in the same call.
 
 ```ts
 await db.rules.create([{ resourceId: seat12.id, start: 1719216000000, end: 1719244800000 }]);

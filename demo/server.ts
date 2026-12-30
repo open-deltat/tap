@@ -9,15 +9,14 @@ import { z } from "zod";
 import { dt, dtPublic } from "@open-deltat/examples/lib/deltat";
 import { trackBookings } from "@open-deltat/examples/lib/session-bookings";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
-import * as bookable from "@open-deltat/examples/lib/bookable-service";
+import { isOwnersOnly } from "@open-deltat/examples/lib/public-bookables";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { examples } from "@open-deltat/examples/lib/examples-live";
 import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
-import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
-import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { imports } from "@open-deltat/examples/lib/import/imports-live";
 import { stillTaken } from "@open-deltat/examples/lib/import/still-taken-live";
@@ -35,11 +34,12 @@ function clientFor(database: string | undefined) {
 // The public tenant holds calendars real people own, so a socket may only touch one that is actually
 // a registered bookable (the registry is the list of things published for booking). Without this an
 // unauthenticated stranger could name any resource id — they are visible in every /b/<id> share
-// link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
+// link — and watch it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
   if (database !== "public") return ownSite() === null;
-  // A socket can't tell who it is, and one that is not open yet exists only for its owner.
-  return publicRegistry.get(resourceId)?.notOpenYet === null;
+  // A socket can't tell who it is, and what exists only for its owner is shown to nobody else.
+  const record = publicRegistry.get(resourceId);
+  return record !== undefined && !isOwnersOnly(record);
 }
 
 const dev = process.env.NODE_ENV !== "production";
@@ -72,8 +72,8 @@ const app = next({ dev });
 const handle = app.getRequestHandler();
 
 // The WebSocket wire protocol, validated at the boundary so untrusted JSON never reaches deltat as
-// an unchecked `any`. The first message opens a live subscription (and optionally a hold); later
-// messages confirm it. deltat enforces the semantic limits on the values (span/timestamp ranges).
+// an unchecked `any`. The first message opens a live subscription (and on a demo optionally a hold);
+// later messages confirm it. deltat enforces the semantic limits on the values (span/timestamp ranges).
 const InitMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("subscribe"), resourceId: z.string().min(1).max(64), database: z.string().max(64).optional() }),
   z.object({
@@ -93,8 +93,6 @@ interface WsState {
   unlisten: (() => Promise<void>) | null;
   holdId: string | null;
   resourceId: string | null;
-  database: string | undefined;
-  client: typeof dt;
   start: number | null;
   end: number | null;
 }
@@ -103,10 +101,13 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
   if (!mayAccess(msg.resourceId, msg.database)) {
     throw new Error("Unknown bookable");
   }
+  // A socket can't tell who it is, so on a real person's calendar it takes nothing off sale. The booking
+  // page and the assistants' tools know the account, and they are the ways in.
+  if (msg.type === "hold" && msg.database === "public") {
+    throw new Error("This connection only shows changes. Book on the calendar's own page.");
+  }
   state.resourceId = msg.resourceId;
-  state.database = msg.database;
   const client = clientFor(msg.database);
-  state.client = client;
 
   state.unlisten = await forwardChanges(
     (resourceId, onEvent) => client.events.listen(resourceId, onEvent),
@@ -119,27 +120,7 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
   if (msg.type === "hold") {
     state.start = msg.start;
     state.end = msg.end;
-    // A real person's calendar goes through the service's gate, as the confirm path below does:
-    // placing the hold directly would let a request-only calendar be booked around its owner.
-    if (state.database === "public") {
-      // This socket cannot see the site session, so it asks as signed out: where the owner wants an
-      // account, the hold is refused here and the booking page's own path (which can) is the way in.
-      if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
-        throw new Error("Sign in to book this time.");
-      }
-      if (holdBudget.ask({ account: null, address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
-      const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
-        msg.resourceId,
-        msg.start,
-        msg.end,
-        null
-      );
-      if (!held.ok) throw new Error(held.error);
-      state.holdId = held.value.holdId;
-      return;
-    }
-    const hold = await state.client.holds.place({
+    const hold = await dt.holds.place({
       resourceId: msg.resourceId,
       start: msg.start,
       end: msg.end,
@@ -159,32 +140,12 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     const holdId = state.holdId;
     state.holdId = null;
 
-    // A real person's calendar goes through the same service the HTTP booking path uses, so the
-    // booker's name goes to booking-details, never into the kernel, and the hold is committed
-    // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
-    if (state.database === "public") {
-      const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail },
-        state.resourceId,
-        holdId,
-        msg.label ?? "",
-        null,
-        null
-      );
-      if (!result.ok) {
-        ws.send(JSON.stringify({ type: "error", message: result.error }));
-        return;
-      }
-      ws.send(JSON.stringify({ type: "confirmed", booking: { id: result.value.bookingId } }));
-      return;
-    }
-
     // Release the hold BEFORE booking: deltat treats an active hold as a conflict, so
     // booking the same span while the hold is still live rejects the booking against the
     // client's own hold (same root cause as the seat-batch path).
-    try { await state.client.holds.release(holdId); } catch {}
+    try { await dt.holds.release(holdId); } catch {}
 
-    const [booking] = await state.client.bookings.create([{
+    const [booking] = await dt.bookings.create([{
       resourceId: state.resourceId,
       start: state.start,
       end: state.end,
@@ -203,7 +164,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
 
 async function handleClose(state: WsState) {
   if (state.holdId) {
-    try { await state.client.holds.release(state.holdId); } catch {}
+    try { await dt.holds.release(state.holdId); } catch {}
     state.holdId = null;
   }
   if (state.unlisten) {
@@ -260,7 +221,7 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 wss.on("connection", (ws) => {
-  const state: WsState = { unlisten: null, holdId: null, resourceId: null, database: undefined, client: dt, start: null, end: null };
+  const state: WsState = { unlisten: null, holdId: null, resourceId: null, start: null, end: null };
   let initialized = false;
   let initStarted = false;
 
@@ -366,6 +327,10 @@ async function sweepDetails(): Promise<void> {
 }
 void sweepDetails();
 setInterval(() => void sweepDetails(), ROLL_EVERY_MS);
+
+const removeOldExamples = () => examples.removeOld().catch((err: unknown) => console.error(`old examples were not removed: ${String(err)}`));
+void removeOldExamples();
+setInterval(() => void removeOldExamples(), ROLL_EVERY_MS);
 
 // Payments that a closed tab, a lost reply or a restart left halfway, and refunds after a cancel. One
 // run after the other: the next is planned only once this one is done.

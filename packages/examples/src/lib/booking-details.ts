@@ -234,13 +234,13 @@ const isRead = (row: Kept): row is BookingDetails => !("unread" in row);
 const saidIn = (row: unknown): { readonly bookingId?: unknown; readonly email?: unknown } => (typeof row === "object" && row !== null ? row : {});
 
 /** Null where there is nothing that can be read. */
-function load(path: string): Map<string, Kept> | null {
+function load(path: string, canonicalAccount: (account: string) => string): Map<string, Kept> | null {
   try {
     if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const stored: unknown = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
     if (!Array.isArray(stored)) return null;
-    const rows = stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }] as const);
+    const rows = stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ? canonicalAccount(d.account) : null }] as const);
     // Under the same key in every process and after every reading, so that one erased here is not taken
     // over again from what another process wrote. Two with one booking id both stay.
     const unread = Map.groupBy(stored.filter((d) => !isDetails(d)), (d) => String(saidIn(d).bookingId ?? JSON.stringify(d)));
@@ -252,10 +252,18 @@ function load(path: string): Map<string, Kept> | null {
 
 const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
+export function openBookingDetailsStore(
+  path: string,
+  opts?: {
+    now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    canonicalAccount?: (account: string) => string;
+  }
+): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
+  const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
   const shared = sharedRows<Kept>(path, {
-    read: () => load(path),
+    read: () => load(path, canonicalAccount),
     content(rows) {
       const all = [...rows.values()];
       return { version: 1, rows: [...all.filter(isRead), ...all.flatMap((row) => (isRead(row) ? [] : [row.unread]))] };

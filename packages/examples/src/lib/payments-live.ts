@@ -1,3 +1,4 @@
+import { canonicalPrincipalId } from "./auth-config";
 import { createAutoPay, type AutoPay } from "./auto-pay";
 import { dtPublic } from "./deltat";
 import { bookingDetails } from "./booking-details-live";
@@ -28,14 +29,15 @@ const shared = globalThis as typeof globalThis & { __deltatPayments?: { payments
 
 function open(): { payments: Purchases; autoPay: AutoPay } {
   const cards = cardProvider();
-  const autoPay = createAutoPay({ saved: openSavedCardStore(process.env.SAVED_CARDS_PATH?.trim() || "./data/saved-cards.json"), cards });
+  const canonicalAccount = (account: string) => canonicalPrincipalId(account);
+  const autoPay = createAutoPay({ saved: openSavedCardStore(process.env.SAVED_CARDS_PATH?.trim() || "./data/saved-cards.json", { canonicalAccount }), cards });
   const payments = createPurchases({
     dt: dtPublic,
     registry: publicRegistry,
     openHolds,
     details: bookingDetails,
-    purchases: openPurchaseStore(process.env.PURCHASES_PATH?.trim() || "./data/purchases.json"),
-    sellers: openSellerAccountStore(process.env.SELLER_ACCOUNTS_PATH?.trim() || "./data/seller-accounts.json"),
+    purchases: openPurchaseStore(process.env.PURCHASES_PATH?.trim() || "./data/purchases.json", { canonicalAccount }),
+    sellers: openSellerAccountStore(process.env.SELLER_ACCOUNTS_PATH?.trim() || "./data/seller-accounts.json", { canonicalAccount }),
     autoPay,
     cards,
     mail: guestMail,

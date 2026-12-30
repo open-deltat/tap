@@ -232,7 +232,16 @@ function isPass(value: unknown): value is BookingPass {
   );
 }
 
-function load(path: string): Map<string, BookingPass> {
+/** The pass with the ids that everybody named in it has now. */
+const withAccounts = (pass: BookingPass, canonicalAccount: (account: string) => string): BookingPass => ({
+  ...pass,
+  createdBy: canonicalAccount(pass.createdBy),
+  claim: pass.claim && { ...pass.claim, principal: canonicalAccount(pass.claim.principal) },
+  holds: pass.holds.map((h) => ({ ...h, placedBy: canonicalAccount(h.placedBy) })),
+  audit: pass.audit.map((u) => ({ ...u, principal: canonicalAccount(u.principal) })),
+});
+
+function load(path: string, canonicalAccount: (account: string) => string): Map<string, BookingPass> {
   try {
     if (!existsSync(path)) return new Map();
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
@@ -241,7 +250,7 @@ function load(path: string): Map<string, BookingPass> {
     // A pass that fails its shape check is dropped rather than trusted, as in the registry. A pass a
     // crash left `spending` stays spending: the commit may have landed, and an extra booking on the
     // owner's calendar is worse than a pass that stops working. It expires on its own.
-    return new Map(passes.filter(isPass).map((p) => [p.id, p]));
+    return new Map(passes.filter(isPass).map((p) => [p.id, withAccounts(p, canonicalAccount)]));
   } catch {
     return new Map();
   }
@@ -251,12 +260,18 @@ const newestFirst = (a: BookingPass, b: BookingPass) => b.createdAt - a.createdA
 
 export function openBookingPassStore(
   path: string,
-  opts?: { maxEntries?: number; now?: () => number; newId?: () => string }
+  opts?: {
+    maxEntries?: number;
+    now?: () => number;
+    newId?: () => string;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    canonicalAccount?: (account: string) => string;
+  }
 ): BookingPassStore {
   const maxEntries = opts?.maxEntries ?? MAX_BOOKING_PASSES;
   const now = opts?.now ?? Date.now;
   const newId = opts?.newId ?? (() => crypto.randomUUID());
-  const passes = load(path);
+  const passes = load(path, opts?.canonicalAccount ?? ((account) => account));
   const byHash = new Map([...passes.values()].map((p) => [p.tokenHash, p.id]));
 
   // Sibling then rename, so a crash mid-write cannot truncate every pass at once.

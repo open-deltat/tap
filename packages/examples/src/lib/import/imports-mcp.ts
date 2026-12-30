@@ -1,9 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ALLOWED_SLOT_MINUTES } from "../bookable-service";
-import { WeeklyHours, fromWeek, toWeek } from "../calendars-mcp";
+import { WeeklyHours } from "../calendars-mcp";
 import { MAX_CAPACITY } from "../my-calendars";
 import type { MeetingsCaller } from "../meetings-mcp";
+import { fromWeek, toWeek } from "../weekly-hours";
 import type { Difference, GoneLine, ImportService, ImportView, Source } from "./import-service";
 import type { FirstWeeks } from "./first-weeks";
 import { isCalendarFile } from "./read-source";

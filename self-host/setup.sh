@@ -9,6 +9,7 @@
 # --own-https   you already have a server that does https; it has to pass requests on to 127.0.0.1:3000
 set -eu
 cd "$(dirname "$0")"
+export LC_ALL=C # or a-z has capital letters in it on a Mac
 
 stop() { echo "$1" >&2; exit 1; }
 ask() { # ask <question>: from a person at a keyboard only
@@ -36,8 +37,13 @@ command -v docker >/dev/null || stop "Docker is not installed. How to install it
 docker compose version >/dev/null 2>&1 || stop "This Docker has no 'docker compose'. Install the compose plugin: https://docs.docker.com/compose/install/"
 docker info >/dev/null 2>&1 || stop "Docker is not running, or this user may not use it. Start it, or run this with sudo."
 
+. ./one-site.sh
+
 if [ -e .env ]; then
-  stop "There is a site here already: its settings are in $(pwd)/.env. Start it with: docker compose up -d --build --wait"
+  stop "There is a site here already: its settings are in $(pwd)/.env.
+To start it: docker compose up -d --build --wait
+Once it runs, this makes the link with which an owner chooses a password:
+  docker compose exec site bun run scripts/welcome-link.ts you@example.org --owner"
 fi
 
 [ -n "$address" ] || address=$(ask "Which address will people open? For example https://book.example.org, or http://localhost:3000 to try it here:")
@@ -50,13 +56,50 @@ profile=''
 case "$address" in
   http://localhost:3000) ;;
   https://?*.?*)
-    case "$host" in *[!a-z0-9.-]*) stop "The address is https:// and a name in small letters, nothing after it: https://book.example.org" ;; esac
+    case "$host" in
+      *[!a-z0-9.-]*) stop "The address is https:// and a name in small letters, nothing after it: https://book.example.org" ;;
+      .* | *. | *..* | -* | *- | *.-* | *-.*) stop "$host is not a name that can exist. Check its dots and hyphens." ;;
+    esac
+    # Only a number like 192.0.2.7 ends in digits alone.
+    case "${host##*.}" in
+      *[!0-9]*) ;;
+      *) stop "$host is a number, and https needs a name. Point one of yours at it, such as book.example.org." ;;
+    esac
     [ -n "$own_https" ] || profile=https ;;
   *) stop "The address has to be https:// and a name of yours, or http://localhost:3000 to try it here." ;;
 esac
 case "$name" in '' | *'
 '*) stop "The site needs a name, on one line." ;; esac
-case "$email" in ?*@?*.?*) ;; *) stop "That email does not look right: $email" ;; esac
+# The site takes spaces alone for no name, and would then be a second delt.at. \302\240 is a non-breaking one.
+[ -n "$(printf '%s' "$name" | tr -d '[:space:]\302\240')" ] || stop "The site needs a name, not only spaces."
+# As strict as the site, which is asked for the link only at the very end (bookerEmail in
+# packages/examples/src/lib/bookable-service.ts; scripts/setup.test.ts compares the two).
+case "$email" in
+  *[[:space:]]* | *'<'* | *'>'* | *@*@* | *@.* | *.) stop "That email does not look right: $email" ;;
+  ?*@?*.?*) [ ${#email} -le 254 ] || stop "That email is too long." ;;
+  *) stop "That email does not look right: $email" ;;
+esac
+
+# Too little shows only after minutes of building, as "exit code: 137". In MB, and less than the 2 GB we
+# ask for, because a server that is sold with 2 GB counts a little less. Swap does not count: 1 GB with
+# 1 GB of it was not enough.
+memory=$(($(docker info --format '{{.MemTotal}}') / 1048576))
+[ "$memory" -ge 1700 ] || stop "Building the site takes 2 GB of memory, and Docker has $memory MB here.
+Take a larger server, or in Docker Desktop give it more under Settings, Resources."
+
+# Docker is asked for each port with the smallest container there is. It knows of everything that runs
+# here, and nobody has to be root to ask it.
+docker image inspect hello-world >/dev/null 2>&1 || docker pull -q hello-world >/dev/null || stop "Docker cannot fetch what it needs from the internet. What it said is above."
+want_port() { # want_port <port> <as Docker writes it> <what to do about it>
+  said=$(docker run --rm -p "$2" hello-world 2>&1 >/dev/null) || stop "The site needs port $1 of this computer and cannot have it. $3
+What Docker said: $said"
+}
+want_port 3000 127.0.0.1:3000:3000 "Stop the program that uses it."
+if [ -n "$profile" ]; then
+  for port in 80 443; do
+    want_port $port $port:$port "Stop the program that uses it. If that is a web server that does https, keep it and add --own-https."
+  done
+fi
 
 random() { head -c 32 /dev/urandom | base64 | tr -d '\n'; }
 quoted() { printf '%s' "$1" | sed 's/[\\"$]/\\&/g'; } # as the compose .env format wants it
@@ -83,7 +126,8 @@ mkdir -p data/deltat data/site
 
 echo "Building and starting. The first time takes a few minutes."
 docker compose up -d --build --wait || stop "It did not start. What it said: docker compose logs --tail 50
-Your settings are kept in $(pwd)/.env. After fixing the cause: docker compose up -d --build --wait"
+Your settings are kept in $(pwd)/.env. After fixing the cause: docker compose up -d --build --wait
+Then make the link with which you choose your password: docker compose exec site bun run scripts/welcome-link.ts $email --owner"
 
 echo
 echo "The site is running at $address"

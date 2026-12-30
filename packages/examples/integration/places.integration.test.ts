@@ -1182,7 +1182,7 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     const { id, table, time, bookingId, mine, book, booking, bookedOn, readDay } = await setup();
     const a = table("A");
     expect(must(await listMyBookings(mine, ANNA))).toEqual([
-      { id: bookingId, calendarId: a, calendarName: "Place, A", timezone: BERLIN, start: time.start, end: time.end, started: false, source: "web", paid: null },
+      { id: bookingId, calendarId: a, calendarName: "Place, A", timezone: BERLIN, start: time.start, end: time.end, started: false, source: "web", paid: null, example: false },
     ]);
     const view = must(await getOwnedCalendar(booking, { id, owner: OWNER }));
     expect(view.bookings.map((b) => ({ on: b.resourceId, who: b.who?.name }))).toEqual([{ on: a, who: "Anna" }]);

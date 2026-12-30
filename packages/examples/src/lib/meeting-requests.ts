@@ -77,6 +77,8 @@ export interface MeetingRequestStore {
   decide(id: string, decision: Exclude<RequestDecision, { status: "pending" | "cancelled" }>): MeetingRequest | undefined;
   /** Mark the approved request behind a booking as cancelled. Does nothing when no request is behind it. */
   bookingCancelled(bookingId: string): void;
+  /** Remove every request on a calendar, whatever became of it. */
+  forgetCalendar(calendarId: string): void;
   count(): number;
 }
 
@@ -212,6 +214,13 @@ export function openMeetingRequestStore(
       );
       if (!request) return;
       requests.set(request.id, { ...request, decision: { status: "cancelled", decidedAt: now() } });
+      flush();
+    },
+
+    forgetCalendar(calendarId) {
+      const gone = [...requests.values()].filter((r) => r.calendarId === calendarId);
+      if (gone.length === 0) return;
+      gone.forEach((r) => requests.delete(r.id));
       flush();
     },
 

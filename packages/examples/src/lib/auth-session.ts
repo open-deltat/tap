@@ -7,8 +7,8 @@ import { CONTACT_COOKIE, PROFILE_COOKIE, SESSION_COOKIE } from "./session-cookie
 export { authConfig, canonicalPrincipalId, type AuthConfig } from "./auth-config";
 
 // Optional, vendor-neutral sign-in for the demo. Configure any OIDC issuer through AUTH_* env and
-// the dashboard lights up; configure nothing and the app runs exactly as before, anonymous /new
-// only. No provider is named in this file: a self-hoster points AUTH_ISSUER at Rauthy, Keycloak,
+// the dashboard lights up; configure nothing and the app runs without accounts, so nobody can
+// create a calendar on it. No provider is named in this file: a self-hoster points AUTH_ISSUER at Rauthy, Keycloak,
 // Auth0, WorkOS, whatever, and it works the same way. The settings themselves are in auth-config.ts.
 
 /**

@@ -98,11 +98,11 @@ export function LiveSchedule({
   initialHolds,
   initialClosed,
   mailOn,
-  open,
+  opens,
 }: {
   calendarId: string;
-  /** People can book. Before that nobody but its owner changes anything, and the bridge doesn't serve it. */
-  open: boolean;
+  /** People can book. Before that nobody but its owner changes anything, and the bridge doesn't serve it. "example": nobody ever will. */
+  opens: "open" | "later" | "example";
   timezone: string;
   week: WeekHours;
   initialBookings: LiveBooking[];
@@ -111,6 +111,7 @@ export function LiveSchedule({
   /** This site sends messages to guests. */
   mailOn: boolean;
 }) {
+  const open = opens === "open";
   const [bookings, setBookings] = useState<LiveBooking[]>(initialBookings);
   const [holds, setHolds] = useState<HeldSpan[]>(initialHolds);
   const [closed, setClosed] = useState<ClosedTime[]>(initialClosed);
@@ -262,13 +263,20 @@ export function LiveSchedule({
     rows.push({ label: "Open", boxes: without(open, closed).map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
-      boxes: dayBookings.filter((b) => b.drawn).map((b) => ({
-        start: b.start,
-        end: b.end,
-        color: "emerald" as const,
-        // The owner's own dashboard: the only place the booker's email is shown.
-        text: b.name ? (b.email ? `${b.name} · ${b.email}` : b.name) : "Booked",
-      })),
+      // A class has many bookings on one time. Their names stand in the list below, not on top of each other.
+      boxes: [...Map.groupBy(dayBookings.filter((b) => b.drawn), (b) => `${b.start}-${b.end}`).values()].flatMap(([b, ...more]) =>
+        b
+          ? [
+              {
+                start: b.start,
+                end: b.end,
+                color: "emerald" as const,
+                // The owner's own dashboard: the only place the booker's email is shown.
+                text: more.length > 0 ? `${more.length + 1} booked` : b.name ? (b.email ? `${b.name} · ${b.email}` : b.name) : "Booked",
+              },
+            ]
+          : []
+      ),
     });
     // Always present, even with no holds: a row that appears and disappears makes the timeline jump
     // under the cursor exactly when someone is watching a hold land.
@@ -372,7 +380,7 @@ export function LiveSchedule({
       {/* Observability: a rolling, real-time log of every hold, booking, and cancellation.
           deltat's event stream is a live tick, not a queryable history, so this starts at the
           moment the page connects; a durable log is the change-feed/cursor work. */}
-      <div className="flex flex-col gap-2">
+      <div className={opens === "example" ? "hidden" : "flex flex-col gap-2"}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">Activity</span>
           <div className="flex items-center gap-1">

@@ -64,9 +64,17 @@ function load(path: string): OpenHold[] {
   }
 }
 
-export function openOpenHolds(path: string, opts?: { now?: () => number }): OpenHolds {
+export function openOpenHolds(
+  path: string,
+  opts?: {
+    now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    canonicalAccount?: (account: string) => string;
+  }
+): OpenHolds {
   const now = opts?.now ?? Date.now;
-  const rows = new Map(load(path).map((h) => [h.holdId, h]));
+  const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
+  const rows = new Map(load(path).map((h) => [h.holdId, { ...h, account: h.account && canonicalAccount(h.account) }]));
 
   // Sibling then rename, so a crash mid-write cannot truncate the file. A write that fails (a full disk)
   // is not the caller's problem: what counts is in memory, and the file only spares people a restart.

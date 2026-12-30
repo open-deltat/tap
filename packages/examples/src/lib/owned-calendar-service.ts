@@ -26,7 +26,7 @@ import {
 
 // A small allow-list keeps currency the one stranger-supplied string that would otherwise bypass
 // display-text sanitization. Extend as real demand appears.
-const ALLOWED_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN", "CAD", "AUD"] as const;
+export const ALLOWED_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN", "CAD", "AUD"] as const;
 
 // The full round-trip for a calendar a signed-in user owns: create it, set and re-set its
 // availability (hours + slot length + price), read it back, cancel bookings on it, delete it.
@@ -81,6 +81,15 @@ export interface CalendarView {
 
 const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
 
+/** The currency a price is kept in, when the price and the currency are ones a calendar can have. */
+export function checkPrice(cents: number | null, currency = "EUR"): Outcome<{ currency: string }> {
+  if (cents !== null && (!Number.isInteger(cents) || cents < 0 || cents > MAX_PRICE_CENTS)) {
+    return { ok: false, error: `A price is from 0 to ${MAX_PRICE_CENTS / 100}, with at most two decimals.` };
+  }
+  const known = ALLOWED_CURRENCIES.find((c) => c === currency.toUpperCase());
+  return known ? { ok: true, value: { currency: known } } : { ok: false, error: `Currency must be one of ${ALLOWED_CURRENCIES.join(", ")}.` };
+}
+
 function validateName(raw: string): Outcome<string> {
   try {
     return { ok: true, value: normalizeBookableName(raw) };
@@ -116,6 +125,7 @@ export async function createOwnedCalendar(
     bookingMode?: BookingMode;
     display?: Display;
     notOpenYet?: NotOpenYet;
+    example?: boolean;
   }
 ): Promise<Outcome<{ id: string }>> {
   const name = validateName(input.name);
@@ -144,6 +154,7 @@ export async function createOwnedCalendar(
       bookingMode: input.bookingMode,
       display: input.display,
       notOpenYet: input.notOpenYet,
+      example: input.example,
     });
   const failed = (err: unknown): Outcome<{ id: string }> => {
     console.error("createOwnedCalendar failed:", err);
@@ -200,13 +211,9 @@ export async function saveAvailability(
   if (!ALLOWED_SLOT_MINUTES.includes(input.slotMinutes)) {
     return { ok: false, error: `Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.` };
   }
-  if (input.priceCents !== null && (!Number.isInteger(input.priceCents) || input.priceCents < 0 || input.priceCents > MAX_PRICE_CENTS)) {
-    return { ok: false, error: "That price is out of range." };
-  }
-  const currency = (input.currency ?? "EUR").toUpperCase();
-  if (!ALLOWED_CURRENCIES.includes(currency as (typeof ALLOWED_CURRENCIES)[number])) {
-    return { ok: false, error: `Currency must be one of ${ALLOWED_CURRENCIES.join(", ")}.` };
-  }
+  const priced = checkPrice(input.priceCents, input.currency);
+  if (!priced.ok) return priced;
+  const { currency } = priced.value;
 
   const problem = weekProblem(input.week);
   if (problem !== null) return { ok: false, error: problem };
@@ -403,9 +410,9 @@ export function setOwnedCalendarListing(
   deps: Pick<OwnedDeps, "registry">,
   input: { id: string; owner: string; listing: ListingInput | null }
 ): Outcome<BookableRecord> {
-  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
-    return { ok: false, error: "You do not own this calendar." };
-  }
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  if (!record) return { ok: false, error: "You do not own this calendar." };
+  if (record.example && input.listing) return { ok: false, error: "This calendar is an example that only you can see, so it cannot be in search." };
   const listing = input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
   if (!listing.ok) return listing;
   const updated = deps.registry.updateOwned(input.id, input.owner, { listing: listing.value });
@@ -493,7 +500,12 @@ async function tellCancelled(
  * `onlyIfFree` it is refused instead while somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
-  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar" | "paidFor">; details: BookingDetailsStore; mail: GuestNotes },
+  deps: OwnedDeps & {
+    payments: Pick<Purchases, "refundCalendar" | "paidFor">;
+    details: BookingDetailsStore;
+    meetings: Pick<MeetingService, "forgetCalendar">;
+    mail: GuestNotes;
+  },
   input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so no table is added while its calendar goes.
@@ -519,10 +531,11 @@ export async function deleteOwnedCalendar(
         await deleteIfThere(deps.dt, input.id);
         // Again, for someone whose card went through while the calendar was being deleted.
         await refundAll();
+        if (record.example) deps.meetings.forgetCalendar(input.id);
         deps.registry.unregisterOwned(input.id, input.owner);
-        // Copied by the thousand, and for people who never came here, so they don't wait for the daily sweep.
-        const copied = (await deps.details.forCalendars(ids)).filter((d) => d.source === "import");
-        await deps.details.erase({ bookingId: copied.map((d) => d.bookingId) });
+        // Copied by the thousand, and for people who never came here, or made up: these don't wait for the daily sweep.
+        const gone = (await deps.details.forCalendars(ids)).filter((d) => record.example || d.source === "import");
+        await deps.details.erase({ bookingId: gone.map((d) => d.bookingId) });
         return { ok: true, value: null };
       } finally {
         messages.forEach((m) => m.done());

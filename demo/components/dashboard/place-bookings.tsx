@@ -41,9 +41,15 @@ export function PlaceBookings({
   initialBookings,
   initialHolds,
   initialClosed,
+  initialTime,
+  initialTable,
   mailOn,
 }: {
   place: Place;
+  /** When the time to show first begins. Null shows what is on now. */
+  initialTime: number | null;
+  /** The name of the table that is open from the start. */
+  initialTable: string | undefined;
   initialBookings: LiveBooking[];
   initialHolds: HeldItem[];
   initialClosed: ClosedTime[];
@@ -54,10 +60,10 @@ export function PlaceBookings({
   const [bookings, setBookings] = useState(initialBookings);
   const [holds, setHolds] = useState(initialHolds);
   const [closed, setClosed] = useState(initialClosed);
-  const [dayOffset, setDayOffset] = useState(0);
+  const [dayOffset, setDayOffset] = useState(() => (initialTime === null ? 0 : offsetFromToday(Date.now(), timezone, dayKeyIn(initialTime, timezone))));
   const [mode, setMode] = useState<ViewMode>("day");
-  const [chosen, setChosen] = useState<number | null>(null);
-  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [chosen, setChosen] = useState(initialTime);
+  const [openItem, setOpenItem] = useState<string | null>(() => floor.items.find((i) => i.name === initialTable)?.id ?? null);
   const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
@@ -205,7 +211,7 @@ export function PlaceBookings({
               aria-label={isClosed(t) ? `${clock.format(t.start)}, closed` : undefined}
               onClick={() => setChosen(t.start)}
               className={cn(
-                "h-11 shrink-0 rounded-md border px-3 text-sm font-medium tabular-nums transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9",
+                "h-11 shrink-0 rounded-md border px-2 text-sm sm:px-3 font-medium tabular-nums transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9",
                 isClosed(t) && "line-through",
                 t === time ? "border-dt-ink bg-dt-ink text-dt-on-ink" : "border-dt-line-strong text-dt-ink hover:bg-dt-sunken"
               )}

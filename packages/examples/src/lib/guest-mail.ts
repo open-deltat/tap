@@ -108,6 +108,8 @@ type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | 
 export interface GuestNote extends Happening {
   /** Who answers for the calendar, or null for one without an owner. */
   readonly calendarOwner: string | null;
+  /** On an example calendar: nobody hears anything, whatever address was typed. */
+  readonly example?: boolean;
   /** Null when they left no address, or when it was they who cancelled. `account` is the one that booked. */
   readonly guest: { readonly email: string; readonly account: string | null; readonly refunded: boolean } | null;
   /** Null when there is no owner, or when it was the owner's own doing. */
@@ -118,7 +120,7 @@ export interface GuestNote extends Happening {
 export function aboutCalendars(
   registry: Pick<BookableRegistry, "get" | "ownerOf">,
   calendarIds: readonly string[]
-): Pick<GuestNote, "calendarIds" | "timezone" | "title" | "pageId" | "calendarOwner"> {
+): Pick<GuestNote, "calendarIds" | "timezone" | "title" | "pageId" | "calendarOwner" | "example"> {
   const [first = ""] = calendarIds;
   const record = registry.get(first);
   return {
@@ -127,6 +129,7 @@ export function aboutCalendars(
     title: nameTogether(registry, calendarIds),
     pageId: record?.partOf ?? first,
     calendarOwner: registry.ownerOf(first) ?? null,
+    example: record?.example ?? false,
   };
 }
 
@@ -139,7 +142,7 @@ export interface GuestNotes {
   /** Whether messages go out at all here, so that a screen can say so. */
   readonly on: boolean;
   /** Asked before this account (null for none) books, so that a screen can say when no email will come. */
-  reach(about: Pick<GuestNote, "calendarOwner" | "pageId">, account: string | null): MailReach;
+  reach(about: Pick<GuestNote, "calendarOwner" | "pageId" | "example">, account: string | null): MailReach;
   /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
 }
@@ -218,6 +221,24 @@ const Stored = z.object({
   used: z.record(z.string(), z.object({ since: z.number(), count: z.number() })).default({}),
 });
 type Stored = z.infer<typeof Stored>;
+
+/**
+ * What is stored, with the ids its people have now. Two rows of one person become one, and what they
+ * chose or confirmed wins over what every new account starts with. The daily counts in `used` keep the
+ * old ids, so they start over once.
+ */
+function withAccounts(stored: Stored, canonicalAccount: (account: string) => string): Stored {
+  const one = (rows: readonly Account[]): Account => ({
+    email: rows.findLast((a) => a.email !== NEW_ACCOUNT.email)?.email ?? NEW_ACCOUNT.email,
+    when: rows.findLast((a) => a.when !== NEW_ACCOUNT.when)?.when ?? NEW_ACCOUNT.when,
+  });
+  const people = Map.groupBy(Object.entries(stored.accounts), ([account]) => canonicalAccount(account));
+  return {
+    ...stored,
+    rows: stored.rows.map((r) => (r.reader.who === "owner" ? { ...r, reader: { ...r.reader, owner: canonicalAccount(r.reader.owner) } } : r)),
+    accounts: Object.fromEntries([...people].map(([account, rows]) => [account, one(rows.map(([, a]) => a))])),
+  };
+}
 
 type Text = Pick<Mail, "subject" | "text" | "calendarFile">;
 const asText = (paragraphs: readonly (string | false)[]) => `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`;
@@ -344,15 +365,17 @@ export function openGuestMail(
     /** The address an account was made with, on a site that signs people in by itself and checks none. */
     readonly typedAddressOf?: (account: string) => string | null;
     readonly now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    readonly canonicalAccount?: (account: string) => string;
   }
 ): GuestMail {
-  const { server, dt, site, typedAddressOf = () => null } = deps;
+  const { server, dt, site, typedAddressOf = () => null, canonicalAccount = (account) => account } = deps;
   const now = deps.now ?? Date.now;
   const load = (): Stored => {
     const empty = { rows: [], sent: [], accounts: {}, used: {} };
     if (!existsSync(path)) return empty;
     try {
-      return Stored.parse(JSON.parse(readFileSync(path, "utf-8")));
+      return withAccounts(Stored.parse(JSON.parse(readFileSync(path, "utf-8"))), canonicalAccount);
     } catch {
       // Put aside, because a site that takes no bookings is worse than messages that wait for a person.
       renameSync(path, `${path}.unreadable`);
@@ -511,9 +534,12 @@ export function openGuestMail(
 
   return {
     on: true,
-    reach: (about, account) =>
-      haveRoom(typedLimits({ kind: "booked", ...about }, account)) ? { kind: "any" } : { kind: "only", email: account === null ? null : accountOf(account).email },
-    begin({ guest, owner, ...about }) {
+    reach({ example, ...about }, account) {
+      if (example) return noGuestNotes.reach();
+      return haveRoom(typedLimits({ kind: "booked", ...about }, account)) ? { kind: "any" } : { kind: "only", email: account === null ? null : accountOf(account).email };
+    },
+    begin({ guest, owner, example, ...about }) {
+      if (example) return noGuestNotes.begin();
       const { calendarOwner, ...what } = about;
       const [guestId, ownerId] = [`${what.kind}:${what.label}`, `owner:${what.kind}:${what.label}`];
       const fresh = { ...what, createdAt: now(), refusals: 0, copies: 0 };

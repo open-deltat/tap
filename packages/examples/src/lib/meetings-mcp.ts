@@ -152,7 +152,7 @@ export function createMeetingsMcpServer(
       const end = instant(to);
       if (!start.ok) return refused(start.error);
       if (!end.ok) return refused(end.error);
-      const free = await service.freeTimes({ calendarId: calendar_id, start: start.value, end: end.value });
+      const free = await service.freeTimes({ calendarId: calendar_id, start: start.value, end: end.value, viewer: caller.principalId });
       if (!free.ok) return refused(free.error);
       const { record, slots } = free.value;
       return ok({

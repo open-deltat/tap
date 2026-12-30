@@ -1,7 +1,7 @@
 import type { ImportAnswer, ImportAsk } from "@open-deltat/examples/lib/import/import-request";
 
-/** The old calendar, as the owner gave it to this page. It is sent along with every step. */
-export type OldCalendar = { readonly kind: "file"; readonly file: File } | { readonly kind: "link"; readonly url: string };
+/** The old calendar, as the owner gave it to this page, or the made-up one. It is sent along with every step. */
+export type OldCalendar = { readonly kind: "file" | "example"; readonly file: File } | { readonly kind: "link"; readonly url: string };
 
 export const FILE_TYPES = ".ics,.ical,.csv,.zip,text/calendar,text/csv,application/zip";
 
@@ -14,8 +14,8 @@ export const NO_ANSWER = "We could not reach the server. Check your connection a
 export async function send<D extends Did>(from: OldCalendar | null, ask: ImportAsk & { do: D }): Promise<Answer<D>> {
   const body = new FormData();
   body.set("ask", JSON.stringify(ask));
-  if (from?.kind === "file") body.set("file", from.file);
-  else if (from?.kind === "link") body.set("link", from.url);
+  if (from?.kind === "link") body.set("link", from.url);
+  else if (from) body.set("file", from.file);
   try {
     const answer = (await (await fetch("/api/import", { method: "POST", body })).json()) as ImportAnswer;
     if (!answer.ok) return answer;

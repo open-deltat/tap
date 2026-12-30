@@ -1,6 +1,6 @@
 import { ulid } from "ulid";
 import { counterOffer, type DeltaT } from "@open-deltat/client";
-import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
+import { isOwnersOnly, normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
@@ -16,8 +16,7 @@ import type { Slot } from "./slots";
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
 // The server actions are a thin edge on top that supplies the live deltat and registry and applies
-// rate limiting. Creating a bookable is not here: calendars are created only through the hosted MCP
-// (my-calendars.ts).
+// rate limiting. Creating a calendar is not here but in my-calendars.ts.
 
 export interface BookableDeps {
   dt: DeltaT;
@@ -151,8 +150,7 @@ export function needsAccount(record: Pick<BookableRecord, "requireLoginToBook" |
 
 /**
  * Whether placing a hold here needs an account the caller does not have. Reading the schedule is
- * always public; booking can require sign-in. Every hold path asks this, including the /ws bridge,
- * which cannot see the site session and so always asks as signed out.
+ * always public; booking can require sign-in. Every hold path asks this.
  */
 export function holdNeedsSignIn(
   record: Pick<BookableRecord, "requireLoginToBook" | "priceCents"> | undefined,
@@ -164,9 +162,9 @@ export function holdNeedsSignIn(
 /** A calendar brought over from elsewhere, whose old one still takes the bookings (lib/import). */
 export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is still moving over from another one. Book the way you did before.";
 
-/** Until it opens, such a calendar exists only for its owner. Everybody else gets the answer for an id there is nothing by. */
-export const isHiddenFrom = (registry: Pick<BookableRegistry, "ownerOf">, { id, notOpenYet }: Pick<BookableRecord, "id" | "notOpenYet">, account: string | null): boolean =>
-  notOpenYet !== null && !ownsAll(registry, [id], account);
+/** Until it opens, such a calendar exists only for its owner, and an example always does. Everybody else gets the answer for an id there is nothing by. */
+export const isHiddenFrom = (registry: Pick<BookableRegistry, "ownerOf">, record: Pick<BookableRecord, "id" | "notOpenYet" | "example">, account: string | null): boolean =>
+  isOwnersOnly(record) && !ownsAll(registry, [record.id], account);
 
 /** The code the booking page turns into a sign-in button (booker-refusal.ts). */
 export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;

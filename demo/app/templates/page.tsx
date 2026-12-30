@@ -5,6 +5,7 @@ import { CodeBlock } from "@/components/tools/code-block";
 import { calendarGuide, type ExampleGuide } from "@open-deltat/examples/lib/calendar-guide";
 import type { ExampleId } from "@open-deltat/examples/config";
 import { enabledExamples } from "@open-deltat/examples/manifest";
+import { startingPoints, type StartId } from "@open-deltat/examples/lib/starting-points";
 import { pageMetadata, collectionPageLd } from "@/lib/seo";
 import { toolByHref } from "@/lib/tools/registry";
 
@@ -24,11 +25,12 @@ const CAN_BUILD: Record<ExampleGuide["mcp_can_build"], string> = {
 };
 
 const LINK = "text-dt-accent-ink underline decoration-dt-accent/40 underline-offset-4";
+const ACTION = `${LINK} inline-flex min-h-11 items-center gap-1 text-[15px]`;
 const CARD = "scroll-mt-20 rounded-3xl border border-dt-line bg-dt-surface p-5 shadow-dt-surface sm:p-7";
 const LABEL = "mt-5 text-[12.5px] font-medium uppercase tracking-wide text-dt-ink-3";
 const BODY = "mt-1.5 max-w-[68ch] text-[15px] leading-relaxed text-dt-ink-2";
 
-function TemplateCard({ guide, hasDemo }: { guide: ExampleGuide; hasDemo: boolean }) {
+function TemplateCard({ guide, hasDemo, startable }: { guide: ExampleGuide; hasDemo: boolean; startable: boolean }) {
   return (
     <article id={guide.example} className={CARD}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -66,17 +68,19 @@ function TemplateCard({ guide, hasDemo }: { guide: ExampleGuide; hasDemo: boolea
         </details>
       ) : null}
 
-      {hasDemo ? (
-        <Link
-          href={`/demos/${guide.example}`}
-          data-umami-event="tool-templates-app"
-          data-umami-event-from={guide.example}
-          className={`${LINK} mt-5 inline-flex items-center gap-1 text-[15px]`}
-        >
-          Open the live demo
-          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
-        </Link>
-      ) : null}
+      <div className="mt-3 flex flex-wrap items-center gap-x-6">
+        {startable ? (
+          <Link href={`/new?from=${guide.example}`} data-umami-event="tool-templates-start" data-umami-event-from={guide.example} className={ACTION}>
+            Create a calendar like this
+          </Link>
+        ) : null}
+        {hasDemo ? (
+          <Link href={`/demos/${guide.example}`} data-umami-event="tool-templates-app" data-umami-event-from={guide.example} className={ACTION}>
+            Open the live demo
+            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+          </Link>
+        ) : null}
+      </div>
     </article>
   );
 }
@@ -84,6 +88,7 @@ function TemplateCard({ guide, hasDemo }: { guide: ExampleGuide; hasDemo: boolea
 export default function TemplatesPage() {
   const guide = calendarGuide();
   const enabled = new Set(enabledExamples().map((e) => e.id));
+  const startable = new Set<StartId>(startingPoints().map((p) => p.id));
   const cards = ORDER.flatMap((id) => {
     const found = guide.examples.find((g) => g.example === id);
     return found ? [found] : [];
@@ -126,7 +131,7 @@ export default function TemplatesPage() {
 
       <div className="mt-10 grid gap-5 sm:mt-14">
         {cards.map((c) => (
-          <TemplateCard key={c.example} guide={c} hasDemo={enabled.has(c.example)} />
+          <TemplateCard key={c.example} guide={c} hasDemo={enabled.has(c.example)} startable={startable.has(c.example)} />
         ))}
 
         <article id={TEAM_ID} className={CARD}>

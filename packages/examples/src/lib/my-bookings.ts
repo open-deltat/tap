@@ -39,6 +39,8 @@ export interface MyBooking {
   readonly source: BookingSource;
   /** What was paid by card and comes back when it is cancelled, or null. */
   readonly paid: { readonly amountCents: number; readonly currency: string } | null;
+  /** It is in the made-up business the account opened. */
+  readonly example: boolean;
 }
 
 /** The account's bookings that have not ended, soonest first. */
@@ -70,6 +72,7 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
           started: b.start <= now,
           source: details.source,
           paid: deps.payments.paidFor(b.id),
+          example: record.example,
         },
       ];
     })
