@@ -315,10 +315,14 @@ describe("what a sign-in store does when it is full", () => {
 
   test("anybody can register assistants, and only the ones nobody let in make room for the next", async () => {
     const clock = { at: Date.now() };
-    const store = openOidcStore(join(dir, "clients.json"), always, () => clock.at);
+    const client = (id: string) => ({ client_id: id, client_id_issued_at: Math.floor(clock.at / 1000) });
+    const path = join(dir, "clients.json");
+    // Written at once: two thousand registrations write the file two thousand times.
+    const rows = Array.from({ length: MAX_CLIENTS }, (_, i) => [`Client:${createHash("sha256").update(`c${i}`).digest("base64url")}`, { payload: client(`c${i}`), until: null }]);
+    writeFileSync(path, JSON.stringify({ version: 1, rows }));
+    const store = openOidcStore(path, always, () => clock.at);
     const clients = store("Client");
-    const add = (id: string) => clients.upsert(id, { client_id: id, client_id_issued_at: Math.floor(clock.at / 1000) }, 0);
-    for (let i = 0; i < MAX_CLIENTS; i++) await add(`c${i}`);
+    const add = (id: string) => clients.upsert(id, client(id), 0);
     await store("Grant").upsert("yes", { clientId: "c0" }, 90 * 86_400);
     await add("one more");
     const there = async (id: string) => (await clients.find(id)) !== undefined;
