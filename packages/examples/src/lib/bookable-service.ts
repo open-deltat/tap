@@ -151,8 +151,7 @@ export function needsAccount(record: Pick<BookableRecord, "requireLoginToBook" |
 
 /**
  * Whether placing a hold here needs an account the caller does not have. Reading the schedule is
- * always public; booking can require sign-in. Every hold path asks this, including the /ws bridge,
- * which cannot see the site session and so always asks as signed out.
+ * always public; booking can require sign-in. Every hold path asks this.
  */
 export function holdNeedsSignIn(
   record: Pick<BookableRecord, "requireLoginToBook" | "priceCents"> | undefined,
