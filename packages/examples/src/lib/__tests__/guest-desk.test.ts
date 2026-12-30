@@ -66,6 +66,15 @@ describe("what a guest sees", () => {
     expect(await ask({ kind: "calendar", id: ulid() })).toBeNull();
   });
 
+  test("a calendar that is still moving over from an old one is not there, and nobody can hold it", async () => {
+    const { add, ask, hold } = setup();
+    const id = add(true, { underName: true, notOpenYet: "old calendar" });
+    expect(await ask({ kind: "home" })).toMatchObject({ places: [] });
+    expect(await ask({ kind: "calendar", id })).toBeNull();
+    expect(await ask({ kind: "open", id })).toMatchObject({ spans: [] });
+    expect(await hold(id, 0)).toMatchObject({ ok: false });
+  });
+
   test("nothing about the owner, their settings or other people is in an answer", async () => {
     const { add, ask, held, book } = setup();
     const id = add(true);

@@ -129,6 +129,15 @@ describe("the calendars under the name", () => {
     expect(accounts.calendar(ANN, "table-1")?.id).toBe("table-1");
   });
 
+  test("one that is still moving over from an old calendar is not there until it is open", () => {
+    const { accounts, registry } = setup();
+    registry.updateOwned("ann-court", ANN, { notOpenYet: "old calendar" });
+    expect(accounts.places(ANN)).toEqual([]);
+    expect(accounts.calendar(ANN, "ann-court")).toBeNull();
+    registry.updateOwned("ann-court", ANN, { notOpenYet: null });
+    expect(accounts.places(ANN)).toHaveLength(1);
+  });
+
   test("nothing but yes or no is kept, and what is so already is not written again", () => {
     const { accounts, registry } = setup();
     for (const shown of ["x".repeat(900_000), 1, null, { yes: true }]) expect(accounts.show(ANN, "ann-private", shown).ok).toBe(false);

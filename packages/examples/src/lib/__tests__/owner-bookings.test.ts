@@ -57,6 +57,7 @@ describe("who booked on my calendars", () => {
           end: T + HOUR,
           who: { name: "Anna", email: "anna@example.com", note: "By the window", legacy: false, guestUntold: false },
           source: "web",
+          shares: false,
         },
       ],
       total: 1,
@@ -122,8 +123,8 @@ describe("cancelling one of them", () => {
     const place = await restaurant(f, 3);
     const group = await Promise.all(place.tables.map((t) => f.book(t, T, "ref_group")));
     const quiet = await f.book("cal1", T, "ref_quiet", { email: null });
-    expect(await f.calendars.cancelBooking(OWNER, place.id, group[1] ?? "")).toEqual({ ok: true, value: { guestIsMailed: true, refunded: false } });
-    expect(await f.calendars.cancelBooking(OWNER, "cal1", quiet)).toEqual({ ok: true, value: { guestIsMailed: false, refunded: false } });
+    expect(await f.calendars.cancelBooking(OWNER, place.id, group[1] ?? "")).toEqual({ ok: true, value: { guestIsMailed: true, refunded: false, stillTaken: [] } });
+    expect(await f.calendars.cancelBooking(OWNER, "cal1", quiet)).toEqual({ ok: true, value: { guestIsMailed: false, refunded: false, stillTaken: [] } });
     expect((await f.list(OWNER)).total).toBe(0);
     expect(await f.details.forAccount(ANNA)).toEqual([]);
     await f.mail.run();

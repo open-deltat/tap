@@ -29,6 +29,7 @@ import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
 interface OpenTime {
   byDay: ReadonlyMap<DayKey, Slot[]>;
   horizonDays: number;
+  lastDay: DayKey;
 }
 
 export function AppointmentsBooker({
@@ -51,7 +52,6 @@ export function AppointmentsBooker({
   /** The short name whose page this is on. */
   under?: string;
 }) {
-  const slotMs = record.slotMinutes * 60_000;
   const [open, setOpen] = useState<OpenTime | null>(null);
   const [day, setDay] = useState<DayKey | null>(null);
   const [month, setMonth] = useState<Date>(() => new Date());
@@ -70,25 +70,26 @@ export function AppointmentsBooker({
   // first day with a free slot, not on a closed today. Later reads keep the visitor's day.
   const requestedDay = useSearchParams().get("day");
   const placed = useRef(false);
-  const load = useCallback(async () => {
-    setLoadFailed(false);
-    try {
-      const read = await getPublicOpenTime(record.id);
-      const now = Date.now();
-      const byDay = slotsByDay(record, read, now);
-      setOpen({ byDay, horizonDays: read.horizonDays });
-      if (!placed.current) {
-        placed.current = true;
-        const first = openingDay(byDay, dayKeyIn(now, tz), requestedDay);
-        setDay(first);
-        if (first) setMonth(pickerDateOf(first));
-      }
-    } catch {
-      // A stranger's first impression must never be a spinner that never resolves; say what happened
-      // and give them the one action that helps.
-      setLoadFailed(true);
-    }
-  }, [record, tz, requestedDay]);
+  const load = useCallback(
+    () =>
+      getPublicOpenTime(record.id)
+        .then((read) => {
+          const now = Date.now();
+          const byDay = slotsByDay(record, read, now);
+          setLoadFailed(false);
+          setOpen({ byDay, horizonDays: read.horizonDays, lastDay: dayKeyIn(now + read.horizonDays * 86_400_000, tz) });
+          if (!placed.current) {
+            placed.current = true;
+            const first = openingDay(byDay, dayKeyIn(now, tz), requestedDay);
+            setDay(first);
+            if (first) setMonth(pickerDateOf(first));
+          }
+        })
+        // A stranger's first impression must never be a spinner that never resolves; say what happened
+        // and give them the one action that helps.
+        .catch(() => setLoadFailed(true)),
+    [record, tz, requestedDay]
+  );
 
   useEffect(() => {
     void load();
@@ -127,7 +128,7 @@ export function AppointmentsBooker({
             onMonthChange={setMonth}
             today={today}
             startMonth={today}
-            endMonth={open ? pickerDateOf(dayKeyIn(Date.now() + open.horizonDays * 86_400_000, tz)) : undefined}
+            endMonth={open ? pickerDateOf(open.lastDay) : undefined}
             // A day is bookable only when the read has a slot on it. Before the first read, none is.
             disabled={(d) => !open?.byDay.has(keyOfPickerDate(d))}
             className="bg-transparent p-0"
@@ -198,7 +199,14 @@ export function AppointmentsBooker({
             <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-6 text-center">
               <TriangleAlert className="text-muted-foreground size-5" />
               <p className="text-sm">Could not load times for this day.</p>
-              <Button variant="outline" size="sm" onClick={() => void hold.refresh()}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setLoadFailed(false);
+                  void hold.refresh();
+                }}
+              >
                 Try again
               </Button>
             </div>

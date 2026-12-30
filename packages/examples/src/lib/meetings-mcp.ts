@@ -15,6 +15,8 @@ import type { AccountNames } from "./account-names";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerNameTools } from "./names-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
+import type { ImportService } from "./import/import-service";
+import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
 import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
@@ -113,6 +115,7 @@ export function createMeetingsMcpServer(
   calendars: MyCalendarsService,
   search: CalendarSearch,
   direct: DirectBookings,
+  imports: ImportService,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null,
   names?: AccountNames
@@ -121,7 +124,7 @@ export function createMeetingsMcpServer(
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
   refuseUnknownFields(server);
@@ -134,6 +137,7 @@ export function createMeetingsMcpServer(
   registerCalendarTools(server, calendars, askedOnce);
   registerBookingPassTools(server, passes, askedOnce);
   registerSearchTool(server, search, bookingBase);
+  registerImportTools(server, imports, askedOnce, bookingBase);
   registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
   if (names?.on()) registerNameTools(server, names, caller.principalId);

@@ -9,17 +9,18 @@ import { accountNames } from "@open-deltat/examples/lib/names-live";
 import { ownName } from "@open-deltat/examples/lib/own-name";
 import { AccountName } from "@/components/names/account-name";
 import { OwnName } from "@/components/names/own-name";
-import { DashboardHeader }from "@/components/dashboard/dashboard-header";
+import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
+import { BringOver } from "@/components/dashboard/bring-over";
 import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
 
-// The signed-in home: your calendars, and how to have your agent create one. Calendars are created
-// only through the hosted MCP, never here. Only reachable when logged in: a genuinely signed-out
-// visitor is sent straight to sign-in, while a present-but-unverifiable session shows a prompt
-// (never a loop).
+// The signed-in home: your calendars, bringing one over from elsewhere, and how to have your agent
+// create one. A calendar from nothing is created only through the hosted MCP, never here. Only
+// reachable when logged in: a genuinely signed-out visitor is sent straight to sign-in, while a
+// present-but-unverifiable session shows a prompt (never a loop).
 
 export const metadata = { title: "Dashboard" };
 
@@ -40,16 +41,16 @@ export default async function DashboardPage({
   const mine = await myBookables();
   const calendars: CalendarRow[] = await Promise.all(
     mine.map(async (b) => {
-      if (b.bookingMode !== "request") return { id: b.id, name: b.name, timezone: b.timezone, waiting: null };
+      const row = { id: b.id, name: b.name, timezone: b.timezone, open: b.notOpenYet === null };
+      if (b.bookingMode !== "request") return { ...row, waiting: null };
       const inbox = await calendarMeetingRequests(b.id);
-      return { id: b.id, name: b.name, timezone: b.timezone, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };
+      return { ...row, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };
     })
   );
 
-  const person = await getSessionPrincipal();
+  const [mail, person] = await Promise.all([myOwnerMail(), getSessionPrincipal()]);
   const name = person && maySetUpCalendars(person.principalId) ? ownName() : null;
   const [before = "", after = ""] = (nameAddress("NAME").split("://")[1] ?? "").split("NAME");
-  const mail = await myOwnerMail();
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
 
@@ -80,6 +81,7 @@ export default async function DashboardPage({
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}
+      {person && maySetUpCalendars(person.principalId) ? <BringOver /> : null}
       <ConnectAgent />
     </main>
   );

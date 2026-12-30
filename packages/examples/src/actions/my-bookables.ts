@@ -26,7 +26,7 @@ import { getSessionPrincipal } from "../lib/auth-session";
 // the principal, so the dashboard lists your calendars and nothing depends on keeping a link.
 //
 // There is deliberately no create here. Calendars are created only through the hosted MCP
-// (lib/my-calendars.ts, create_calendar); the website shows them. An action is callable by anyone
+// (lib/my-calendars.ts, create_calendar), or brought over from elsewhere (/api/import). An action is callable by anyone
 // who can post to the site, so leaving one here would keep a create path open whatever the UI shows.
 
 // Saving availability expands a week into rules; cap it so a script cannot hammer replaceOpenHours.

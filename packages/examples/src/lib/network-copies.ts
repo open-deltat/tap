@@ -95,7 +95,7 @@ export function createNetworkCopies(deps: { servers: readonly string[]; fetchPub
     const kept = (trouble: Trouble): ServerState => ({ ...before, trouble, shown: before.shown.filter((c) => c.listing.expires > now()) });
     const got = await deps.fetchPublic(`${address}${LISTINGS_PATH}`, { maxBytes: MAX_DOCUMENT_BYTES, ms: DOCUMENT_MS });
     if (!got.ok) return kept(got.why);
-    const document = await readDocument(got.body, address, now());
+    const document = await readDocument(new TextDecoder().decode(got.body), address, now());
     if (!document) return kept("unreadable");
     return { address, name: document.name, assistants: document.assistants, refused: document.refused, readAt: now(), trouble: null, ...(await backed(document)) };
   }

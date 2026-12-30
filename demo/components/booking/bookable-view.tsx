@@ -4,6 +4,7 @@ import type { Display } from "@open-deltat/examples/lib/calendar-displays";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { AppointmentsView } from "@/components/booking/appointments-view";
+import { NotOpenYet } from "@/components/booking/not-open-yet";
 import { PlaceView } from "@/components/booking/place-view";
 import { SeenElsewhere } from "@/components/booking/seen-elsewhere";
 
@@ -17,6 +18,8 @@ const VIEWS: Record<Display, (props: { record: BookableRecord; under?: string })
 export async function BookableView({ record, seen, under }: { record: BookableRecord; seen?: string; under?: string }) {
   // The link of one table or seat opens the whole place, with that one picked out.
   const place = record.partOf === null ? record : await getPublicBookable(record.partOf);
+  const { name, notOpenYet } = place ?? record;
+  if (notOpenYet) return <NotOpenYet name={name} />;
   if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} under={under} />;
   const View = VIEWS[record.display];
   return (

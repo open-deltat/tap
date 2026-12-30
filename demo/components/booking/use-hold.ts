@@ -34,6 +34,8 @@ export interface Held extends Wanted {
 
 export type Hold = ReturnType<typeof useHold>;
 
+const secondsUntil = (at: number): number => Math.max(0, Math.ceil((at - Date.now()) / 1000));
+
 export function useHold({
   pageId,
   prefill,
@@ -53,7 +55,7 @@ export function useHold({
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
   /** They booked, and nobody can say yet whether it worked. Until that is known the page claims neither. */
   const [unclear, setUnclear] = useState(false);
-  /** Seconds left on the current hold, so the visitor can see their time running out. */
+  /** Seconds left on the current hold, so the visitor can see their time running out. Only of use while there is one. */
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [name, setName] = useState(prefill.name);
   /** Optional. Kept app-side for the owner (booking-details), never in deltat, never shown publicly. */
@@ -112,12 +114,9 @@ export function useHold({
   // hold, so this only catches the UI up: forget the id (releasing it would be a wasted call) and
   // reload so the slot reappears for whoever wants it next.
   useEffect(() => {
-    if (!held || unclear) {
-      setSecondsLeft(0);
-      return;
-    }
+    if (!held || unclear) return;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((held.expiresAt - Date.now()) / 1000));
+      const remaining = secondsUntil(held.expiresAt);
       setSecondsLeft(remaining);
       if (remaining === 0) {
         dropHold();
@@ -127,7 +126,6 @@ export function useHold({
         void refresh();
       }
     };
-    tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [held, unclear, dropHold, refresh, resetForm]);
@@ -201,6 +199,7 @@ export function useHold({
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
+      setSecondsLeft(secondsUntil(expiresAt));
       setHeld({ ...wanted, holdId, expiresAt, mail, before: null });
     });
   };

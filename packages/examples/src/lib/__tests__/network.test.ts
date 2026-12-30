@@ -39,10 +39,11 @@ function network(pages: Record<string, string | null>) {
   const fetchPublic: PublicFetch = async (address) => {
     asked.push(address);
     const body = pages[address];
-    return typeof body === "string" ? { ok: true, url: new URL(address), body } : { ok: false, why: "down" };
+    return typeof body === "string" ? page(address, body) : { ok: false, why: "down" };
   };
   return { pages, asked, fetchPublic };
 }
+const page = (address: string, body: string) => ({ ok: true, url: new URL(address), body: new TextEncoder().encode(body) }) as const;
 const link = (href: string, rel = "") => `<nav><a class="b" href="${href}" ${rel && `rel="${rel}"`}>Book</a></nav>`;
 
 async function shown(listings: readonly NetworkListing[], website: string | null, change: Partial<ListingsDocument> = {}) {
@@ -199,7 +200,7 @@ describe("an invented owner with a real club's name", () => {
 
   test("a website that forwards to another name speaks for nobody", async () => {
     const fetchPublic: PublicFetch = async (address) =>
-      address === CLUB ? { ok: true, url: new URL("https://parked.example/"), body: link(`${BOOK}/b/court1`) } : { ok: true, url: new URL(address), body: await documentOf([listing()]) };
+      address === CLUB ? page("https://parked.example/", link(`${BOOK}/b/court1`)) : page(address, await documentOf([listing()]));
     const copies = createNetworkCopies({ servers: [BOOK], fetchPublic, now: () => NOW });
     await copies.refresh();
     expect(copies.states()[0]).toMatchObject({ shown: [], withheld: [{ website: CLUB, listings: 1, why: "no link" }] });
@@ -265,7 +266,7 @@ describe("servers that are slow, down or huge", () => {
     const good = await documentOf([listing()]);
     const fetchPublic: PublicFetch = async (address) => {
       if (address.startsWith("https://slow")) return new Promise(() => {});
-      return { ok: true, url: new URL(address), body: address === CLUB ? link(`${BOOK}/b/court1`) : good };
+      return page(address, address === CLUB ? link(`${BOOK}/b/court1`) : good);
     };
     const copies = createNetworkCopies({ servers: ["https://slow.example", BOOK], fetchPublic, now: () => NOW });
     void copies.refresh();

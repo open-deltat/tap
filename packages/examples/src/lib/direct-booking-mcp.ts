@@ -36,7 +36,7 @@ export function registerDirectBookingTools(
       inputSchema: { calendar_id: z.string().max(64), day: z.iso.date().describe("YYYY-MM-DD, by the calendar's clock") },
     },
     async ({ calendar_id, day }) => {
-      const found = await direct.free(calendar_id, day);
+      const found = await direct.free(caller.principalId, calendar_id, day);
       if (!found.ok) return refused(found.error);
       const { calendar, times } = found.value;
       const price = (cents: number | null) => (cents ? formatMoney(cents, calendar.currency) : "free");

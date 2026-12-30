@@ -45,6 +45,8 @@ const recordAt = (name: string, { id, floor, name: called, slotMinutes, timezone
   ...{ id: farId(name, id), name: called, slotMinutes, timezone, priceCents, currency, week },
   floor: floor && floorAt(name, floor),
   createdAt: 0,
+  // Their server names no calendar before it is open (guest-desk.ts).
+  notOpenYet: null,
   requireLoginToBook: true,
   bookingMode: "instant",
   display: DEFAULT_DISPLAY,

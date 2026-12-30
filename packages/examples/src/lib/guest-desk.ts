@@ -54,7 +54,8 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
   function calendar(id: string): AnswerTo<"calendar"> {
     const asked = registry.get(id);
     const record = asked?.partOf ? registry.get(asked.partOf) : asked;
-    if (!asked || !record) return null;
+    // One that is not open yet exists only for its owner (getPublicBookable).
+    if (!asked || !record || record.notOpenYet) return null;
     const { name, slotMinutes, timezone, priceCents, currency, week, floor } = record;
     return { id: record.id, pickedId: asked.partOf ? id : null, name, slotMinutes, timezone, priceCents, currency, week, floor, through: through(record) };
   }
