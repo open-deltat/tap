@@ -3,6 +3,9 @@ import { createBookingPassService } from "../booking-pass-service";
 import { createRateLimiter } from "../rate-limit";
 import type { Notifier } from "../notify";
 import { createMyCalendars } from "../my-calendars";
+import { createImportService } from "../import/import-service";
+import { openImports } from "../import/imports";
+import { openUnderway } from "../import/underway";
 import { BEN, MIN, OWNER, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 /** The public origin the fixtures' booking links are built from. */
@@ -44,6 +47,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     payments: meetings.payments,
     meetings: meetings.service,
     cancelling: meetings.cancelling,
+    stillTaken: meetings.stillTaken,
     details: meetings.details,
     mail: meetings.mail,
     now: () => meetings.clock.now,
@@ -54,5 +58,19 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     if (!made.ok) throw new Error(made.error);
     return made.value;
   };
-  return { ...meetings, passes, calendars, store, storePath, mint };
+  const imports = createImportService({
+    dt: meetings.dt,
+    registry: meetings.registry,
+    details: meetings.details,
+    stillTaken: meetings.stillTaken,
+    calendars,
+    payments: meetings.payments,
+    mail: meetings.mail,
+    imports: openImports(tmpPath(`imports_${crypto.randomUUID()}`)),
+    underway: openUnderway(tmpPath(`underway_${crypto.randomUUID()}`)),
+    limiter: createRateLimiter({ limit: 1_000, windowMs: 3_600_000 }),
+    fetchPublic: async () => ({ ok: false, why: "down" }),
+    now: () => meetings.clock.now,
+  });
+  return { ...meetings, passes, calendars, imports, store, storePath, mint };
 }

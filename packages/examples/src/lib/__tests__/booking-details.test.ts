@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
+import { mkdirSync, rmdirSync } from "node:fs";
+import { join } from "node:path";
+import { DetailsFull, isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
+import { temporaryName } from "../temporary-name";
 import { tmpPath } from "./meeting-fixtures";
 
 // deltat holds time only. Who booked (name, email, note) is app data keyed by the kernel booking id,
@@ -56,6 +59,44 @@ describe("the booking-details store", () => {
     expect(await stored()).toEqual([row(), cleo]);
   });
 
+  test("rows of a newer version stay through every other write, whatever shape they have", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = { ...row({ bookingId: "n1", createdAt: 1 }), source: "from_the_future" };
+    const strange = [newer, { ...newer, name: "The same booking" }, { bookingId: 7, email: ["anna@example.com"] }, "a line", null];
+    const old = { ...row({ bookingId: "old", createdAt: 1 }), oldEntry: { label: "ref_1", start: 1, end: 2, wholeDay: false, places: 1, lacks: [] } };
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [...strange, old, row({ bookingId: "b2", createdAt: 1 })] }));
+    const stored = async () => (await Bun.file(path).json()).rows;
+
+    const [store, other] = [openBookingDetailsStore(path, { now: () => NOW }), openBookingDetailsStore(path, { now: () => NOW })];
+    await store.put(row());
+    await other.put(row({ name: "Changed" }));
+    expect(await store.erase({ bookingId: ["b1"] })).toBe(1);
+    expect(await other.sweep(async () => new Set())).toBe(2);
+    expect(await stored()).toEqual(strange);
+    expect([await store.forAccount("https://issuer.test#anna"), await store.oldEntries(), await store.forCalendars(["cal1"])]).toEqual([[], [], []]);
+    expect(await store.erase({ bookingId: ["n1", "none"] })).toBe(2);
+    await other.put(row());
+    expect(await stored()).toEqual([row(), ...strange.slice(2)]);
+  });
+
+  test("one that was erased does not come back from another process that writes all the time", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = Array.from({ length: 100 }, (_, i) => ({ ...row({ bookingId: `n${i}`, email: `n${i}@example.com` }), source: "from_the_future" }));
+    await Bun.write(path, JSON.stringify({ version: 1, rows: newer }));
+    const file = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
+    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(0); }`]);
+    const store = openBookingDetailsStore(path);
+    while (!(await store.get("w0"))) await Bun.sleep(1);
+    for (const { bookingId, email } of newer.slice(1)) {
+      await store.erase(Number(bookingId.slice(1)) % 2 ? { email: email ?? "" } : { bookingId });
+      await Bun.sleep(0);
+    }
+    expect(await writer.exited).toBe(0);
+    const rows: { bookingId: string }[] = (await Bun.file(path).json()).rows;
+    expect(rows.map((d) => d.bookingId).filter((id) => id.startsWith("n"))).toEqual(["n0"]);
+    expect(rows).toHaveLength(301);
+  }, 30_000);
+
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {
     const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });
     await store.put(row({ bookingId: "b1", email: "Anna@Example.com" }));
@@ -64,6 +105,35 @@ describe("the booking-details store", () => {
     expect(await store.erase({ email: "anna@example.com" })).toBe(2);
     expect(await store.erase({ bookingId: "b3" })).toBe(1);
     expect(await store.forCalendar("cal1")).toEqual([]);
+  });
+
+  test("several rows in one put, or several ids in one erase, are one write: a disk that fails leaves all as it was", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const store = openBookingDetailsStore(path, { now: () => NOW });
+    await store.put(row(), row({ bookingId: "b2" }));
+    const both = async () => [store, openBookingDetailsStore(path)].map((s) => s.forCalendar("cal1").then((all) => all.map((d) => [d.bookingId, d.name])));
+    const before = [["b1", "Anna Example"], ["b2", "Anna Example"]];
+    // A folder where the new file is written first, so that no write can succeed.
+    mkdirSync(temporaryName(path));
+    await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
+    await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
+    expect(await Promise.all(await both())).toEqual([before, before]);
+    rmdirSync(temporaryName(path));
+    expect(await store.erase({ bookingId: ["b1", "b2", "none"] })).toBe(2);
+    expect(await Promise.all(await both())).toEqual([[], []]);
+  });
+
+  test("calendars brought over fill half the store at most, and people can still book then", async () => {
+    const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });
+    const copied = (n: number, from: number) => Array.from({ length: n }, (_, i) => row({ bookingId: `i${from + i}`, source: "import", account: null }));
+    await store.put(...copied(49_999, 0));
+    await expect(store.put(...copied(2, 49_999))).rejects.toThrow(DetailsFull);
+    expect(await store.get("i49999")).toBeUndefined();
+    await store.put(...copied(1, 49_999));
+    await store.put(row({ bookingId: "walk-in" }));
+    // Bringing one up to date adds nothing.
+    await store.put({ ...row({ bookingId: "i0", source: "import", account: null }), name: "Newer" });
+    expect((await store.get("i0"))?.name).toBe("Newer");
   });
 
   test("the sweep drops rows whose booking the kernel no longer has, once they are past the grace period", async () => {

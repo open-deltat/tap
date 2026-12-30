@@ -35,7 +35,7 @@ export type CreateAnswer =
   /** `field` is the argument of create_calendar it is about; null when it is about none of them. */
   | { kind: "refused"; error: string; field: CreateField | null };
 
-const FIELD: Record<keyof CreateCalendarInput, CreateField> = {
+const FIELD: Record<keyof CreateCalendarInput, CreateField | null> = {
   name: "name",
   timezone: "timezone",
   slotMinutes: "slot_minutes",
@@ -46,6 +46,7 @@ const FIELD: Record<keyof CreateCalendarInput, CreateField> = {
   price: "price",
   floor: "floor_plan",
   display: "display",
+  notOpenYet: null,
 };
 const isField = (key: PropertyKey | undefined): key is CreateField => Object.values(FIELD).some((f) => f === key);
 

@@ -3,6 +3,7 @@ import { authConfig, mcpAudience, mcpVerifier } from "./auth-config";
 import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
+import { imports } from "./import/imports-live";
 import { searchAs } from "./calendar-search-live";
 import { directBookings } from "./direct-booking-live";
 import { keepAddress } from "./guest-mail";
@@ -33,6 +34,7 @@ function buildDeps(): McpEndpointDeps | null {
     service: meetings,
     passes: bookingPasses,
     calendars: myCalendars,
+    imports,
     calendarOf: (id) => publicRegistry.get(id),
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
     direct: directBookings,
@@ -61,6 +63,7 @@ export function liveMcpDeps(): McpEndpointDeps {
       service: meetings,
       passes: bookingPasses,
       calendars: myCalendars,
+      imports,
       calendarOf: () => undefined,
       searchFor: (principalId) => (input) => searchAs({ principalId }, input),
       direct: directBookings,

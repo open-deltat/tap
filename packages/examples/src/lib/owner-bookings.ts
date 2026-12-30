@@ -23,6 +23,8 @@ export interface OwnerBooking {
   readonly who: Who | null;
   /** Null when who booked is not known, or only from an old label. */
   readonly source: BookingSource | null;
+  /** It stood in the old calendar at the same time as something else that is booked here. */
+  readonly shares: boolean;
 }
 
 export interface OwnerBookingsQuery {
@@ -57,8 +59,15 @@ export async function listOwnerBookings(
   const inOne = async (record: BookableRecord) => {
     const [first, last] = [wholeDay(record, fromDay), wholeDay(record, toDay)];
     if (!first || !last) return [];
-    const found = Object.values(await deps.dt.bookings.getMany(resourceIdsOf(record), { start: first.start, end: last.end })).flat();
-    const begun = found.filter((b) => b.start >= first.start && b.start < last.end);
+    const ids = resourceIdsOf(record);
+    const found = Object.values(await deps.dt.bookings.getMany(ids, { start: first.start, end: last.end })).flat();
+    // Once and with its whole time, however many bookings it is.
+    const oldEntries = (await deps.details.forCalendars(ids)).flatMap((d) =>
+      d.oldEntry ? [{ id: d.bookingId, resourceId: d.calendarId, start: d.oldEntry.start, end: d.oldEntry.end, label: d.oldEntry.label, shares: d.oldEntry.lacks.length > 0 }] : []
+    );
+    const pieces = new Set(oldEntries.map((e) => e.label));
+    const whole = found.filter((b) => b.label === null || !pieces.has(b.label)).map((b) => ({ ...b, shares: false }));
+    const begun = [...whole, ...oldEntries].filter((b) => b.start >= first.start && b.start < last.end);
     return [...Map.groupBy(begun, (b) => (b.label !== null && isOpaqueRef(b.label) ? b.label : b.id)).values()].flatMap((together) => {
       const [one] = together.toSorted((a, b) => (a.id < b.id ? -1 : 1));
       return one ? [{ record, together, one, id: one.id, start: one.start }] : [];
@@ -84,6 +93,7 @@ export async function listOwnerBookings(
         end: one.end,
         who: whoBooked(one, row),
         source: row?.source ?? null,
+        shares: one.shares,
       };
     })
   );

@@ -14,7 +14,7 @@ import { InfoHint } from "@/components/ui/tooltip";
 
 // Kept in sync with ALLOWED_SLOT_MINUTES in bookable-service (server-only; not imported into the
 // client bundle). The server action re-validates against the authoritative list.
-const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
+export const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
 
 export function AvailabilityEditor({
   id,

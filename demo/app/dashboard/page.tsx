@@ -6,9 +6,10 @@ import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-r
 import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
 import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
-import { DashboardHeader }from "@/components/dashboard/dashboard-header";
+import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
+import { BringOver } from "@/components/dashboard/bring-over";
 import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
 import { StartFrom } from "@/components/create/start-from";
 import { ConnectAgent } from "@/components/connect-agent";
@@ -39,9 +40,10 @@ export default async function DashboardPage({
   const mine = await myBookables();
   const calendars: CalendarRow[] = await Promise.all(
     mine.map(async (b) => {
-      if (b.bookingMode !== "request") return { id: b.id, name: b.name, timezone: b.timezone, waiting: null };
+      const row = { id: b.id, name: b.name, timezone: b.timezone, open: b.notOpenYet === null };
+      if (b.bookingMode !== "request") return { ...row, waiting: null };
       const inbox = await calendarMeetingRequests(b.id);
-      return { id: b.id, name: b.name, timezone: b.timezone, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };
+      return { ...row, waiting: inbox.ok ? inbox.value.filter((r) => r.status === "pending").length : null };
     })
   );
 
@@ -79,6 +81,7 @@ export default async function DashboardPage({
         </>
       ) : null}
       {mayCreate && calendars.length === 0 ? <StartFrom title="Create your first calendar" /> : null}
+      {mayCreate ? <BringOver /> : null}
       <ConnectAgent folded={mayCreate} />
     </main>
   );

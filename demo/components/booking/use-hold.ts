@@ -33,6 +33,8 @@ export interface Held extends Wanted {
 
 export type Hold = ReturnType<typeof useHold>;
 
+const secondsUntil = (at: number): number => Math.max(0, Math.ceil((at - Date.now()) / 1000));
+
 export function useHold({
   pageId,
   prefill,
@@ -50,7 +52,7 @@ export function useHold({
   const [held, setHeld] = useState<Held | null>(null);
   /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
-  /** Seconds left on the current hold, so the visitor can see their time running out. */
+  /** Seconds left on the current hold, so the visitor can see their time running out. Only of use while there is one. */
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [name, setName] = useState(prefill.name);
   /** Optional. Kept app-side for the owner (booking-details), never in deltat, never shown publicly. */
@@ -109,12 +111,9 @@ export function useHold({
   // hold, so this only catches the UI up: forget the id (releasing it would be a wasted call) and
   // reload so the slot reappears for whoever wants it next.
   useEffect(() => {
-    if (!held) {
-      setSecondsLeft(0);
-      return;
-    }
+    if (!held) return;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((held.expiresAt - Date.now()) / 1000));
+      const remaining = secondsUntil(held.expiresAt);
       setSecondsLeft(remaining);
       if (remaining === 0) {
         dropHold();
@@ -124,7 +123,6 @@ export function useHold({
         void refresh();
       }
     };
-    tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [held, dropHold, refresh, resetForm]);
@@ -198,6 +196,7 @@ export function useHold({
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
+      setSecondsLeft(secondsUntil(expiresAt));
       setHeld({ ...wanted, holdId, expiresAt, mail, before: null });
     });
   };

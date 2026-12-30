@@ -31,7 +31,7 @@ const Block = z.strictObject({
     .describe("Closing time, HH:MM, after from, e.g. 17:00. Hours past midnight are two blocks: to 24:00, then from 00:00 on the next day"),
 });
 const Day = z.array(Block).max(6).optional();
-const WeeklyHours = z
+export const WeeklyHours = z
   .strictObject({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
 
@@ -49,6 +49,8 @@ const describeCalendar = (c: MyCalendar) => ({
   floor_plan: c.floor && { tables_or_seats: c.floor.items.length, revision: c.floor.revision },
   search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon, website: c.listing.website ?? null },
   booking_link: c.bookingLink,
+  // Only on one brought over from elsewhere that nobody can book on yet; switch_import opens it.
+  ...(c.notOpenYet && { open: false }),
   created_at: new Date(c.createdAt).toISOString(),
 });
 
@@ -317,7 +319,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Let people find a calendar",
       description:
-        "Use this when a calendar's owner wants strangers to find it on the search page and through search_bookable. A new calendar is not in search: only people with its booking_link reach it. Listing it publishes its name, place, price and free times to anyone, so do it only when the person asked for it, and tell them what becomes public. Take it out again with remove_calendar_from_search. Only the calendar's owner can do this.",
+        "Use this when a calendar's owner wants strangers to find it on the search page and through search_bookable. A new calendar is not in search: only people with its booking_link reach it. Listing it publishes its name, place, price and free times to anyone, so do it only when the person asked for it, and tell them what becomes public. One brought over from an old calendar is found once switch_import has opened it. Take it out again with remove_calendar_from_search. Only the calendar's owner can do this.",
       inputSchema: {
         calendar_id: CalendarId,
         kind: z.enum(KIND_NAMES).describe("What people book there; pick the closest. A restaurant with a floor plan is food/restaurant-table"),

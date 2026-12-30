@@ -1,5 +1,6 @@
 "use server";
 
+import { getSessionPrincipal } from "../lib/auth-session";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import type { BookableRecord } from "../lib/public-bookables";
@@ -19,8 +20,12 @@ const deps = { dt: dtPublic, registry: publicRegistry };
 
 export type ManageResult<T> = Outcome<T>;
 
+/** One that is still moving over from an old calendar exists only for its owner: its name and its hours are nobody else's business yet. */
 export async function getPublicBookable(id: string): Promise<BookableRecord | undefined> {
-  return publicRegistry.get(id);
+  const record = publicRegistry.get(id);
+  if (!record?.notOpenYet) return record;
+  const me = await getSessionPrincipal();
+  return me !== null && me.principalId === publicRegistry.ownerOf(id) ? record : undefined;
 }
 
 /** Does this key open this bookable? Lets the manage route render a plain 404 instead of a broken page. */

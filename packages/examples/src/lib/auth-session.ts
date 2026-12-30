@@ -12,15 +12,16 @@ export { authConfig, canonicalPrincipalId, type AuthConfig } from "./auth-config
 // Auth0, WorkOS, whatever, and it works the same way. The settings themselves are in auth-config.ts.
 
 /**
- * Only a same-origin app path is a safe post-login destination. A denylist is not enough: `new URL`
- * treats a backslash like a slash, so "/\evil.com" resolves to an external origin. Require a single
- * leading "/" followed by something that is neither "/" nor "\".
+ * Only a path on this site is a safe place to go after sign-in. `new URL` decides that, because it is
+ * what builds the redirect: it reads "\" as "/" and drops tabs and line breaks, so "/\evil.com" and
+ * "/<tab>/evil.com" are other sites. What it made of the path is returned, never the raw text, and a
+ * result that starts with "//" ("/.//evil.com") would be another site the next time it is resolved.
  */
 export function safeReturnTo(raw: string | null | undefined, fallback = "/dashboard"): string {
-  if (!raw || !raw.startsWith("/")) return fallback;
-  const second = raw[1];
-  if (second === "/" || second === "\\") return fallback;
-  return raw;
+  const here = "http://here.invalid";
+  if (!raw?.startsWith("/") || !URL.canParse(raw, here)) return fallback;
+  const { origin, pathname, search, hash } = new URL(raw, here);
+  return origin === here && !pathname.startsWith("//") ? `${pathname}${search}${hash}` : fallback;
 }
 
 export { cookieSecure, SESSION_COOKIE, REFRESH_COOKIE, PROFILE_COOKIE, PKCE_COOKIE, CONTACT_COOKIE } from "./session-cookies";

@@ -127,7 +127,8 @@ export async function openTime(
   start: number,
   end: number
 ): Promise<{ turnoverMinutes: number; spans: Slot[] }> {
-  if (!deps.registry.get(id) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { turnoverMinutes: 0, spans: [] };
+  const record = deps.registry.get(id);
+  if (!record || record.notOpenYet || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { turnoverMinutes: 0, spans: [] };
   // Clamp rather than reject: a client asking for a wider window gets the window we will serve, and
   // the per-resource sweep never runs over an unbounded span.
   return freeTimeOf(deps.dt, id, { start, end: Math.min(end, start + MAX_QUERY_WINDOW_MS) }, Date.now());
@@ -158,6 +159,13 @@ export function holdNeedsSignIn(
 ): boolean {
   return record !== undefined && needsAccount(record) && !signedIn;
 }
+
+/** A calendar brought over from elsewhere, whose old one still takes the bookings (lib/import). */
+export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is still moving over from another one. Book the way you did before.";
+
+/** Until it opens, such a calendar exists only for its owner. Everybody else gets the answer for an id there is nothing by. */
+export const isHiddenFrom = (registry: Pick<BookableRegistry, "ownerOf">, { id, notOpenYet }: Pick<BookableRecord, "id" | "notOpenYet">, account: string | null): boolean =>
+  notOpenYet !== null && !ownsAll(registry, [id], account);
 
 /** The code the booking page turns into a sign-in button (booker-refusal.ts). */
 export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
@@ -190,7 +198,7 @@ export const holdSlot = (
   account: string | null
 ) => holdTogether(deps, [id], start, end, account);
 
-const GONE = { ok: false, error: "That bookable no longer exists." } as const;
+export const GONE = { ok: false, error: "That bookable no longer exists." } as const;
 const NOT_CHECKED = { ok: false, error: "That time could not be checked just now. Try again." } as const;
 
 /** Whether all of these are this account's own calendars, tables or seats. */
@@ -220,9 +228,10 @@ export async function holdTogether(
   if (new Set(ids).size !== ids.length) return { ok: false, error: "The same one is picked twice." };
   const records = ids.map((one) => deps.registry.get(one)).filter((r) => r !== undefined);
   const [record] = records;
-  if (!record || records.length !== ids.length) return GONE;
+  if (!record || records.length !== ids.length || records.some((r) => isHiddenFrom(deps.registry, r, account))) return GONE;
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
   if (records.some((r) => r.floor)) return { ok: false, error: PICK_FROM_PLAN };
+  if (records.some((r) => r.notOpenYet)) return { ok: false, error: NOT_OPEN_YET };
   if (records.some((r) => holdNeedsSignIn(r, account !== null))) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
@@ -282,7 +291,7 @@ export async function holdTogether(
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard. One statement, so a group is held in full or not at all.
     await deps.dt.holds.placeMany([hold, ...hold.more].map((h) => ({ id: h.holdId, resourceId: h.calendarId, start, end, expiresAt })));
-    if (!ids.some((one) => takenAway(deps.registry, one))) return { ok: true, value: { holdId: hold.holdId, expiresAt } };
+    if (!(await takenAway(deps, ids, hold))) return { ok: true, value: { holdId: hold.holdId, expiresAt } };
     await giveBack(deps, hold);
     return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {

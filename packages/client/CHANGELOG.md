@@ -4,9 +4,18 @@ All notable changes to `@open-deltat/client` are documented here.
 
 ## Unreleased
 
+### Added
+- **`resources.create({ id })`**: the caller's own id for the resource, as holds and bookings already
+  take one. Write the id down first, and a create whose answer never arrived can be looked up or
+  deleted.
+
 ### Changed
 - **postgres.js 4.** It needs Node.js 20 or later, or Bun. Whoever passes their own `Sql` to `DeltaT`
   makes it with version 4 too.
+- **`rules.replaceOpenHours` writes only what changed**, one statement at a time. Saving a week that is
+  already there writes nothing, and a day on it writes one day, where it used to write and delete every
+  rule. It also no longer fills the whole connection pool, which kept every other call waiting until the
+  save was done. Rules that stay keep their ids, and it returns all open-hours rules, by start.
 
 ### Fixed
 - **Calls no longer wait for ever after deltat was gone for a moment.** When a connection closed while

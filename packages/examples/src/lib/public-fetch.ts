@@ -56,9 +56,15 @@ export function askable(raw: string): URL | null {
   return url.protocol === "https:" && url.port === "" && !url.username && !url.password && named ? url : null;
 }
 
+/** webcal: is what calendar links often begin with. It means https. */
+const WEBCAL = "webcal:";
+export const withoutWebcal = (address: string): string => (address.toLowerCase().startsWith(WEBCAL) ? `https:${address.slice(WEBCAL.length)}` : address);
+
 export type Fetched =
-  | { readonly ok: true; readonly url: URL; readonly body: string }
-  | { readonly ok: false; readonly why: "address" | "slow" | "big" | "status" | "down" };
+  | { readonly ok: true; readonly url: URL; readonly body: Uint8Array }
+  | { readonly ok: false; readonly why: "address" | "slow" | "big" | "down" }
+  /** Another status than 200, or 200 and packed though nobody asked for that. */
+  | { readonly ok: false; readonly why: "status"; readonly status: number };
 
 export type PublicFetch = (address: string, limits: { readonly maxBytes: number; readonly ms: number }) => Promise<Fetched>;
 
@@ -95,7 +101,7 @@ function ask(url: URL, ip: string, network: Network, maxBytes: number, signal: A
           else done(null, ip, family);
         },
         // identity: a small answer must not unpack into a huge one.
-        headers: { "accept-encoding": "identity", "user-agent": "deltat-search (reads public listings)" },
+        headers: { "accept-encoding": "identity", "user-agent": "deltat (reads public listings and calendars)" },
         signal,
       },
       (res) => {
@@ -106,7 +112,7 @@ function ask(url: URL, ip: string, network: Network, maxBytes: number, signal: A
         };
         const { location } = res.headers;
         if (status >= 300 && status < 400 && location) return give({ ok: "moved", to: location });
-        if (status !== 200 || (res.headers["content-encoding"] ?? "identity") !== "identity") return give({ ok: false, why: "status" });
+        if (status !== 200 || (res.headers["content-encoding"] ?? "identity") !== "identity") return give({ ok: false, why: "status", status });
         const chunks: Buffer[] = [];
         const read = { bytes: 0 };
         res.on("data", (chunk: Buffer) => {
@@ -114,8 +120,11 @@ function ask(url: URL, ip: string, network: Network, maxBytes: number, signal: A
           if (read.bytes > maxBytes) return give({ ok: false, why: "big" });
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ ok: true, url, body: Buffer.concat(chunks).toString("utf8") }));
-        res.on("error", () => resolve({ ok: false, why: signal.aborted ? "slow" : "down" }));
+        const cutOff = () => resolve({ ok: false, why: signal.aborted ? "slow" : "down" });
+        // Half a calendar looks like a whole one with fewer bookings.
+        res.on("aborted", cutOff);
+        res.on("error", cutOff);
+        res.on("end", () => resolve({ ok: true, url, body: Buffer.concat(chunks) }));
       }
     );
     req.on("error", () => resolve({ ok: false, why: signal.aborted ? "slow" : "down" }));
@@ -129,10 +138,11 @@ export function createPublicFetch(network: Network = internet): PublicFetch {
     const signal = AbortSignal.timeout(ms);
     const tooSlow = new Promise<{ ok: false; why: "slow" }>((resolve) => signal.addEventListener("abort", () => resolve({ ok: false, why: "slow" })));
     const follow = async (raw: string, left: number): Promise<Fetched> => {
-      const url = askable(raw);
+      const url = askable(withoutWebcal(raw));
       if (!url) return { ok: false, why: "address" };
       const ips = await network.resolve(url.hostname).catch(() => []);
-      const [ip] = ips;
+      // IPv4 first: a server without IPv6 could not reach the other.
+      const [ip] = [...ips].sort((a, b) => isIP(a) - isIP(b));
       if (!ip) return { ok: false, why: "down" };
       if (!ips.every(network.allowed)) return { ok: false, why: "address" };
       const hop = await ask(url, ip, network, maxBytes, signal);
