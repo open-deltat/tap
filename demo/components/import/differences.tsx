@@ -185,7 +185,7 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
       {d.roomless.count > 0 ? (
         <Part title={`${count(d.roomless.count, "entry", "entries")} of your old calendar ${d.roomless.count === 1 ? "doesn’t" : "don’t"} say where`}>
           <p className={SAYS}>
-            We put {d.roomless.count === 1 ? "it" : "each"} where it was free, and only there is the time taken. {d.from === "copy" ? "If one belongs elsewhere, leave this as it is, add your old calendar once more as a file, and pick its place." : "If you know better, pick the right place."}
+            We put {d.roomless.count === 1 ? "it" : "each"} where it was free, and only there is the time taken. {d.from === "copy" ? "If one belongs elsewhere, leave this as it is, add your old calendar once more as a file, and pick its place." : "If you know the right place, pick it."}
           </p>
           {d.from === "copy" ? (
             <Lines list={d.roomless} />

@@ -254,7 +254,7 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void, pickRoom: (id: st
       key: "without",
       says: (
         <>
-          {count(s.withoutPart.count, "entry", "entries")} of your old calendar {s.withoutPart.count === 1 ? "doesn’t" : "don’t"} say where {s.withoutPart.count === 1 ? "it is. We put it" : "they are. We put each"} where it was free. If you know better, pick the right one: the other can be sold.
+          {count(s.withoutPart.count, "entry", "entries")} of your old calendar {s.withoutPart.count === 1 ? "doesn’t" : "don’t"} say where {s.withoutPart.count === 1 ? "it is. We put it" : "they are. We put each"} where it was free, and only there is the time taken. If you know the right place, pick it.
           <PickRoom lines={s.withoutPart.lines} rooms={s.parts.flatMap((p) => (p.label === null ? [] : [{ id: p.label, name: p.name }]))} onPick={pickRoom} />
         </>
       ),
