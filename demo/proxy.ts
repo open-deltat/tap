@@ -51,16 +51,12 @@ export const config = {
   // The demos for the visitor id, and the pages of names. Anything else only when it carries a refresh
   // cookie (session-cookies.ts, either of its names), so a signed-out visitor's requests never pass
   // through here, or when the host has something in front of the site's own (name-address.ts).
-  // "/:path*" leaves out the front page itself.
   matcher: [
     "/",
     "/demos/:path*",
     "/at/:path*",
-    { source: "/", has: [{ type: "cookie", key: "dt_refresh" }] },
     { source: "/:path*", has: [{ type: "cookie", key: "dt_refresh" }] },
-    { source: "/", has: [{ type: "cookie", key: "dt_refresh_all" }] },
     { source: "/:path*", has: [{ type: "cookie", key: "dt_refresh_all" }] },
-    { source: "/", has: [{ type: "host", value: "[^.]+\\.[^.]+\\..+" }] },
     { source: "/:path*", has: [{ type: "host", value: "[^.]+\\.[^.]+\\..+" }] },
   ],
 };
