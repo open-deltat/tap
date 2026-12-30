@@ -383,7 +383,9 @@ export async function commitHold(
   const calendarIds = records.map((r) => r.id);
   const timezone = records[0]?.timezone ?? "UTC";
   const title = nameTogether(deps.registry, calendarIds);
-  const message = deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title, to: mail, hasAccount: hold.account !== null, refunded: false });
+  // An owner who books takes it for a guest, on the phone or at the door, and it is in the owner's list.
+  const hasAccount = hold.account !== null && hold.account !== deps.registry.ownerOf(id);
+  const message = deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title, to: mail, hasAccount, refunded: false });
   try {
     const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
     if (outcome.kind === "unknown") {

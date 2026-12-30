@@ -37,7 +37,7 @@ const Row = z.object({
   /** What was booked, in the owner's words. */
   title: z.string(),
   to: z.string(),
-  /** Booked with an account, so the guest can cancel it in "Your bookings". */
+  /** Booked with the guest's own account, so they can cancel it in "Your bookings". */
   hasAccount: z.boolean(),
   /** Cancelled, and what was paid by card goes back. */
   refunded: z.boolean(),

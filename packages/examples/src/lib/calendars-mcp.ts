@@ -251,19 +251,20 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
       title: "Close a day, some hours or a table for once",
       description:
         "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, and the owner cancels them on the dashboard if they have to go. Undo it with open_again. For hours that change every week, use update_calendar.",
-      inputSchema: {
+      // Strict, because a misspelled field would be dropped, and without its tables this closes everything.
+      inputSchema: z.strictObject({
         calendar_id: CalendarId,
         day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),
         last_day: z.iso.date().optional().describe("The last day when it is several whole days, for example a holiday"),
         from: z.string().max(5).optional().describe("HH:MM, to close only some hours of the one day; give to as well. Left out: the whole day, an evening past midnight included"),
         to: z.string().max(5).optional().describe("HH:MM. Earlier than from means the next day"),
-        tables: z.array(z.string().max(60)).max(300).optional().describe("Only these tables or seats, by their names on the floor plan. Left out: everything"),
-      },
+        tables_or_seats: z.array(z.string().max(60)).max(300).optional().describe("Only these, by their names on the floor plan. Left out: everything"),
+      }),
     },
-    async ({ calendar_id, day, last_day, from, to, tables }) => {
+    async ({ calendar_id, day, last_day, from, to, tables_or_seats }) => {
       if ((from === undefined) !== (to === undefined)) return refused("Give both from and to, or leave out both to close the whole day.");
       const hours = from === undefined || to === undefined ? null : { from, to };
-      const closed = await calendars.close(caller.principalId, calendar_id, { tables: tables ?? null, fromDay: day, toDay: last_day ?? day, hours });
+      const closed = await calendars.close(caller.principalId, calendar_id, { tables: tables_or_seats ?? null, fromDay: day, toDay: last_day ?? day, hours });
       return closed.ok ? ok({ closed: closed.value.closed.map(describeClosed), still_booked: closed.value.stillBooked }) : refused(closed.error);
     }
   );

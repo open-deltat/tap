@@ -656,6 +656,20 @@ describe("tables and seats through MCP", () => {
     expect((read.body.times as { free: number; not_free: string[] }[])[0]).toMatchObject({ free: 4, not_free: [] });
   });
 
+  test("closing one table under a misspelled field is refused, and never closes the whole place", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
+    const close = (more: Record<string, unknown>) => owner.callTool({ name: "close_for_once", arguments: { calendar_id: id, day: "2036-01-06", ...more } });
+    const refused = await close({ tables: ["Window"] });
+    expect(refused.isError).toBe(true);
+    expect(JSON.stringify(refused.content)).toContain("tables");
+    expect((await call(owner, "list_closed_times", { calendar_id: id })).body).toEqual({ closed: [] });
+
+    expect((await close({ tables_or_seats: ["Window"] })).isError).not.toBe(true);
+    expect((await call(owner, "list_closed_times", { calendar_id: id })).body).toMatchObject({ closed: [{ table_or_seat: "Window" }] });
+  });
+
   test("somebody else can neither read nor change the plan, and a bad one is refused in a sentence that says what to move", async () => {
     const { deps, meetings } = endpoint();
     const owner = await connect(deps, "owner");

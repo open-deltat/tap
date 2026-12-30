@@ -283,6 +283,18 @@ describe("from booking to message", () => {
     for (const m of f.mailed) expect(m.calendarFile.content).toContain(booked.value.calendarUid);
   });
 
+  test("a guest the owner booked for on the phone is not sent to a list they cannot see", async () => {
+    const f = instant();
+    for (const account of [OWNER, "https://issuer.test#anna"]) {
+      const start = account === OWNER ? T : T + 60 * MIN;
+      const held = await holdSlot(f.deps, "cal1", start, start + 30 * MIN, account);
+      if (!held.ok) throw new Error(held.error);
+      await commitHold(f.deps, "cal1", held.value.holdId, "Keller", "keller@example.com", account);
+    }
+    await f.mail.run();
+    expect(f.mailed.map((m) => m.text.includes("/dashboard/bookings"))).toEqual([false, true]);
+  });
+
   test("without an address the page is told that nothing is sent", async () => {
     const f = instant();
     expect(await f.book(null)).toMatchObject({ ok: true, value: { mailed: false } });
