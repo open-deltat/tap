@@ -38,6 +38,24 @@ describe("the booking-details store", () => {
     expect(await openBookingDetailsStore(path, { now: () => NOW }).get("b1")).toEqual(row({ account: null }));
   });
 
+  test("rows of a newer version stay in the file while an older one runs, are shown to nobody, and can be erased", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = (bookingId: string, email: string) => ({ ...row({ bookingId, email }), source: "from_the_future", more: { start: 1 } });
+    const [cleo, dan, eve] = [newer("n1", "cleo@example.com"), newer("n2", "dan@example.com"), newer("n3", "eve@example.com")];
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [cleo, dan, eve] }));
+    const stored = async () => (await Bun.file(path).json()).rows;
+
+    const store = openBookingDetailsStore(path, { now: () => NOW });
+    await store.put(row());
+    expect(await stored()).toEqual([row(), cleo, dan, eve]);
+    expect(await store.get("n1")).toBeUndefined();
+    expect((await store.forCalendar("cal1")).map((d) => d.bookingId)).toEqual(["b1"]);
+
+    expect(await store.erase({ email: "Dan@Example.com" })).toBe(1);
+    expect(await store.erase({ bookingId: "n3" })).toBe(1);
+    expect(await stored()).toEqual([row(), cleo]);
+  });
+
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {
     const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });
     await store.put(row({ bookingId: "b1", email: "Anna@Example.com" }));
