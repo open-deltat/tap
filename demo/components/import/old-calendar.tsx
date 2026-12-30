@@ -5,7 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { undoImport } from "@open-deltat/examples/actions/my-imports";
 import type { Difference, ImportView } from "@open-deltat/examples/lib/import/import-service";
-import { notCopied } from "@open-deltat/examples/lib/import/unsure";
+import { notBlocked } from "@open-deltat/examples/lib/import/unsure";
 import { MainButton, QuietButton, Refusal } from "./controls";
 import { Differences, type Decided } from "./differences";
 import { FILE_TYPES, NO_ANSWER, send, type OldCalendar as From } from "./send";
@@ -20,7 +20,7 @@ interface Compared {
   readonly with: Decided;
 }
 
-const AS_FOUND: Decided = { gone: "keep", rooms: {}, until: null };
+const AS_FOUND: Decided = { gone: "keep", rooms: {}, freeDays: {}, until: null };
 
 // Moving from the old calendar to this one: compare the two, show the owner what is different, and
 // open on their yes. It covers every calendar of the same import, because they were one over there.
@@ -33,7 +33,7 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   const [asking, setAsking] = useState<"undo" | "newer" | null>(null);
   /** The differences whose uncopied entries the owner has said yes to. */
   const [accepted, setAccepted] = useState<string | null>(null);
-  const free = compared ? notCopied(compared.difference.unsure.lines) : 0;
+  const free = compared ? notBlocked(compared.difference.unsure.lines, compared.difference.free) : 0;
   const all = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
   const readAt = view.readAtSays;
   const isUndecided = compared !== null && compared.with !== decided;

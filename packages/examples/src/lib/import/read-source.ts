@@ -1,6 +1,6 @@
 import { unzipSync } from "fflate";
 import { readIcs } from "./read-ics";
-import { MAX_ENTRIES, TOO_MANY, nameOf, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
+import { MAX_ENTRIES, TOO_MANY, nameOf, type FreeEntry, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
 import { readGiven, readTable, type GivenTable } from "./strict-table";
 
 // Whatever the owner has: an .ics file, a .zip with several, as Google Calendar hands out one for each
@@ -133,14 +133,16 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
     readings.push(read.value);
   }
   const entries = readings.flatMap((r) => r.entries);
-  if (entries.length > MAX_ENTRIES) return { ok: false, error: TOO_MANY };
+  const free = eachOnce(readings.flatMap((r) => r.free));
+  if (entries.length + free.reduce((n, f) => n + f.days.length, 0) > MAX_ENTRIES) return { ok: false, error: TOO_MANY };
   const others = unpacked.value.others.map((name): Unsure => ({ what: `The file “${name.slice(0, 60)}”`, at: null, problem: "is no calendar", said: null, copied: false, room: null }));
   return {
     ok: true,
     value: {
       kind: "calendar",
       entries: toldApart(entries),
-      leftOut: { cancelled: readings.flatMap((r) => r.leftOut.cancelled), free: readings.flatMap((r) => r.leftOut.free), over: [] },
+      free,
+      leftOut: { cancelled: readings.flatMap((r) => r.leftOut.cancelled), over: [] },
       unsure: [...readings.flatMap((r) => r.unsure), ...offByTitle(entries, now), ...others],
       notUsed: readings.flatMap((r) => r.notUsed),
       unknownZones: [...new Set(readings.flatMap((r) => r.unknownZones))],
@@ -149,6 +151,9 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
     },
   };
 }
+
+/** Two that say exactly the same are one question to their owner, and closing one closes the same days. */
+const eachOnce = (free: readonly FreeEntry[]): FreeEntry[] => [...new Map(free.map((f) => [f.id, f])).values()];
 
 /** The same UID at the same time is one booking that two calendars show, unless it is for somebody else or somewhere else: then they are two. */
 function toldApart(entries: readonly SourceEntry[]): SourceEntry[] {

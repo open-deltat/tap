@@ -1,4 +1,4 @@
-import type { LabelKind, SourceEntry } from "./source";
+import { nameOf, type LabelKind, type SourceEntry } from "./source";
 
 // Which rooms a booking takes. Most systems write several into one cell, each in its own way: "Court 1,
 // Court 2", "Courts 1-3", "All courts". The same cell can be the name of one room: "Meeting room, 2nd
@@ -110,6 +110,51 @@ const isSeveral = (cell: string): boolean => saysAll(cell) || splitAt(cell, LIST
 
 /** Whether it can only be the name of one room, whichever others there are. */
 export const namesOneRoom = (cell: string): boolean => !isSeveral(cell) && !saysNone(cell);
+
+/** Where an entry can name a room beside the one it is told apart by. */
+export const NAMED_IN = ["room", "place"] as const;
+
+/** Whether "both courts" can be about these rooms at all. "All Saints, 4 High Street" is where somebody lives. */
+function isAboutAll(cell: string, rooms: readonly string[]): boolean {
+  const rest = wordsOf(cell).filter((w) => !ALL.includes(w) && !isMark(w));
+  const usual = new Set(rooms.map((r) => sameName(counted(r)?.name ?? r)));
+  return rest.length < 2 || usual.has(sameName(singular(rest.join(" "))));
+}
+
+/**
+ * A tournament in the calendar of Court 1 that is for Court 1 and Court 2 takes both, although it is
+ * not in the other calendar. `rooms` are those that come over, told apart by `by`. Only a cell that is
+ * exactly some of them counts. What could be one of them is `unclear`, and anything else is no room here.
+ */
+export function alsoTaken(entries: readonly SourceEntry[], by: LabelKind, { together, rooms }: { readonly together: Together; readonly rooms: readonly string[] }): Told {
+  const names = new Map(rooms.map((r) => [sameName(r), r]));
+  const ownOf = (e: SourceEntry): Set<string> => new Set(e.labels[by]?.map(sameName));
+  const more = entries.map(() => new Set<string>());
+  const unclear: SharedCell[] = [];
+  for (const kind of NAMED_IN) {
+    if (kind === by) continue;
+    const told = tellRooms(entries, kind, { together, known: rooms });
+    told.entries.forEach((e, i) => e.labels[kind]?.forEach((cell) => names.has(sameName(cell)) && more[i]?.add(sameName(cell))));
+    const cells = Map.groupBy(entries.flatMap((entry) => (entry.labels[kind] ?? []).map((cell) => ({ cell, own: ownOf(entry) }))), (c) => c.cell);
+    for (const { cell, offers } of told.unclear) {
+      if (kind === "place" && saysAll(cell) && !isAboutAll(cell, rooms)) continue;
+      const here = offers.map((offer) => offer.filter((room) => names.has(sameName(room)))).filter((offer) => offer.length > 0);
+      const isElsewhere = here.flat().some((room) => cells.get(cell)?.some(({ own }) => !own.has(sameName(room))));
+      if (isElsewhere) unclear.push({ cell, offers: [...new Map(here.map((offer) => [offer.join("\n"), offer])).values()] });
+    }
+  }
+  // The other calendar can have the same entry itself, and then it is taken once.
+  const at = (room: string, who: string, { start, end }: SourceEntry) => JSON.stringify([room, who, start, end]);
+  const there = new Set(entries.flatMap((e) => [...ownOf(e)].flatMap((room) => [at(room, e.uid, e), at(room, nameOf(e), e)])));
+  return {
+    entries: entries.map((e, i) => {
+      const own = ownOf(e);
+      const added = [...(more[i] ?? [])].filter((room) => !own.has(room) && !there.has(at(room, e.uid, e)) && !there.has(at(room, nameOf(e), e)));
+      return added.length === 0 ? e : { ...e, labels: { ...e.labels, [by]: [...(e.labels[by] ?? []), ...added.map((room) => names.get(room) ?? room)] } };
+    }),
+    unclear,
+  };
+}
 
 export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { together, known = [] }: TellOptions): Told {
   const cells = [...new Set(entries.flatMap((e) => e.labels[kind] ?? []))];

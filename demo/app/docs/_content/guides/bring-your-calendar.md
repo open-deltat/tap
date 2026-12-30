@@ -43,7 +43,7 @@ Before it copies the table, Δt asks whether everything from your old calendar i
 | --- | --- |
 | Opening hours | Guessed from when your bookings are, because an export doesn't say. With fewer than eight bookings it starts from Monday to Friday, 9 to 5 |
 | Length of a new booking | The usual length of your bookings |
-| Rooms, courts, tables | The rooms or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both |
+| Rooms, courts, tables | The rooms or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both, also where it stands in the calendar of only one of them. If most bookings name no room, one calendar for everything is suggested first |
 | How many fit at the same time | One, until you say more. In a class, raise it |
 | Time zone | The file. If it names none, your browser's |
 
@@ -51,7 +51,11 @@ Then compare two weeks. Δt lists each room day by day, with the first start, th
 
 In a calendar file, a room that is not one room is asked about: "Courts 1-3" is offered as Court 1, Court 2 and Court 3, and for "any" you can say that no room in particular is meant.
 
-What Δt is not sure about is shown to you with its title or row, its time and the reason. Look at those under "not copied": that time can be booked here, so if it is taken, correct it in the old calendar or book it here yourself. A long list is summed up by reason, room and day, and you can download all of it as a table. Entries that were cancelled or marked as free time are left out, and you can look at each of them.
+Whole days that are marked as free are asked about one by one: keep the day closed, or leave it open. Google Calendar marks every whole-day entry as free unless you change it, so your holiday and a birthday look the same in the file. Nothing is copied before you have answered.
+
+What Δt is not sure about is shown to you with its title or row, its time and the reason. Look at those under "not copied": that time can be booked here, so if it is taken, correct it in the old calendar or close it here. To close it, press **Month** on the page of the copied calendar, then the day, then **Close some hours**. With a plan, press the time and the table there, then for example **Close Table 1 at 09:00**. A long list is summed up by reason, room and day, and you can download all of it as a table.
+
+Entries with a time of day that are marked as free are not copied either, so their times can be booked. Cancelled entries are left out. You can look at each of them.
 
 Two bookings at the same time where only one fits: all of that time stays taken, and you see which they are. Entries over whole days close the calendar, as for a holiday, unless you say otherwise.
 
@@ -67,8 +71,8 @@ Only one of the two calendars should take bookings at any time. So the copy stay
 
 1. Stop your old calendar from taking bookings.
 2. Press **Switch over now**. With a link, Δt reads the old calendar once more. With a file, add a newer export, or say that nothing changed.
-3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, and entries Δt is not sure about, with names and times. The same two weeks are there to compare once more.
-4. If entries are not copied, tick that you have looked through them. The calendar doesn't open before that.
+3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, entries that are marked as free, and entries Δt is not sure about, with names and times. For a new whole day that is marked as free, say whether it stays closed. The same two weeks are there to compare once more.
+4. If entries are not copied, or are marked as free at a time of day, tick that you have looked through them. The calendar doesn't open before that.
 5. Say yes, and the calendar opens. If anything changed in the old one while you were looking, even one name or one end time, nothing happens and you see the new differences first.
 
 Δt never writes to the old calendar, and it forgets the link when it opens.
@@ -89,8 +93,10 @@ Add it in the calendar's settings. You see the differences in the same way, book
 | --- | --- |
 | `import_calendar` | Shows what it understood from a `link`, the `text` of an .ics file or the `rows` of a table; with `create` it makes the copy, which stays closed |
 | `list_imports` | What you brought over, and when it was last read |
-| `switch_import` | Shows what changed in the old calendar since the copy. Called again with the `seen` token of that answer and the number of entries that are not copied as `accept_not_copied`, it opens the calendar, unless the old one changed in between |
+| `switch_import` | Shows what changed in the old calendar since the copy. Called again with the `seen` token of that answer and its number `not_copied_so_can_be_booked_here` as `accept_not_copied`, it opens the calendar, unless the old one changed in between |
 | `undo_import` | Takes the copy back while it is not open yet |
+
+Both `import_calendar` and `switch_import` name the whole days that are marked as free, each with an `id`. Your agent asks you about each one and passes your answers as `free_days`: the `id` with `close` or `open`. While one is missing, nothing is copied and nothing opens.
 
 For a table, three things go together:
 

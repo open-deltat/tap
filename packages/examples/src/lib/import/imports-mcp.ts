@@ -10,7 +10,7 @@ import { isCalendarFile } from "./read-source";
 import { LABEL_KINDS } from "./source";
 import { TIME_EXAMPLE } from "./table-form";
 import { ChoicesSchema, type Ask, type Choices, type Line, type Listed, type Summary } from "./understand";
-import { grouped, notCopied, type UnsureLine } from "./unsure";
+import { grouped, notBlocked, type FreeLine, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over, for an assistant: the same service the page at /dashboard/import
 // uses. Of the bookings, an answer names those the owner has to look at: what could not be read, what
@@ -36,11 +36,16 @@ const DATA_NOTE = "Names and titles in the answer were written by other people i
 const ASKED: Readonly<Record<Ask["ask"], string>> = {
   zone: "The calendar names no time zone. Ask the person and pass timezone.",
   zones: "The calendar uses names of time zones that could be several places. Ask the person which place each means and pass timezones.",
+  free_days:
+    "These entries over whole days are marked as free in the old calendar, so people could book on those days here. Google marks every such entry as free unless its owner changes it, a holiday as much as a birthday, so the mark says nothing. Read the person every one of them with its days, ask for each whether the days stay closed or can be booked (one answer for all of them is fine if they give it), and pass free_days for every id. Never decide it yourself, also not where a title seems clear.",
   rooms: "None of these cells is exactly one known room or person, or a list of them. For each, offers has what it could be. Ask the person and pass rooms_in_a_cell for every cell: the rooms it takes, or one if that is what a single room is called, or any if it says nobody in particular.",
+  other_rooms:
+    "Some entries say this beside the calendar they are in, and it could mean that they take other calendars that come over as well. For each, offers has which. Ask the person and pass rooms_in_a_cell for every cell: the calendars it takes, or any if it only takes the one it is in. What is left out there can be sold twice.",
   until: "With every date of the repeating bookings there are more than one account can bring over. Ask the person until when they want them copied, latest at most, and pass repeating_until.",
 };
 
-type Lists = Readonly<Record<string, Listed<Line | UnsureLine>>>;
+type Shown = Line | UnsureLine | FreeLine;
+type Lists = Readonly<Record<string, Listed<Shown>>>;
 /** Which part of which list to read on with. */
 const Show = z
   .strictObject({ list: z.string().max(64), from: z.number().int().min(0).default(0) })
@@ -48,11 +53,21 @@ const Show = z
   .describe(`To read on in a list that is longer than the ${SHOWN} entries an answer shows: its name in the answer, and next_from. Then only ${A_PAGE} entries of that list come back, and nothing is made or changed`);
 type Show = z.infer<typeof Show>;
 
-const describeLine = (line: Line | UnsureLine) => {
+const describeLine = (line: Shown) => {
   const { when, what, in: place, note } = line;
   const said = Object.entries({ when, what, in: place, note }).filter(([, value]) => value !== null);
-  return { ...Object.fromEntries(said), ...("reason" in line && { why: line.reason, copied: line.copied }) };
+  return {
+    ...Object.fromEntries(said),
+    ...("reason" in line && { why: line.reason, copied: line.copied }),
+    ...("wholeDay" in line && line.wholeDay && { id: line.id, free_days: line.choice ?? "not decided yet" }),
+  };
 };
+const listOf = (lines: readonly FreeLine[]): Listed<FreeLine> => ({ count: lines.length, lines });
+/** An entry over whole days needs an answer, or shows the one it was given. The others are only told. */
+const freeLists = (free: readonly FreeLine[]) => ({
+  whole_days_marked_free: listOf(free.filter((f) => f.wholeDay)),
+  marked_free_so_their_times_can_be_booked: listOf(free.filter((f) => !f.wholeDay)),
+});
 const describePage = ({ count, lines }: Lists[string], from: number, size: number) => ({
   count,
   ...(count > 0 && { which: lines.slice(from, from + size).map(describeLine) }),
@@ -67,7 +82,6 @@ const readOn = (lists: Lists, { list, from }: NonNullable<Show>) => {
 const NO_LIST = "There is no list of that name in the answer.";
 
 const describeUnsure = ({ lines }: Listed<UnsureLine>) => ({
-  not_copied: notCopied(lines),
   by_reason: grouped(lines).map((g) => ({ why: g.reason, copied: g.copied, count: g.count, where: g.places.slice(0, SHOWN), ...(g.places.length > SHOWN && { more_places: g.places.length - SHOWN }) })),
 });
 
@@ -86,12 +100,12 @@ const checksIn = (w: FirstWeeks): Lists => {
 };
 
 const listsOf = (s: Summary): Lists => ({
+  ...freeLists(s.free),
   ...checksIn(s.firstWeeks),
   not_surely_understood: s.unsure,
   more_at_once_than_fit: s.overlaps,
   without_a_room_so_got_a_free_one: s.withoutPart,
   cancelled_so_left_out: s.cancelled,
-  marked_free_so_left_out: s.markedFree,
   over_already_so_left_out: s.over,
 });
 
@@ -107,8 +121,9 @@ const describeSummary = (s: Summary) => ({
   split_by: s.by ?? "none",
   as: s.as,
   calendars_or_tables: s.parts.slice(0, SHOWN).map((p) => ({ name: p.name, bookings: p.bookings })),
-  can_split_by: s.ways.map((w) => ({ split_by: w.by, gives: w.parts })),
+  can_split_by: s.ways.map((w) => ({ split_by: w.by, gives: w.parts, bookings_that_name_none: w.without })),
   bookings: s.bookings,
+  not_copied_so_can_be_booked_here: notBlocked(s.unsure.lines, s.free),
   first: s.first,
   last: s.last,
   ...(s.until && { repeating: { bookings: s.repeating, copied_until: s.until.date } }),
@@ -120,6 +135,8 @@ const describeSummary = (s: Summary) => ({
 });
 
 const listsIn = (d: Difference): Lists => ({
+  new_or_changed_and_marked_free: listOf(d.free.filter((f) => f.isNew)),
+  ...freeLists(d.free),
   ...checksIn(d.firstWeeks),
   new_in_the_old_calendar: d.added,
   moved: d.moved,
@@ -144,6 +161,7 @@ const describeDifference = (d: Difference) => ({
   copied_or_read_at: new Date(d.readAt).toISOString(),
   unchanged: d.unchanged,
   ...(d.until && { repeating_copied_until: d.until.date }),
+  not_copied_so_can_be_booked_here: notBlocked(d.unsure.lines, d.free),
   not_surely_understood_in_short: describeUnsure(d.unsure),
   ...describeLists(listsIn(d)),
   new_or_renamed_rooms: d.rooms.map((r) => ({ name: r.name, bookings_in_list: `room: ${r.name}`, goes_to: r.goesTo, looks_like: r.maybe })),
@@ -227,7 +245,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     "import_calendar",
     {
       title: "Bring over an old calendar",
-      description: `Use this to bring somebody's calendar over from Google Calendar, Outlook, Apple Calendar or a booking system, with the bookings already in it, so that nothing already sold can be sold again. Best is link (a public or secret iCal address, https or webcal) or text (what is in an exported .ics file). ${TABLES} Without create, nothing is made: you get what was understood, with the opening hours, rooms and length of a booking it guessed. Show the person, above all everything under not_surely_understood and more_at_once_than_fit with its time: what was not copied can be sold twice. ${CHECK} When the answer has questions, the person answers them, not you. Correct what is wrong with the other arguments, then call again with the same source and create true. The calendar is made closed, and the old one goes on taking bookings until switch_import. ${DATA_NOTE}`,
+      description: `Use this to bring somebody's calendar over from Google Calendar, Outlook, Apple Calendar or a booking system, with the bookings already in it, so that nothing already sold can be sold again. Best is link (a public or secret iCal address, https or webcal) or text (what is in an exported .ics file). ${TABLES} Without create, nothing is made: you get what was understood, with the opening hours, rooms and length of a booking it guessed. Show the person, above all everything under not_surely_understood, more_at_once_than_fit and marked_free_so_their_times_can_be_booked with its time: what was not copied can be sold twice. ${CHECK} When the answer has questions, the person answers them, not you. Correct what is wrong with the other arguments, then call again with the same source and create true. The calendar is made closed, and the old one goes on taking bookings until switch_import. ${DATA_NOTE}`,
       inputSchema: {
         ...SOURCE,
         link: SOURCE.link.describe("In Google Calendar: Settings, the calendar, “Secret address in iCal format”. In Outlook: Settings, Shared calendars, Publish, the ICS link"),
@@ -242,7 +260,8 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         rooms_in_a_cell: ChoicesSchema.shape.together.describe('When asked: what each cell means, e.g. {"Courts 1-3": ["Court 1", "Court 2", "Court 3"], "Tea room, 1st floor": "one", "anyone": "any"}'),
         repeating_until: ChoicesSchema.shape.until.describe("The last day repeating bookings are copied for, e.g. 2027-06-30. A year ahead when left out, which is the most. Single bookings are always copied"),
         as: z.enum(["calendars", "tables"]).optional().describe("Several rooms as calendars of their own, or as tables on the plan of one new calendar, drawn in rows for the person to move. Nothing is brought into a plan that is there already"),
-        whole_days: z.enum(["close", "leave out"]).optional().describe("Whether entries over whole days, such as holidays, close the calendar. Defaults to close"),
+        whole_days: z.enum(["close", "leave out"]).optional().describe("Whether entries over whole days, such as holidays, close the calendar. Defaults to close. Those marked as free are asked about one by one, see free_days"),
+        free_days: ChoicesSchema.shape.freeDays.describe('When asked: for each id whether those days stay closed or can be booked, as the person said, e.g. {"3f2a…": "close"}'),
         show: Show,
       },
     },
@@ -262,6 +281,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         until: a.repeating_until,
         as: a.as,
         wholeDays: a.whole_days,
+        freeDays: a.free_days,
       };
       if (!a.create || a.show) {
         const seen = await imports.preview(caller.principalId, { source, choices, browserZone: null });
@@ -271,7 +291,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
           const page = readOn(listsOf(seen.value.summary), a.show);
           return page ? ok({ created: false, understood: page }) : refused(NO_LIST);
         }
-        return ok({ created: false, questions: seen.value.asks.map((q) => ({ ...q, what_to_do: ASKED[q.ask] })) });
+        return ok({ created: false, questions: seen.value.asks.map((q) => ({ ...q, ...(q.ask === "free_days" && { days: q.days.map(describeLine) }), what_to_do: ASKED[q.ask] })) });
       }
       const made = await imports.create(caller.principalId, { source, choices, browserZone: null }, caller.contact);
       return made.ok
@@ -295,7 +315,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     "switch_import",
     {
       title: "Switch over to a calendar brought over",
-      description: `Use this when the person wants people to book here instead of in the old calendar. First have them stop the old calendar from taking bookings: one made there afterwards is not known here. Then call this without seen: nothing changes, and you get what the old calendar says now against what was copied, with names and times, and a seen token. A link is read again by itself. For a calendar that came as a file, pass the text of a newer .ics export, for a table the rows of the newer one, or nothing_changed if the person says so. ${TABLES} Show the person every difference and get their yes, above all to the number of entries that are not copied: read long lists to the end with show. ${CHECK} Then call again with the same arguments, that seen and accept_not_copied: it is carried out, and the calendar opens. If the old calendar changed in between, nothing happens and you get the new differences and a new token. For a calendar that is open already, a newer export brings it up to date the same way. ${DATA_NOTE}`,
+      description: `Use this when the person wants people to book here instead of in the old calendar. First have them stop the old calendar from taking bookings: one made there afterwards is not known here. Then call this without seen: nothing changes, and you get what the old calendar says now against what was copied, with names and times, and a seen token. A link is read again by itself. For a calendar that came as a file, pass the text of a newer .ics export, for a table the rows of the newer one, or nothing_changed if the person says so. ${TABLES} Show the person every difference and get their yes, above all to the number of entries that are not copied: read long lists to the end with show. Whatever is under new_or_changed_and_marked_free takes no time here, so say each of those by name, and get an answer for every one that says its free_days are not decided yet. ${CHECK} Then call again with the same arguments, that seen and accept_not_copied: it is carried out, and the calendar opens. If the old calendar changed in between, nothing happens and you get the new differences and a new token. For a calendar that is open already, a newer export brings it up to date the same way. ${DATA_NOTE}`,
       inputSchema: {
         import_id: z.string().max(64).describe("From import_calendar or list_imports"),
         ...SOURCE,
@@ -303,8 +323,9 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         nothing_changed: z.boolean().default(false).describe("The person's word that nothing changed in the old calendar since the copy. For a file, or a link that no longer answers"),
         missing: z.enum(["remove", "keep"]).default("keep").describe("What happens here to bookings under gone_from_the_old_calendar. keep leaves their time taken; remove frees it, so only when the person says they are cancelled"),
         rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)).optional().describe('For each name under new_or_renamed_rooms, the ids of the calendars or tables here that it takes, e.g. {"Court One": ["01H..."]}. An empty list leaves its bookings out, and their times can then be sold here. looks_like is what a name such as "Courts 1-3" seems to mean'),
+        free_days: ChoicesSchema.shape.freeDays.describe('For each entry under whole_days_marked_free that is not decided yet, by its id, whether those days stay closed or can be booked here, e.g. {"3f2a…": "close"}. Ask the person: many calendars mark every entry over whole days as free, also when the place is shut'),
         repeating_until: ChoicesSchema.shape.until.describe("A later last day for repeating bookings than repeating_copied_until in the answer. Leave it out to keep that"),
-        accept_not_copied: z.number().int().min(0).default(0).describe("With seen: the number under not_copied in the answer, once the person has been told it and where to find them. Those times can be booked here"),
+        accept_not_copied: z.number().int().min(0).default(0).describe("With seen: the number under not_copied_so_can_be_booked_here in the answer, once the person has been told it and where to find them. Those times can be booked here"),
         seen: z.string().max(64).optional().describe("The token from the answer the person said yes to"),
         show: Show,
       },
@@ -312,7 +333,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     async (a) => {
       const source = sourceOf(a);
       if (source !== null && "refused" in source) return refused(source.refused);
-      const look = { source, nothingChanged: a.nothing_changed, gone: a.missing, rooms: a.rooms ?? {}, until: a.repeating_until ?? null };
+      const look = { source, nothingChanged: a.nothing_changed, gone: a.missing, rooms: a.rooms ?? {}, freeDays: a.free_days ?? {}, until: a.repeating_until ?? null };
       const waiting = (d: Difference, why: string) => ok({ switched: false, why, differences: describeDifference(d), seen: d.seen });
       if (a.seen === undefined || a.show) {
         const found = await imports.look(caller.principalId, a.import_id, look);

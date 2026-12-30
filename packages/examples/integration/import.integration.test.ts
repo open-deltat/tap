@@ -17,6 +17,7 @@ import { NOT_OPEN_YET, commitHold, holdSlot, holdTogether } from "../src/lib/boo
 import { DetailsFull, openBookingDetailsStore } from "../src/lib/booking-details";
 import { searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
 import { openCancelling } from "../src/lib/cancelling";
+import { closedTimes, closeForOnce } from "../src/lib/closed-times";
 import { createDirectBookings } from "../src/lib/direct-booking";
 import { noGuestMail, type GuestMail, type GuestNote } from "../src/lib/guest-mail";
 import { createHoldBudget } from "../src/lib/hold-budget";
@@ -24,7 +25,7 @@ import { createImportService, type ImportDeps, type Look, type Source } from "..
 import { openImports } from "../src/lib/import/imports";
 import { MAX_BOOKINGS, type Choices, type Listed } from "../src/lib/import/understand";
 import type { Read } from "../src/lib/import/source";
-import { notCopied } from "../src/lib/import/unsure";
+import { notBlocked } from "../src/lib/import/unsure";
 import { createMeetingService } from "../src/lib/meeting-request-service";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { createMyCalendars } from "../src/lib/my-calendars";
@@ -103,7 +104,7 @@ const fromTable = (rows: readonly string[]): Source => ({ kind: "file", bytes: n
 const whatIn = (list: Listed) => list.lines.map((l) => l.what);
 
 const open: { clients: DeltaT[] } = { clients: [] };
-const NOTHING_CHANGED: Look = { source: null, nothingChanged: true, gone: "keep", rooms: {}, until: null };
+const NOTHING_CHANGED: Look = { source: null, nothingChanged: true, gone: "keep", rooms: {}, freeDays: {}, until: null };
 
 function site({ now = Date.now, link = async () => ({ ok: false, error: "no link here" }) as const }: { now?: () => number; link?: (url: string) => Promise<Read<Uint8Array>> } = {}) {
   const dt = new DeltaT({
@@ -142,7 +143,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
   /** Look, and say yes to what was seen. */
   const agree = async (id: string, look: Look, owner = OWNER) => {
     const difference = must(await service.look(owner, id, look));
-    const done = must(await service.switchOver(owner, id, { ...look, seen: difference.seen, notCopied: notCopied(difference.unsure.lines) }));
+    const done = must(await service.switchOver(owner, id, { ...look, seen: difference.seen, notCopied: notBlocked(difference.unsure.lines, difference.free) }));
     if (!done.switched) throw new Error("the old calendar changed between the two");
     return { difference, import: done.import };
   };
@@ -156,7 +157,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     return { ok: true, value: { import: opened, summary: made.value.summary } } as const;
   };
   const bring = (events: readonly Old[], choices: Choices = {}) => bringFrom(fromIcs(events), choices);
-  const again = async (id: string, source: Source, gone: "remove" | "keep" = "remove", rooms: Look["rooms"] = {}) => (await agree(id, { source, nothingChanged: false, gone, rooms, until: null })).difference;
+  const again = async (id: string, source: Source, gone: "remove" | "keep" = "remove", rooms: Look["rooms"] = {}) => (await agree(id, { source, nothingChanged: false, gone, rooms, freeDays: {}, until: null })).difference;
   const hold = (id: string, start: number, end: number, person: string = randomUUID()) => holdSlot(booking, id, start, end, `https://issuer.test#${person}`);
   const book = async (id: string, start: number, end: number) => {
     const person = randomUUID();
@@ -300,7 +301,7 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     const [one, two] = made.calendars.map((c) => c.id);
     // The new one is last in the file and first in time.
     const renamed = [...rooms(2, "Court").map((l) => l.replace("Court 1", "Centre Court")), row(at(0, 8), "New", "Centre Court")];
-    const look: Look = { source: fromTable(renamed), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const look: Look = { source: fromTable(renamed), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
     const before = must(await s.service.look(OWNER, made.id, look));
     expect(before).toMatchObject({ rooms: [{ name: "Centre Court", bookings: { count: 5 }, goesTo: null }], roomsGone: ["Court 1"] });
     expect(before.rooms[0]?.bookings.lines[0]?.what).toBe("New");
@@ -319,7 +320,7 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     const s = site();
     const other = must(await s.service.create(OTHER, { source: fromIcs(tenDays()), choices: {}, browserZone: UTC })).import;
     const made = must(await s.copyOf(fromTable(rooms(2, "Court")))).import;
-    const look = { source: fromTable(rooms(3, "Court")), nothingChanged: false, gone: "keep", rooms: { "Court 3": [the(other.calendars[0]).id] }, until: null } as const;
+    const look = { source: fromTable(rooms(3, "Court")), nothingChanged: false, gone: "keep", rooms: { "Court 3": [the(other.calendars[0]).id] }, freeDays: {}, until: null } as const;
     expect(refusal(await s.service.look(OWNER, made.id, look))).toContain("Only the calendars");
   });
 });
@@ -344,7 +345,7 @@ describe.skipIf(!enabled)("a table that an assistant has read", () => {
     const s = site();
     const made = must(await s.copyOf(fromTable([row(at(0, 9), "Anna"), row(at(1, 9), "Ben")]), { week: EVERY_DAY })).import;
     const newer = fromTable([row(at(0, 9), "Anna"), `${wall(at(0, 14))},${wall(at(0, 14, 2))},,Cem`]);
-    const { firstWeeks } = must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "keep", rooms: {}, until: null }));
+    const { firstWeeks } = must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null }));
     expect(firstWeeks.rooms[0]?.days.slice(0, 3)).toMatchObject([{ hours: "09:00 to 14:02", bookings: 2 }, { hours: "09:00 to 10:00", bookings: 1 }, { hours: null, bookings: 0 }]);
     expect(whatIn(firstWeeks.short)).toEqual(["Cem"]);
     const same = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED)).firstWeeks;
@@ -353,7 +354,7 @@ describe.skipIf(!enabled)("a table that an assistant has read", () => {
 
   test("is no newer version of a calendar file that is told apart by something else, nor one without rooms", async () => {
     const s = site();
-    const look = (source: Source): Look => ({ source, nothingChanged: false, gone: "keep", rooms: {}, until: null });
+    const look = (source: Source): Look => ({ source, nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null });
     const events = tenDays().map((e, i): Old => ({ ...e, lines: [`LOCATION:Hall ${i % 2}`] }));
     const halls = must(await s.copyOf(fromIcs(events), { splitBy: "place" })).import;
     expect(refusal(await s.service.look(OWNER, halls.id, look(fromTable([row(at(0, 9), "Anna", "Hall 1")]))))).toContain("calendar file");
@@ -377,7 +378,7 @@ describe.skipIf(!enabled)("our own table, filled in by hand", () => {
     const made = must(await s.copyOf(filled, { week: EVERY_DAY, notInTable: "Tuesdays 18:00, club\n\n  Ben’s ten lessons " }));
     const missing = ["Tuesdays 18:00, club", "Ben’s ten lessons"];
     expect(made.summary.unsure.lines).toMatchObject(missing.map((what) => ({ what, copied: false })));
-    const newer: Look = { source: fromTable([row(at(0, 9), "Anna"), row(at(1, 9), "Cem")]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const newer: Look = { source: fromTable([row(at(0, 9), "Anna"), row(at(1, 9), "Cem")]), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
     for (const look of [NOTHING_CHANGED, newer]) {
       const difference = must(await s.service.look(OWNER, made.import.id, look));
       expect(whatIn(difference.unsure)).toEqual(missing);
@@ -400,7 +401,7 @@ describe.skipIf(!enabled)("the same calendar again", () => {
     const id = the(made.calendars[0]).id;
     expect(await s.again(made.id, fromIcs(tenDays()))).toMatchObject({ added: { count: 0 }, moved: { count: 0 }, gone: { count: 0 }, unchanged: 10 });
     const newer = fromIcs([...tenDays().slice(1), { uid: "new", start: at(0, 15), end: at(0, 16), guest: "Ben" }]);
-    expect(must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "remove", rooms: {}, until: null }))).toMatchObject({ added: { lines: [{ what: "Ben" }] }, gone: { lines: [{ what: "Anna" }] } });
+    expect(must(await s.service.look(OWNER, made.id, { source: newer, nothingChanged: false, gone: "remove", rooms: {}, freeDays: {}, until: null }))).toMatchObject({ added: { lines: [{ what: "Ben" }] }, gone: { lines: [{ what: "Anna" }] } });
     expect(await s.booked(id)).toHaveLength(10);
     await s.again(made.id, newer);
     expect((await s.booked(id))[0]?.start).toBe(at(0, 15));
@@ -456,7 +457,7 @@ describe.skipIf(!enabled)("the same calendar again", () => {
   test("nobody else can touch or see it", async () => {
     const s = site();
     const made = must(await s.bring(tenDays())).import;
-    const look: Look = { source: fromIcs([]), nothingChanged: false, gone: "remove", rooms: {}, until: null };
+    const look: Look = { source: fromIcs([]), nothingChanged: false, gone: "remove", rooms: {}, freeDays: {}, until: null };
     expect(refusal(await s.service.look(OTHER, made.id, look))).toContain("no import");
     expect(refusal(await s.service.switchOver(OTHER, made.id, { ...look, seen: "x", notCopied: 0 }))).toContain("no import");
     expect(refusal(await s.service.undo(OTHER, made.id))).toContain("no import");
@@ -520,7 +521,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
       const id = the(made.calendars[0]).id;
       return { s, clock, old, made, id, view: () => the(s.service.list(OWNER)[0]) };
     };
-    const READ_IT: Look = { source: null, nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const READ_IT: Look = { source: null, nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
     const sold = (uid: string, day: number): Old => ({ uid, start: at(day, 15), end: at(day, 16), title: `Sold ${uid}` });
 
     test("the owner sees what was sold since, says yes, it opens, and the link is gone", async () => {
@@ -652,13 +653,124 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     expect(must(await s.service.switchOver(OWNER, made.id, { ...NOTHING_CHANGED, seen, notCopied: 700 })).switched).toBe(true);
   });
 
+  describe("entries marked as free", () => {
+    const FREE = ["TRANSP:TRANSPARENT"];
+    const days = (uid: string, from: number, to: number, title: string): Old => ({ uid, start: at(from, 0), end: at(to, 0), wholeDay: true, title, lines: FREE });
+    const before = [...tenDays(), days("h", 20, 23, "Holiday"), days("b", 25, 26, "Birthday")];
+    const bringWith = async (s: ReturnType<typeof site>) => {
+      const asked = must(await s.service.preview(OWNER, { source: fromIcs(before), choices: {}, browserZone: UTC }));
+      if (asked.state !== "asks" || asked.asks[0]?.ask !== "free_days") throw new Error("nothing was asked");
+      const ids = new Map(asked.asks[0].days.map((d) => [d.what, d.id]));
+      const freeDays = { [the(ids.get("Holiday"))]: "close", [the(ids.get("Birthday"))]: "open" } as const;
+      const made = must(await s.copyOf(fromIcs(before), { week: EVERY_DAY, freeDays })).import;
+      return { made, id: the(made.calendars[0]).id };
+    };
+    const look = (...events: Old[]): Look => ({ source: fromIcs(events), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null });
+
+    test("over whole days are closed or open as their owner said, and nothing is made before that", async () => {
+      const s = site();
+      expect(refusal(await s.copyOf(fromIcs(before)))).toContain("answered first");
+      const { made, id } = await bringWith(s);
+      const { difference } = await s.agree(made.id, NOTHING_CHANGED);
+      expect(difference.free.map((f) => [f.what, f.choice])).toEqual([["Holiday", "close"], ["Birthday", "open"]]);
+      for (const day of [20, 22]) expect(refusal(await s.hold(id, at(day, 12), at(day, 13)))).not.toBeNull();
+      for (const day of [23, 25]) must(await s.hold(id, at(day, 12), at(day, 13)));
+      expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Birthday");
+      // A later export only brings up what is not known yet.
+      expect((must(await s.service.look(OWNER, made.id, look(...before)))).free.map((f) => [f.what, f.choice, f.isNew])).toEqual([["Holiday", "close", false], ["Birthday", "open", false]]);
+    });
+
+    test("and new or changed since the copy are named, and it stays closed until they are decided", async () => {
+      const s = site();
+      const { made, id } = await bringWith(s);
+      const call: Old = { uid: "c", start: at(4, 15), end: at(4, 16), title: "Call", lines: FREE };
+      const newer = look(...before.slice(0, -1), days("b", 25, 27, "Birthday"), days("w", 30, 31, "Water damage"), call);
+      const first = must(await s.service.look(OWNER, made.id, newer));
+      expect(first.free.filter((f) => f.isNew).map((f) => [f.what, f.choice])).toEqual([["Call", null], ["Birthday", null], ["Water damage", null]]);
+      expect(refusal(await s.service.switchOver(OWNER, made.id, { ...newer, seen: first.seen, notCopied: 1 }))).toContain("Water damage");
+
+      const freeDays = Object.fromEntries(first.free.filter((f) => f.isNew && f.wholeDay).map((f) => [f.id, f.what === "Birthday" ? ("open" as const) : ("close" as const)]));
+      const second = must(await s.service.look(OWNER, made.id, { ...newer, freeDays }));
+      expect([second.seen === first.seen, whatIn(second.added), second.unchanged]).toEqual([false, ["Water damage"], 11]);
+      // The call's time can be booked here, so its owner says that they have seen it.
+      expect(refusal(await s.service.switchOver(OWNER, made.id, { ...newer, freeDays, seen: second.seen, notCopied: 0 }))).toContain("1 entry");
+      await s.agree(made.id, { ...newer, freeDays });
+      expect(refusal(await s.hold(id, at(30, 12), at(30, 13)))).not.toBeNull();
+      must(await s.hold(id, at(26, 12), at(26, 13)));
+      must(await s.hold(id, at(4, 15), at(4, 16)));
+    });
+
+    test("and new between looking and saying yes: nothing opens", async () => {
+      const s = site();
+      const { made } = await bringWith(s);
+      const { seen } = must(await s.service.look(OWNER, made.id, look(...before)));
+      const call: Old = { uid: "c", start: at(4, 15), end: at(4, 16), title: "Call", lines: FREE };
+      expect(must(await s.service.switchOver(OWNER, made.id, { ...look(...before, call), seen, notCopied: 1 })).switched).toBe(false);
+    });
+  });
+
+  test("a time its owner closed by hand stays closed, and a booking the newer export has there is taken", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    const dayOf = (day: number) => new Date(at(day, 0)).toISOString().slice(0, 10);
+    for (const day of [40, 41]) must(await closeForOnce(s.mine, { id, owner: OWNER, close: { items: null, fromDay: dayOf(day), toDay: dayOf(day), hours: { from: "15:00", to: "16:00" } } }));
+    const newer = fromIcs([...tenDays(), { uid: "corrected", start: at(40, 15), end: at(40, 16), title: "Corrected" }]);
+    const { difference } = await s.agree(made.id, { source: newer, nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null });
+    expect(whatIn(difference.added)).toEqual(["Corrected"]);
+    expect((await s.booked(id)).filter((b) => b.start === at(40, 15))).toHaveLength(1);
+    const closed = await closedTimes(s.dt, the(s.registry.get(id)), Date.now());
+    expect(closed.map(({ start, end }) => [start, end])).toEqual([[at(40, 15), at(40, 16)], [at(41, 15), at(41, 16)]]);
+    for (const day of [40, 41]) expect(refusal(await s.hold(id, at(day, 15), at(day, 16)))).not.toBeNull();
+    must(await s.hold(id, at(41, 16), at(41, 17)));
+  });
+
+  describe("two courts, each a calendar of its own", () => {
+    const calendars = (one: readonly Old[], two: readonly Old[]): Source => {
+      const named = (name: string, events: readonly Old[]) => new TextDecoder().decode(ics(events)).replace("Old studio", name);
+      return { kind: "file", bytes: new TextEncoder().encode(named("Court 1", one) + named("Court 2", two)) };
+    };
+    const game = (uid: string, day: number, ...lines: string[]): Old => ({ uid, start: at(day, 10), end: at(day, 11), title: `Game ${uid}`, lines });
+    const cup = game("cup", 6, "RESOURCES:Court 1,Court 2");
+
+    test("a tournament in one of them that names both takes both, and is taken once where both have it", async () => {
+      for (const there of [[], [cup]]) {
+        const s = site();
+        const made = must(await s.copyOf(calendars([game("a", 0), cup], [game("b", 1), ...there]), { week: EVERY_DAY, splitBy: "calendar" })).import;
+        const newer: Look = { source: calendars([game("a", 0), cup], [game("b", 1), ...there]), nothingChanged: false, gone: "remove", rooms: {}, freeDays: {}, until: null };
+        const { difference } = await s.agree(made.id, newer);
+        expect([difference.unchanged, difference.added.count, difference.changed.count, difference.gone.count]).toEqual([4, 0, 0, 0]);
+        for (const { id } of made.calendars) expect((await s.booked(id)).filter((b) => b.start === at(6, 10))).toHaveLength(1);
+      }
+    });
+
+    test("one that is new since the copy takes both as well, and an unclear name is shown", async () => {
+      const s = site();
+      const made = must(await s.copyOf(calendars([game("a", 0)], [game("b", 1)]), { week: EVERY_DAY, splitBy: "calendar" })).import;
+      const newer: Look = { source: calendars([game("a", 0), cup, game("c", 7, "LOCATION:Court 2\\, club house")], [game("b", 1)]), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
+      const { difference } = await s.agree(made.id, newer);
+      expect(difference.added.lines).toMatchObject([{ what: "Game cup", in: "Court 1, Court 2" }, { what: "Game c", in: "Court 1" }]);
+      expect(difference.unsure.lines).toMatchObject([{ what: "Game c", in: "Court 2, club house", copied: true, reason: expect.stringContaining("only takes the one it is in") }]);
+    });
+
+    test("the same entry reads the same both times, whatever stands in it as its place", async () => {
+      const s = site();
+      const events = [...tenDays().map((e, i): Old => ({ ...e, lines: [`LOCATION:Field ${i % 2 === 0 ? "A" : "B"}`] })), game("both", 6, "LOCATION:Field A + Field B")];
+      const made = must(await s.copyOf(fromIcs(events), { week: EVERY_DAY, splitBy: null })).import;
+      const { difference } = await s.agree(made.id, { source: fromIcs(events), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null });
+      expect([difference.unchanged, difference.changed.lines]).toEqual([11, []]);
+      const { bookings } = must(await getOwnedCalendar(s.mine, { id: the(made.calendars[0]).id, owner: OWNER }));
+      expect(bookings.find((b) => b.start === at(6, 10))?.who?.note).toBe("Field A + Field B");
+    });
+  });
+
   test("“Courts 1-3” in a newer export is no fourth court: the three it names are offered", async () => {
     const s = site();
     const game = (n: number, court: string): Old => ({ uid: `g${n}`, start: at(n, 10), end: at(n, 11), title: `Game ${n}`, rooms: [court] });
     const games = [game(0, "Court 1"), game(1, "Court 2"), game(2, "Court 3")];
     const made = must(await s.copyOf(fromIcs(games), { week: EVERY_DAY, splitBy: "room" })).import;
     const ids = made.calendars.map((c) => c.id);
-    const look: Look = { source: fromIcs([...games, game(5, "Courts 1-3")]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const look: Look = { source: fromIcs([...games, game(5, "Courts 1-3")]), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
     expect(must(await s.service.look(OWNER, made.id, look)).rooms).toMatchObject([{ name: "Courts 1-3", goesTo: null, maybe: ids }]);
     await s.agree(made.id, { ...look, rooms: { "Courts 1-3": ids } });
     for (const id of ids) expect(refusal(await s.hold(id, at(5, 10), at(5, 11)))).not.toBeNull();
@@ -673,7 +785,7 @@ describe.skipIf(!enabled)("what one account may take of the store", () => {
     const s = site();
     const made = must(await s.bring(many(3_000))).import;
     expect(refusal(await s.copyOf(fromIcs(many(2_100, "b"))))).toContain("5,000");
-    expect(refusal(await s.service.look(OWNER, made.id, { source: fromIcs(many(3_000, "c", 200)), nothingChanged: false, gone: "keep", rooms: {}, until: null }))).toContain("5,000");
+    expect(refusal(await s.service.look(OWNER, made.id, { source: fromIcs(many(3_000, "c", 200)), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null }))).toContain("5,000");
     expect(await stored(s)).toBe(3_000);
   }, 60_000);
 
@@ -754,7 +866,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
   test("deltat fails in the middle of switching: it stays closed, and doing it again finishes it", async () => {
     const s = site();
     const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
-    const newer: Look = { source: fromIcs([...tenDays(), { uid: "since", start: at(0, 15), end: at(0, 16) }]), nothingChanged: false, gone: "keep", rooms: {}, until: null };
+    const newer: Look = { source: fromIcs([...tenDays(), { uid: "since", start: at(0, 15), end: at(0, 16) }]), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
     const create = spyOn(s.dt.bookings, "create").mockRejectedValue(new Error("connection lost"));
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     const { seen } = must(await s.service.look(OWNER, made.id, newer));
@@ -874,7 +986,7 @@ describe.skipIf(!enabled)("the guests of the old calendar", () => {
     const made = must(await s.copyOf(fromIcs(guests()), { week: EVERY_DAY, slotMinutes: 60 })).import;
     const id = the(made.calendars[0]).id;
     expect((await s.details.forCalendars([id])).map((d) => [d.email, d.guestUntold, d.account])).toEqual(guests().map((g) => [`${the(g.guest).toLowerCase()}@example.com`, true, null]));
-    const newer: Look = { source: fromIcs(guests().slice(1).map((g, i) => (i === 0 ? { ...g, start: at(1, 11), end: at(1, 12) } : g))), nothingChanged: false, gone: "remove", rooms: {}, until: null };
+    const newer: Look = { source: fromIcs(guests().slice(1).map((g, i) => (i === 0 ? { ...g, start: at(1, 11), end: at(1, 12) } : g))), nothingChanged: false, gone: "remove", rooms: {}, freeDays: {}, until: null };
     await s.agree(made.id, newer);
     const [first] = await s.booked(id);
     expect(must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: the(first).id }))).toEqual({ guestIsMailed: false, refunded: false });

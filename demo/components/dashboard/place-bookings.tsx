@@ -15,9 +15,11 @@ import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
+import { BookingsMonth } from "./bookings-month";
 import { CancelBooking } from "./cancel-booking";
 import { ClosedForOnce, during } from "./closed-for-once";
-import { dayFromToday, dayView } from "./day-view";
+import { DayOrMonth, type ViewMode } from "./day-or-month";
+import { dayFromToday, dayView, offsetFromToday, sayTimes } from "./day-view";
 import { liveBooking, type LiveBooking } from "./live-booking";
 
 // The owner's evening: the room at one time with who sits where, and under it the whole day, one row
@@ -53,6 +55,7 @@ export function PlaceBookings({
   const [holds, setHolds] = useState(initialHolds);
   const [closed, setClosed] = useState(initialClosed);
   const [dayOffset, setDayOffset] = useState(0);
+  const [mode, setMode] = useState<ViewMode>("day");
   const [chosen, setChosen] = useState<number | null>(null);
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -128,7 +131,7 @@ export function PlaceBookings({
           <div className="[overflow-wrap:anywhere]">
             <p className="font-medium tabular-nums text-dt-ink">
               {named ? `${namesOf([b.resourceId, ...b.alongWith])}, ` : ""}
-              {clock.format(b.start)} to {clock.format(b.end)}
+              {sayTimes(b, timezone, locale)}
             </p>
             <p className="text-dt-ink-2">{who(b)}</p>
             {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
@@ -156,9 +159,28 @@ export function PlaceBookings({
     if (openedName !== undefined) keepInView(openedName);
   }, [openedName]);
 
+  if (mode === "month") {
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="flex">
+          <DayOrMonth mode={mode} onChoose={setMode} />
+        </div>
+        <BookingsMonth
+          bookings={bookings}
+          timezone={timezone}
+          onSelectDay={(d) => {
+            setDayOffset(offsetFromToday(now, timezone, d));
+            setMode("day");
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <DayOrMonth mode={mode} onChoose={setMode} />
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="icon" className="max-sm:size-11" onClick={() => setDayOffset((d) => d - 1)} aria-label="Previous day">
             <ChevronLeft />

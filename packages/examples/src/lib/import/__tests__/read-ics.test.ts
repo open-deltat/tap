@@ -51,9 +51,40 @@ describe("single entries", () => {
     );
     const start = Date.parse("2027-01-05T09:00:00Z");
     const at9 = { start, end: start + 3_600_000, wholeDay: false };
-    expect(r.leftOut).toMatchObject({ cancelled: [{ what: "Entry a", at: at9 }], free: [{ what: "Entry b", at: at9 }, { what: "Entry c", at: at9 }] });
+    expect(r.leftOut).toMatchObject({ cancelled: [{ what: "Entry a", at: at9 }] });
+    expect(r.free).toMatchObject([{ what: "Entry b", at: at9, days: [] }, { what: "Entry c", at: at9, days: [] }]);
     expect(r.unsure).toMatchObject([{ what: "Reminder", at: { start, end: null }, problem: "has no end", copied: false }]);
     expect(r.entries.map((e) => [e.uid, e.unconfirmed])).toEqual([["d", true]]);
+  });
+
+  describe("marked as free", () => {
+    const free = async (...events: (readonly string[])[]) => (await read(file(...events.map((e) => [...e, "TRANSP:TRANSPARENT"])))).free;
+    const off = ["UID:off", "SUMMARY:Closed", "DTSTART;VALUE=DATE:20270215", "DTEND;VALUE=DATE:20270217"];
+
+    test("whole days are there with every date they have, also as a time from midnight to midnight", async () => {
+      const midnights = ["UID:m", "DTSTART;TZID=Europe/Berlin:20270215T000000", "DTEND;TZID=Europe/Berlin:20270217T000000"];
+      const span = ["2027-02-14T23:00", "2027-02-16T23:00", true];
+      for (const event of [off, midnights]) expect((await free(event)).map((f) => f.days.map((d) => [iso(d.start), iso(d.end), d.wholeDay]))).toEqual([[span]]);
+      expect((await free([...off, "RRULE:FREQ=MONTHLY;COUNT=3"]))[0]?.days).toHaveLength(3);
+    });
+
+    test("with two calendars in one file, each says which calendar it is in", async () => {
+      const court = (name: string) => file([...off, "TRANSP:TRANSPARENT"]).replace("BEGIN:VEVENT", `X-WR-CALNAME:${name}\r\nBEGIN:VEVENT`);
+      const both = (await read(`${court("Court 1")}\r\n${court("Court 2")}`)).free;
+      expect(both.map((f) => f.room)).toEqual(["Court 1", "Court 2"]);
+      expect(new Set(both.map((f) => f.id)).size).toBe(2);
+    });
+
+    test("one without an end is there too, since its time is not taken", async () => {
+      expect(await free(["UID:e", "DTSTART:20270105T090000Z", "SUMMARY:Call"])).toMatchObject([{ what: "Call", at: { end: null }, days: [] }]);
+    });
+
+    test("one is known again under another UID, and is another one as soon as it says something else", async () => {
+      const idOf = async (...lines: string[]) => (await free(lines))[0]?.id;
+      const before = await idOf(...off);
+      expect(await idOf("UID:other", ...off.slice(1), "DESCRIPTION:A note")).toBe(before);
+      for (const changed of [["UID:off", "SUMMARY:Water damage", ...off.slice(2)], [...off.slice(0, 3), "DTEND;VALUE=DATE:20270218"], [...off, "LOCATION:Court 2"]]) expect(await idOf(...changed)).not.toBe(before);
+    });
   });
 
   test("a calendar that takes everything back takes nothing up", async () => {

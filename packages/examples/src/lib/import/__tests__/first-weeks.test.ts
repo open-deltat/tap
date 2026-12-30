@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { firstWeeks, sayLength, type Taken } from "../first-weeks";
+import { sayWhen } from "../source";
 
 const MIN = 60_000;
 const NOW = Date.parse("2027-01-04T08:00:00Z");
@@ -66,6 +67,18 @@ describe("what stands out", () => {
     expect(w.quiet).toEqual([{ name: "Court 3", bookings: 1, others: 10 }]);
     expect([w.short, w.long, w.night, w.wholeDays].map((l) => l.count)).toEqual([0, 0, 0, 0]);
   });
+});
+
+test("whole days are said as days, never with the midnight after them", () => {
+  const berlin = (day: string) => Date.parse(`${day}T00:00:00+01:00`);
+  const say = (from: string, to: string, wholeDay: boolean) => sayWhen({ start: berlin(from), end: berlin(to), wholeDay }, "Europe/Berlin");
+  for (const flagged of [true, false]) {
+    expect(say("2027-02-01", "2027-02-05", flagged)).toBe("Mon 1 Feb to Thu 4 Feb 2027, whole days");
+    expect(say("2027-02-01", "2027-02-02", flagged)).toBe("Mon 1 Feb 2027, whole day");
+    expect(say("2026-12-31", "2027-01-02", flagged)).toBe("Thu 31 Dec 2026 to Fri 1 Jan 2027, whole days");
+  }
+  const start = berlin("2027-02-01") + 9 * 60 * MIN;
+  expect(sayWhen({ start, end: start + 24 * 60 * MIN, wholeDay: false }, "Europe/Berlin")).toBe("Mon, 1 Feb 2027, 09:00 to Tue, 2 Feb 2027, 09:00");
 });
 
 test("lengths are said the way people say them", () => {

@@ -7,10 +7,10 @@ import { placesOf } from "./copy-bookings";
 import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
 import { MAX_PARTS, NOTHING_KNOWN, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
 import type { SourceReading } from "./read-source";
-import { sameName, tellRooms, type SharedCell } from "./rooms";
-import { LABEL_KINDS, Temporal, isPlace, nameOf, sayDay, sayWhen, type LabelKind, type Mention, type NotUsed, type Read, type SourceEntry, type Unsure } from "./source";
+import { alsoTaken, sameName, tellRooms, type SharedCell } from "./rooms";
+import { LABEL_KINDS, Temporal, isPlace, nameOf, sayDay, sayWhen, type FreeEntry, type LabelKind, type Mention, type NotUsed, type Read, type SourceEntry, type Unsure } from "./source";
 import { placeEntries } from "./timeline";
-import { notCopied, type UnsureLine } from "./unsure";
+import { notCopied, type FreeLine, type UnsureLine } from "./unsure";
 
 // From what the old calendar says to what would be made here, with every guess in the open. The page
 // and the assistant show the same Understanding, send back what is wrong as Choices, and get a new one.
@@ -41,6 +41,8 @@ export const ChoicesSchema = z.strictObject({
   as: z.enum(["calendars", "tables"]).optional(),
   /** Whether entries over whole days, such as holidays, close the calendar. */
   wholeDays: z.enum(["close", "leave out"]).optional(),
+  /** For each entry over whole days that is marked as free, by its id: whether those days are closed all the same. Never guessed. */
+  freeDays: z.record(z.string().max(64), z.enum(["close", "open"])).optional(),
   /** What the owner knows is not in the table they filled in, one to a line, or nothing where all of it is. Nobody but them can know. */
   notInTable: z.string().max(20_000).optional(),
 });
@@ -114,6 +116,27 @@ export const unsureLines = (unsure: readonly Unsure[], zone: string): UnsureLine
     .sort((a, b) => Number(a.u.copied) - Number(b.u.copied) || (a.on ?? 0) - (b.on ?? 0))
     .map(({ u, on }) => ({ ...mentionLine(u, zone), in: u.room, note: u.said === null ? null : `“${u.said}”`, reason: u.problem, copied: u.copied, day: on === null ? null : sayDay(on, zone) }));
 
+type FreeChoices = NonNullable<Choices["freeDays"]>;
+/** `known` are the ids from the copy; null at the copy itself, where nothing is new. */
+export const freeLines = (free: readonly FreeEntry[], choices: FreeChoices, zone: string, known: ReadonlySet<string> | null): FreeLine[] =>
+  [...free]
+    .sort((a, b) => a.at.start - b.at.start)
+    .map((f) => {
+      const wholeDay = f.days.length > 0;
+      const dates = f.days.length;
+      return {
+        ...mentionLine({ what: f.what, at: { ...f.at, wholeDay } }, zone),
+        in: f.room,
+        note: dates > 1 ? `${dates} times` : null,
+        id: f.id,
+        wholeDay,
+        choice: wholeDay ? (choices[f.id] ?? null) : null,
+        isNew: known !== null && !known.has(f.id),
+      };
+    });
+/** Their days, where the owner said they stay closed. */
+export const closedDays = (free: readonly FreeEntry[], choices: FreeChoices): SourceEntry[] => free.flatMap((f) => (choices[f.id] === "close" ? f.days : []));
+
 /** A day as 2027-06-30 and as its owner reads it. */
 export interface Until {
   readonly date: string;
@@ -155,8 +178,8 @@ export interface Summary {
   readonly by: LabelKind | null;
   readonly as: Layout["as"];
   readonly parts: readonly { readonly name: string; readonly bookings: number }[];
-  /** Every way to tell rooms apart that this file offers. */
-  readonly ways: readonly { readonly by: LabelKind; readonly parts: number }[];
+  /** Every way to tell rooms apart that this file offers, and how many bookings don't say which one they are for. */
+  readonly ways: readonly { readonly by: LabelKind; readonly parts: number; readonly without: number }[];
   /** Bookings that don't say which room they are for, and got one that is free. */
   readonly withoutPart: Listed;
   readonly bookings: number;
@@ -170,7 +193,7 @@ export interface Summary {
   /** What was not surely understood. */
   readonly unsure: Listed<UnsureLine>;
   readonly cancelled: Listed;
-  readonly markedFree: Listed;
+  readonly free: readonly FreeLine[];
   /** Rows of a table that are over already. */
   readonly over: Listed;
   readonly firstWeeks: FirstWeeks;
@@ -185,7 +208,11 @@ export type Ask =
   | { readonly ask: "zone" }
   /** Names of time zones in the file that nobody but its owner can place. */
   | { readonly ask: "zones"; readonly names: readonly string[] }
+  /** People could book on these days, and only their owner knows whether that is right. */
+  | { readonly ask: "free_days"; readonly days: readonly FreeLine[] }
   | { readonly ask: "rooms"; readonly by: LabelKind; readonly cells: readonly SharedCell[] }
+  /** What entries say beside the calendar they are in, and could be other calendars that come over as well. */
+  | { readonly ask: "other_rooms"; readonly by: LabelKind; readonly cells: readonly SharedCell[] }
   /** With every date of the repeating ones there are too many bookings. `latest` is the last day that fits. */
   | { readonly ask: "until"; readonly bookings: number; readonly most: number; readonly latest: Until };
 export type Understanding =
@@ -232,21 +259,21 @@ export async function understand(reading: SourceReading, choices: Choices, about
   ];
   if (asks.length > 0 || zone === null) return { ok: true, value: { state: "asks", asks } };
   const most = MAX_BOOKINGS.toLocaleString("en");
-  if (notCopied(unsureLines(reading.unsure, zone)) > MAX_BOOKINGS) {
+  const unsure = unsureLines(reading.unsure, zone);
+  if (notCopied(unsure) > MAX_BOOKINGS) {
     return { ok: false, error: `More than ${most} entries in that file cannot be read. Export it again, or export a shorter period.` };
   }
+  const chosen = choices.freeDays ?? {};
+  const free = freeLines(reading.free, chosen, zone, null);
+  if (free.length > MAX_BOOKINGS) return { ok: false, error: `More than ${most} entries in that file are marked as free. Export a shorter period, or without the calendar they are in.` };
+  if (free.some((f) => f.wholeDay && f.choice === null)) return { ok: true, value: { state: "asks", asks: [{ ask: "free_days", days: free.filter((f) => f.wholeDay) }] } };
 
   const closes = choices.wholeDays !== "leave out";
   const until = choices.until ?? about.until;
-  const read: readonly SourceEntry[] = onlyUntil(reading.entries, until, zone).filter((e) => closes || !e.wholeDay);
-  const unclear = new Map<LabelKind, readonly SharedCell[]>();
+  const read = onlyUntil([...reading.entries.filter((e) => closes || !e.wholeDay), ...closedDays(reading.free, chosen)], until, zone);
   // In a table every room is one room by its form.
-  const entries = (isTable ? [] : LABEL_KINDS).reduce((before, kind) => {
-    const told = tellRooms(before, kind, { together: choices.together ?? {} });
-    unclear.set(kind, told.unclear);
-    return told.entries;
-  }, read);
-  const next = ahead(entries, about.now);
+  const tell = (kind: LabelKind) => (isTable ? { entries: read, unclear: [] } : tellRooms(read, kind, { together: choices.together ?? {} }));
+  const next = ahead(read, about.now);
   /** A repeating booking without an end is one a week for good, so the owner says how far ahead is enough. */
   const askUntil = (bookings: number, error: string): Read<Understanding> => {
     // Each entry makes about as many bookings as the others.
@@ -255,13 +282,15 @@ export async function understand(reading: SourceReading, choices: Choices, about
   };
   if (next.length > MAX_BOOKINGS) return askUntil(next.length, `That is ${next.length.toLocaleString("en")} bookings still to come. ${most} is the most one account can bring over.`);
 
-  const { possible, guess } = guessSplit(entries, isTable);
+  const { possible, guess } = guessSplit(read, (kind) => tell(kind).entries, isTable);
   const by = choices.splitBy === undefined ? (guess?.by ?? null) : choices.splitBy;
+  // Without rooms told apart, one that takes two of them still takes two places where several fit.
+  const told = tell(by ?? "room");
+  if (told.unclear.length > 0 && (by !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", by: by ?? "room", cells: told.unclear }] } };
+  const { entries, unclear } = by === null || isTable ? { ...told, unclear: [] } : alsoTaken(told.entries, by, { together: choices.together ?? {}, rooms: splitBy(told.entries, by).parts.map((p) => p.name) });
+  if (by !== null && unclear.length > 0) return { ok: true, value: { state: "asks", asks: [{ ask: "other_rooms", by, cells: unclear }] } };
   const split = by === null ? null : splitBy(entries, by);
   if (split && split.parts.length === 0) return { ok: false, error: "No booking in that file says that, so it cannot tell your rooms apart." };
-  // Several rooms in one calendar only count where it has more than one place.
-  const cells = unclear.get(by ?? "room") ?? [];
-  if (cells.length > 0 && (split !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", by: by ?? "room", cells }] } };
   if (split && split.parts.length > MAX_PARTS) return { ok: false, error: `That would be ${split.parts.length} calendars. ${MAX_PARTS} is the most.` };
 
   const count = split?.parts.length ?? 1;
@@ -286,7 +315,6 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const hours = choices.week ? { week: choices.week, from: "you" as const } : guessHours(entries, zone);
   const slotMinutes = choices.slotMinutes ?? guessSlotMinutes(entries);
   const [first, last] = [next.reduce<SourceEntry | null>((a, b) => (a && a.start <= b.start ? a : b), null), next.reduce<SourceEntry | null>((a, b) => (a && a.start >= b.start ? a : b), null)];
-  const unsure = unsureLines(reading.unsure, zone);
   const nameless = new Set(split?.without);
   const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until };
   const summary: Summary = {
@@ -302,7 +330,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
     by,
     as,
     parts: parts.map((p) => ({ name: p.name, bookings: p.entries.length })),
-    ways: possible.map((s) => ({ by: s.by, parts: s.parts.length })),
+    ways: possible.map((s) => ({ by: s.by, parts: s.parts.length, without: ahead(s.without, about.now).length })),
     withoutPart: listed(
       parts
         .flatMap((p) => p.entries.filter((e) => nameless.has(e) && !e.wholeDay).map((entry) => ({ entry, in: p.name })))
@@ -323,7 +351,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
     ),
     unsure: { count: unsure.length, lines: unsure },
     cancelled: listed(reading.leftOut.cancelled.map((m) => mentionLine(m, zone))),
-    markedFree: listed(reading.leftOut.free.map((m) => mentionLine(m, zone))),
+    free,
     over: listed(reading.leftOut.over.map((m) => mentionLine(m, zone))),
     firstWeeks: firstWeeks(parts.map((p) => ({ name: split ? p.name : null, taken: p.entries.map(takenBy) })), zone, about.now),
     notUsed: reading.notUsed,

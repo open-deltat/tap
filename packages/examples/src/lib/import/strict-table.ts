@@ -131,7 +131,8 @@ function readRows(rows: readonly Row[], { zone, now }: TableOptions): Read<Readi
     ok: true,
     value: {
       entries,
-      leftOut: { cancelled: [], free: [], over: entries.filter((e) => e.end <= now).map((e) => ({ what: e.name, at: { start: e.start, end: e.end, wholeDay: false } })) },
+      free: [],
+      leftOut: { cancelled: [], over: entries.filter((e) => e.end <= now).map((e) => ({ what: e.name, at: { start: e.start, end: e.end, wholeDay: false } })) },
       unsure: [],
       notUsed: [],
       unknownZones: [],

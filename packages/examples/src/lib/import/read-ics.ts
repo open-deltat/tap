@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import ICAL from "ical.js";
 import { RRuleTemporal } from "rrule-temporal";
 import { collapseDisplayText } from "../display-text";
-import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, type LabelKind, type Mention, type NotUsed, type Read, type Reading, type SourceEntry, type Unsure, type When, type Window } from "./source";
+import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, isWholeDays, type FreeEntry, type LabelKind, type Mention, type NotUsed, type Read, type Reading, type SourceEntry, type Unsure, type When, type Window } from "./source";
 import { takeTurns } from "./turns";
 import { instantAt, wallAt, zoneOf, type Observance, type Zone, type ZoneDefinition } from "./zones";
 
@@ -194,8 +195,14 @@ function detailsOf(event: Component, calendar: string | null) {
 const sequenceOf = (event: Component): number => Number(first(event, "sequence")?.[3] ?? 0);
 
 /** Everything that makes it another booking than one with the same UID. */
-const contentOf = (event: Component): string =>
-  JSON.stringify(["dtstart", "dtend", "duration", "rrule", "rdate", "exdate", "summary", "location", "attendee"].map((name) => all(event, name)));
+const TIMES = ["dtstart", "dtend", "duration", "rrule", "rdate", "exdate"];
+const contentOf = (event: Component): string => JSON.stringify([...TIMES, "summary", "location", "attendee"].map((name) => all(event, name)));
+
+/** Known by what it says and not by its UID, which some calendars write anew each time: one that was changed is one its owner has not seen. */
+const freeIdOf = (event: Component, calendar: string | null): string => {
+  const { title, labels } = detailsOf(event, calendar);
+  return createHash("sha256").update(JSON.stringify([TIMES.map((name) => all(event, name)), title, labels])).digest("hex").slice(0, 12);
+};
 
 interface Occurrence extends When {
   readonly event: Component;
@@ -307,7 +314,7 @@ const titleOf = (event: Component): string => textIn(event, "summary") ?? NO_TIT
 interface Group {
   readonly entries: readonly SourceEntry[];
   readonly cancelled: readonly Mention[];
-  readonly free: readonly Mention[];
+  readonly free: readonly FreeEntry[];
   readonly unsure: readonly Unsure[];
 }
 
@@ -351,22 +358,34 @@ function readGroup(uid: string, events: readonly Component[], cancelsAll: boolea
 
   const state = (o: Occurrence) => (cancelsAll ? "cancelled" : statusOf(o.event));
   const isAhead = (o: Occurrence) => o.end > window.now;
-  const mention = ({ event, start, end, wholeDay }: Occurrence): Mention => ({ what: titleOf(event), at: { start, end: end > start ? end : null, wholeDay } });
+  const mention = ({ event, start, end, wholeDay }: Occurrence) => ({ what: titleOf(event), at: { start, end: end > start ? end : null, wholeDay } }) satisfies Mention;
   /** The next one of each, not every date it repeats on. */
   const nextOf = (occurrences: readonly Occurrence[]): Occurrence[] =>
     [...Map.groupBy(occurrences.filter(isAhead), (o) => o.event).values()].map((list) => list.reduce((a, b) => (b.start < a.start ? b : a)));
 
   const occurrences = read.flatMap((r) => r.occurrences).filter((o) => o.end > window.from);
   const taken = (o: Occurrence) => state(o) === "busy" || state(o) === "tentative";
+  const entryOf = (o: Occurrence): SourceEntry => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, series: o.series, unconfirmed: state(o) === "tentative", ...detailsOf(o.event, label) });
+  const free = Map.groupBy([...occurrences, ...read.flatMap((r) => r.noEnd)].filter((o) => state(o) === "free" && isAhead(o)), (o) => o.event);
   const replaced = older.flatMap((event) => {
     attempt(event, () => momentIn(event, "dtstart", clock));
     const at = whenIfKnown(event);
     return at !== null && at.start > window.now ? [{ what: titleOf(event), at, problem: "is there in two versions, and only the newer one was copied", said: null, copied: false, room: roomOf(event) }] : [];
   });
   return {
-    entries: occurrences.filter(taken).map((o) => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, series: o.series, unconfirmed: state(o) === "tentative", ...detailsOf(o.event, label) })),
+    entries: occurrences.filter(taken).map(entryOf),
     cancelled: nextOf(occurrences.filter((o) => state(o) === "cancelled")).map(mention),
-    free: nextOf(occurrences.filter((o) => state(o) === "free")).map(mention),
+    free: [...free].flatMap(([event, dates]) =>
+      nextOf(dates).map(
+        (next): FreeEntry => ({
+          ...mention(next),
+          id: freeIdOf(event, label),
+          room: roomOf(event),
+          // Closed, a day is closed as a whole, also where the old calendar has it as a time from midnight to midnight.
+          days: dates.filter((o) => o.wholeDay || isWholeDays(o, clock.zone)).map((o) => ({ ...entryOf(o), wholeDay: true })),
+        })
+      )
+    ),
     unsure: [
       ...unsure,
       ...replaced,
@@ -495,8 +514,9 @@ export async function readIcs(text: string, { window, zone = null, fallback, zon
     };
     for (const [uid, versions] of Map.groupBy(events, uidOf)) {
       const group = readGroup(uid, versions, cancelsAll, label, clock, window);
-      groups.push(group);
-      count += group.entries.length;
+      // The same holiday in the calendars of two courts is two questions, so each says which court it is about.
+      groups.push(label === null || (calendarName === null && calendars.length === 1) ? group : { ...group, free: group.free.map((f) => ({ ...f, room: f.room === null || f.room === label ? label : `${label}, ${f.room}` })) });
+      count += group.entries.length + group.free.reduce((n, f) => n + f.days.length, 0);
       if (count > MAX_ENTRIES) return { ok: false, error: TOO_MANY };
       await turn();
     }
@@ -506,7 +526,8 @@ export async function readIcs(text: string, { window, zone = null, fallback, zon
     ok: true,
     value: {
       entries: groups.flatMap((g) => g.entries),
-      leftOut: { cancelled: groups.flatMap((g) => g.cancelled), free: groups.flatMap((g) => g.free), over: [] },
+      free: groups.flatMap((g) => g.free),
+      leftOut: { cancelled: groups.flatMap((g) => g.cancelled), over: [] },
       unsure: [...groups.flatMap((g) => g.unsure), ...calendars.flatMap(({ calendar }) => busyBlocks(calendar))],
       notUsed: notUsedIn(calendars.map((c) => c.calendar), window.now),
       unknownZones: [...new Set(calendars.flatMap((c) => [...c.clock.unknown]))],

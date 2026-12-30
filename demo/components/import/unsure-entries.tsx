@@ -1,6 +1,6 @@
 import type { Listed } from "@open-deltat/examples/lib/import/understand";
 import { grouped, notCopied, type UnsureGroup, type UnsureLine } from "@open-deltat/examples/lib/import/unsure";
-import { count } from "./controls";
+import { CLOSE_HERE, count } from "./controls";
 import { Download, Lines } from "./lines";
 
 /** A longer list than this is summed up by room and day as well. */
@@ -36,7 +36,7 @@ export function UnsureEntries({ list }: { list: Listed<UnsureLine> }) {
   const free = notCopied(list.lines);
   const groups = grouped(list.lines);
   const parts = [
-    { copied: false, n: free, says: `${count(free, "entry", "entries")} not copied`, more: free === 1 ? "That time can be booked here. If it is taken, correct it in your old calendar, or book it here yourself." : "Those times can be booked here. Where one is taken, correct it in your old calendar, or book it here yourself." },
+    { copied: false, n: free, says: `${count(free, "entry", "entries")} not copied`, more: `${free === 1 ? "That time can be booked here. If it is taken," : "Those times can be booked here. Where one is taken,"} correct it in your old calendar, or ${CLOSE_HERE}` },
     { copied: true, n: list.count - free, says: `${count(list.count - free, "entry", "entries")} to look at`, more: "What was copied here may not be what you mean." },
   ];
   return (

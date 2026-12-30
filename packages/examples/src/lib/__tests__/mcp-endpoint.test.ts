@@ -360,7 +360,8 @@ describe("bringing an old calendar over through MCP", () => {
     expect(seen.body).toMatchObject({
       understood: {
         not_surely_understood: { count: 1, which: [{ what: "Row 11: Broken Row, 16:00, 2", why: "has a length without a unit", copied: false }] },
-        not_surely_understood_in_short: { not_copied: 1, by_reason: [{ why: "has a length without a unit", count: 1 }] },
+        not_copied_so_can_be_booked_here: 1,
+        not_surely_understood_in_short: { by_reason: [{ why: "has a length without a unit", count: 1 }] },
       },
     });
   });
@@ -403,6 +404,44 @@ describe("bringing an old calendar over through MCP", () => {
     const { seen } = (await call(client, "switch_import", again)).body as { seen: string };
     expect((await call(client, "switch_import", { ...again, seen })).body).toMatchObject({ error: "REFUSED", message: expect.stringContaining("260 entries") });
     expect((await call(client, "switch_import", { ...again, seen, accept_not_copied: 260 })).body).toMatchObject({ switched: true });
+  });
+
+  test("whole days marked as free are the person's question, at the copy and for a new one at the switch", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const short = (n: number) => day(n).replaceAll("-", "");
+    const lesson = (n: number) => ["BEGIN:VEVENT", `UID:l${n}`, "SUMMARY:Lesson", `DTSTART:${short(n)}T090000Z`, `DTEND:${short(n)}T100000Z`, "END:VEVENT"];
+    const free = (uid: string, title: string, ...times: string[]) => ["BEGIN:VEVENT", `UID:${uid}`, `SUMMARY:${title}`, ...times, "TRANSP:TRANSPARENT", "END:VEVENT"];
+    const whole = (from: number, to: number) => [`DTSTART;VALUE=DATE:${short(from)}`, `DTEND;VALUE=DATE:${short(to)}`];
+    const ics = (...more: string[][]) => ["BEGIN:VCALENDAR", "VERSION:2.0", "X-WR-TIMEZONE:Europe/Berlin", ...[1, 2, 3].flatMap(lesson), ...more.flat(), "END:VCALENDAR"].join("\r\n");
+    const before = [free("h", "Holiday", ...whole(20, 23)), free("b", "Birthday", ...whole(30, 31)), free("f", "Focus time", `DTSTART:${short(5)}T090000Z`, `DTEND:${short(5)}T100000Z`)];
+
+    const text = ics(...before);
+    const asked = await call(client, "import_calendar", { text, create: true });
+    expect(asked.body).toMatchObject({ error: "REFUSED" });
+    const { questions } = (await call(client, "import_calendar", { text })).body as { questions: { ask: string; days: { id: string; what: string; when: string }[] }[] };
+    expect(questions).toMatchObject([{ ask: "free_days", what_to_do: expect.stringContaining("Never decide it yourself"), days: [{ what: "Holiday", when: expect.stringContaining("whole days") }, { what: "Birthday" }] }]);
+    const [holiday, birthday] = questions[0]?.days.map((d) => d.id) ?? [];
+    const free_days = { [holiday ?? ""]: "close", [birthday ?? ""]: "open" };
+    const made = (await call(client, "import_calendar", { text, free_days, create: true })).body as { import: { import_id: string } };
+    expect(made).toMatchObject({
+      created: true,
+      understood: {
+        bookings: 4,
+        not_copied_so_can_be_booked_here: 1,
+        whole_days_marked_free: { which: [{ what: "Holiday", free_days: "close" }, { what: "Birthday", free_days: "open" }] },
+        marked_free_so_their_times_can_be_booked: { count: 1, which: [{ what: "Focus time" }] },
+      },
+    });
+
+    const newer = { import_id: made.import.import_id, text: ics(...before, free("w", "Water damage", ...whole(10, 11))) };
+    const shown = (await call(client, "switch_import", newer)).body as { seen: string; differences: { new_or_changed_and_marked_free: { which: { id: string }[] } } };
+    expect(shown.differences).toMatchObject({ unchanged: 4, new_or_changed_and_marked_free: { count: 1, which: [{ what: "Water damage", free_days: "not decided yet" }] } });
+    expect((await call(client, "switch_import", { ...newer, seen: shown.seen, accept_not_copied: 1 })).body).toMatchObject({ error: "REFUSED", message: expect.stringContaining("Water damage") });
+    const decided = { ...newer, free_days: { [shown.differences.new_or_changed_and_marked_free.which[0]?.id ?? ""]: "close" } };
+    const { seen, differences } = (await call(client, "switch_import", decided)).body as { seen: string; differences: unknown };
+    expect(seen).not.toBe(shown.seen);
+    expect(differences).toMatchObject({ new_in_the_old_calendar: { count: 1, which: [{ what: "Water damage" }] } });
+    expect((await call(client, "switch_import", { ...decided, seen, accept_not_copied: 1 })).body).toMatchObject({ switched: true });
   });
 });
 

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { sqlstateOf, type DeltaT } from "@open-deltat/client";
 import { opaqueRef, type BookingDetails, type BookingDetailsStore } from "../booking-details";
 import type { LabelKind, SourceEntry } from "./source";
-import { createTimeline, placeEntries, type Crowded, type PlannedBooking, type Span } from "./timeline";
+import { createTimeline, overlaps, placeEntries, type Crowded, type PlannedBooking, type Span } from "./timeline";
 
 // Making the bookings here match the old calendar. Each booking gets an id worked out from the entry
 // it stands for, so a second reading of the same calendar finds them again: what is there stays, what
@@ -313,6 +313,7 @@ export async function applyChanges({ dt, details, now }: CopyDeps, calendarId: s
   const start = added.reduce((n, { booking }) => Math.min(n, booking.start), Infinity);
   const end = added.reduce((n, { booking }) => Math.max(n, booking.end), -Infinity);
   const wideOpen = await dt.rules.create([{ resourceId: calendarId, start, end, blocking: false }]);
+  const closeAgain = await makeWay(dt, calendarId, added.map((a) => a.booking));
   try {
     const inBatches = async (items: readonly NewBooking[]): Promise<number> => {
       let refused = 0;
@@ -324,6 +325,30 @@ export async function applyChanges({ dt, details, now }: CopyDeps, calendarId: s
     const rest = await inBatches(added.filter((a) => a.needsRoom).map((a) => a.booking));
     return { refused: first + rest };
   } finally {
+    await closeAgain();
     await Promise.all(wideOpen.map((rule) => dt.rules.delete(rule.id)));
   }
+}
+
+/**
+ * deltat takes no booking in a time the owner has closed for once, but one that was made in the old
+ * calendar is there all the same. So the closed time leaves out just what the bookings take until they
+ * are made: cut off in between, everything around them is still closed.
+ */
+async function makeWay(dt: DeltaT, calendarId: string, bookings: readonly NewBooking[]): Promise<() => Promise<void>> {
+  const on = Map.groupBy(bookings, (b) => b.resourceId);
+  const rules = (await Promise.all([...new Set([calendarId, ...on.keys()])].map((id) => dt.rules.get(id)))).flat();
+  const inTheWay = rules.flatMap(({ id, resourceId, start, end, blocking }) => {
+    const inside = blocking ? (resourceId === calendarId ? bookings : (on.get(resourceId) ?? [])).filter((b) => overlaps(b, { start, end })) : [];
+    if (inside.length === 0) return [];
+    const taken = createTimeline<Span>(1);
+    inside.forEach((b) => taken.put(b));
+    return [{ id, whole: { resourceId, start, end, blocking }, around: taken.open({ start, end }).map((part) => ({ ...part, resourceId, blocking })) }];
+  });
+  const around = await dt.rules.create(inTheWay.flatMap((r) => r.around));
+  for (const { id } of inTheWay) await dt.rules.delete(id);
+  return async () => {
+    await dt.rules.create(inTheWay.map((r) => r.whole));
+    for (const { id } of around) await dt.rules.delete(id);
+  };
 }

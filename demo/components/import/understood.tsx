@@ -9,6 +9,7 @@ import type { LabelKind } from "@open-deltat/examples/lib/import/source";
 import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
 import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
+import { FreeDays } from "./free-days";
 import { Lines } from "./lines";
 import { UnsureEntries } from "./unsure-entries";
 import { ZoneSelect } from "./zone-select";
@@ -22,7 +23,9 @@ const SPLIT: Readonly<Record<LabelKind, string>> = {
   staff: "One for each person it is with",
   place: "One for each place",
 };
+const NAMED: Readonly<Record<LabelKind, string>> = { room: "room", calendar: "calendar", staff: "person", place: "place" };
 const WHOLE = "One calendar for everything";
+type Way = Summary["ways"][number];
 
 const sayWeek = (week: WeekHours): string => {
   const days = DOW_ORDER.map((d) => ({ day: DOW_LABEL[d], hours: (week[d] ?? []).map((r) => `${r.start} to ${r.end}`).join(", ") })).filter((d) => d.hours !== "");
@@ -49,6 +52,15 @@ export function Understood({
   const slot = choices.slotMinutes ?? s.slotMinutes;
   const several = s.parts.length > 1;
   const asTables = s.as === "tables";
+  const freeDays = s.free.filter((f) => f.wholeDay);
+  // What most bookings don't name is no way to tell calendars apart, so everything in one comes before it.
+  const isSeldomNamed = ({ without }: Way) => without > 0 && without * 2 >= s.bookings;
+  const seldomNamed = s.ways.filter(isSeldomNamed);
+  const wayOption = (w: Way) => (
+    <option key={w.by} value={w.by}>
+      {SPLIT[w.by]} ({w.parts})
+    </option>
+  );
   const notes = worthKnowing(s, () => onReread({ ...choices, wholeDays: s.wholeDaysClose ? "leave out" : "close" }));
 
   return (
@@ -58,7 +70,9 @@ export function Understood({
           <h2 className="text-[1.75rem] font-semibold tracking-[-0.02em] tabular-nums text-dt-ink">{s.bookings === 0 ? "No bookings ahead" : `${count(s.bookings, "booking")} ahead`}</h2>
           {s.first && s.last ? (
             <p className="mt-1 text-[14.5px] text-dt-ink-2">
-              From {s.first} to {s.last}
+              First: {s.first}
+              <br />
+              Last: {s.last}
             </p>
           ) : null}
           {several ? (
@@ -102,7 +116,10 @@ export function Understood({
         </Row>
 
         {s.ways.length > 0 ? (
-          <Row label="How many calendars">
+          <Row
+            label="How many calendars"
+            from={seldomNamed.length === 0 ? null : seldomNamed.map((w) => `${w.without.toLocaleString("en")} of ${count(s.bookings, "booking")} ${w.without === 1 ? "doesn’t" : "don’t"} name a ${NAMED[w.by]}.`).join(" ")}
+          >
             <div className="flex flex-col gap-2">
               <select
                 aria-label="How many calendars"
@@ -110,12 +127,9 @@ export function Understood({
                 onChange={(e) => onReread({ ...choices, splitBy: s.ways.find((w) => w.by === e.target.value)?.by ?? null, as: undefined, capacity: undefined })}
                 className={FIELD}
               >
-                {s.ways.map((w) => (
-                  <option key={w.by} value={w.by}>
-                    {SPLIT[w.by]} ({w.parts})
-                  </option>
-                ))}
+                {s.ways.filter((w) => !isSeldomNamed(w)).map(wayOption)}
                 <option value="">{WHOLE}</option>
+                {seldomNamed.map(wayOption)}
               </select>
               {s.by === null ? null : (
                 <select aria-label="How people pick one" value={s.as} onChange={(e) => onReread({ ...choices, as: e.target.value === "tables" ? "tables" : "calendars" })} className={FIELD}>
@@ -141,6 +155,14 @@ export function Understood({
           <ZoneSelect label="Time zone" value={s.zone} onChange={(zone) => onReread({ ...choices, zone })} />
         </Row>
       </section>
+
+      {freeDays.length > 0 ? (
+        <section className={cn(PANEL, "px-5 py-5 sm:px-6")}>
+          <h3 className="text-[15px] font-semibold text-dt-ink">Whole days marked as free in your old calendar</h3>
+          <p className="mt-0.5 text-[14px] leading-relaxed text-dt-ink-2">People can book on the days you leave open.</p>
+          <FreeDays days={freeDays} answers={choices.freeDays ?? {}} onAnswer={(answers) => onReread({ ...choices, freeDays: answers })} />
+        </section>
+      ) : null}
 
       {notes.length > 0 ? (
         <section className="rounded-3xl border border-dt-held/40 bg-dt-held-soft px-5 py-5 text-dt-held-ink sm:px-6">
@@ -199,6 +221,7 @@ function LeftOut({ list, says }: { list: Listed; says: string }) {
 }
 
 function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; says: ReactNode }[] {
+  const timedFree = s.free.filter((f) => !f.wholeDay);
   return [
     s.unsure.count > 0 && { key: "unsure", says: <UnsureEntries list={s.unsure} /> },
     s.overlaps.count > 0 && {
@@ -233,7 +256,7 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
     },
     s.unconfirmed > 0 && { key: "unconfirmed", says: `${count(s.unconfirmed, "booking")} not confirmed yet. ${s.unconfirmed === 1 ? "It keeps its" : "They keep their"} time.` },
     s.cancelled.count > 0 && { key: "cancelled", says: <LeftOut list={s.cancelled} says="cancelled, so left out" /> },
-    s.markedFree.count > 0 && { key: "free", says: <LeftOut list={s.markedFree} says="marked as free time, so left out" /> },
+    timedFree.length > 0 && { key: "free", says: <LeftOut list={{ count: timedFree.length, lines: timedFree }} says={`marked as free, so ${timedFree.length === 1 ? "its time" : "their times"} can be booked here`} /> },
     s.over.count > 0 && { key: "over", says: <LeftOut list={s.over} says={`${s.over.count === 1 ? "is" : "are"} over already, so left out`} /> },
     s.notUsed.length > 0 && {
       key: "not-used",

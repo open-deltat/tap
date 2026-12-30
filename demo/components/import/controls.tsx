@@ -93,4 +93,7 @@ export function Refusal({ children }: { children: ReactNode }) {
   );
 }
 
+/** How a time is taken here by hand, in the words that stand on the calendar's page (live-schedule.tsx, closed-for-once.tsx). */
+export const CLOSE_HERE = "close it here: on the page of the copied calendar press “Month”, then the day, then “Close some hours”. With a plan, press the time and the table there, then for example “Close Table 1 at 09:00”.";
+
 export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;

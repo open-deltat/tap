@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { Ask, Choices } from "@open-deltat/examples/lib/import/understand";
 import { Choice, DayField, MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
+import { FreeDays } from "./free-days";
 import { ZoneSelect } from "./zone-select";
 
 const listOf = new Intl.ListFormat("en", { type: "conjunction" });
@@ -29,6 +30,7 @@ export function Questions({
   const [zone, setZone] = useState<string | null>(null);
   const [zones, setZones] = useState<Readonly<Record<string, string>>>({});
   const [together, setTogether] = useState<NonNullable<Choices["together"]>>({});
+  const [freeDays, setFreeDays] = useState<NonNullable<Choices["freeDays"]>>(choices.freeDays ?? {});
   const [missing, setMissing] = useState(false);
 
   const isAnswered = (a: Ask): boolean => {
@@ -39,7 +41,10 @@ export function Questions({
         return zone !== null;
       case "zones":
         return a.names.every((name) => zones[name] !== undefined);
+      case "free_days":
+        return a.days.every((d) => freeDays[d.id] !== undefined);
       case "rooms":
+      case "other_rooms":
         return a.cells.every(({ cell }) => together[cell] !== undefined);
     }
   };
@@ -54,6 +59,7 @@ export function Questions({
       ...(tooMany && { until: until ?? tooMany.latest.date }),
       zones: { ...choices.zones, ...zones },
       together: { ...choices.together, ...together },
+      freeDays,
     });
   };
 
@@ -94,15 +100,29 @@ export function Questions({
             </div>
           </>
         );
-      case "rooms": {
-        const [one, many] = a.by === "staff" ? ["person", "people"] : ["room", "rooms"];
+      case "free_days":
+        return (
+          <>
+            <Question>{a.days.length === 1 ? "Are you closed on these days?" : "On which of these days are you closed?"}</Question>
+            <div className="clear-both flex flex-col gap-2">
+              <p className="text-[14.5px] leading-relaxed text-dt-ink-2">
+                Your old calendar marks them as free, so people can book on them unless you keep them closed. Google does that with every whole day you don’t change yourself, also with holidays.
+              </p>
+              <FreeDays days={a.days} answers={freeDays} onAnswer={setFreeDays} />
+            </div>
+          </>
+        );
+      case "rooms":
+      case "other_rooms": {
+        const isOther = a.ask === "other_rooms";
+        const [one, many] = a.by === "staff" ? ["person", "people"] : isOther ? ["calendar", "calendars"] : ["room", "rooms"];
         const pick = (cell: string, means: "one" | "any" | readonly string[]) => setTogether({ ...together, [cell]: means === "one" || means === "any" ? means : [...means] });
         const isPicked = (cell: string, offer: readonly string[]) => Array.isArray(together[cell]) && together[cell].join("\n") === offer.join("\n");
         const suggested = a.cells.filter((c) => c.offers.length > 0);
         return (
           <>
             <Question>
-              Which {many} are meant? A booking for several takes every one of them.
+              {isOther ? "Some bookings also say this. Do they take other calendars too?" : `Which ${many} are meant? A booking for several takes every one of them.`}
             </Question>
             <div className="clear-both flex flex-col gap-4">
               {suggested.length > 2 ? (
@@ -118,11 +138,13 @@ export function Questions({
                       {listOf.format(offer)}
                     </Choice>
                   ))}
-                  <Choice name={`rooms ${cell}`} checked={together[cell] === "one"} onPick={() => pick(cell, "one")}>
-                    One {one} called that
-                  </Choice>
+                  {isOther ? null : (
+                    <Choice name={`rooms ${cell}`} checked={together[cell] === "one"} onPick={() => pick(cell, "one")}>
+                      One {one} called that
+                    </Choice>
+                  )}
                   <Choice name={`rooms ${cell}`} checked={together[cell] === "any"} onPick={() => pick(cell, "any")}>
-                    No {one} in particular, so put it where it is free
+                    {isOther ? "No, only the one it is in" : `No ${one} in particular, so put it where it is free`}
                   </Choice>
                 </fieldset>
               ))}

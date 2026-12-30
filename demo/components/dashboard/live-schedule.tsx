@@ -23,7 +23,8 @@ import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
 import { CancelBooking } from "@/components/dashboard/cancel-booking";
 import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
-import { dayFromToday, dayView, offsetFromToday, without } from "@/components/dashboard/day-view";
+import { DayOrMonth, type ViewMode } from "@/components/dashboard/day-or-month";
+import { dayFromToday, dayView, offsetFromToday, sayTimes, without } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
 import { useLocale } from "@/lib/use-locale";
 
@@ -65,8 +66,6 @@ const TONES = [
 ] as const;
 
 type ToneFilter = (typeof TONES)[number]["value"];
-
-type ViewMode = "day" | "month";
 
 // Per-calendar so a busy month-view calendar and a quiet day-view one can differ. Storage is a
 // nicety, never a correctness input: any failure (private mode, disabled storage, a stale value
@@ -303,20 +302,7 @@ export function LiveSchedule({
           )}
         </div>
         <div className="flex items-center gap-2">
-          <div className="bg-muted flex rounded-md p-0.5">
-            {(["day", "month"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => chooseMode(m)}
-                className={`rounded px-2.5 py-1 text-xs capitalize transition-colors ${
-                  mode === m ? "bg-background text-foreground font-medium shadow-sm" : "text-muted-foreground"
-                }`}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
+          <DayOrMonth mode={mode} onChoose={chooseMode} />
           <Badge variant={badge.variant} className="gap-1.5">
             <Radio className="size-3" />
             {badge.label}
@@ -356,7 +342,7 @@ export function LiveSchedule({
                 <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
                   <div className="min-w-0 [overflow-wrap:anywhere]">
                     <p className="font-medium tabular-nums text-dt-ink">
-                      {timeOnly(b.start)} to {timeOnly(b.end)}
+                      {sayTimes(b, timezone, locale)}
                     </p>
                     <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
                   </div>

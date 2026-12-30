@@ -1,15 +1,16 @@
 import type { ReactNode } from "react";
 import type { ImportAsk } from "@open-deltat/examples/lib/import/import-request";
 import type { Difference } from "@open-deltat/examples/lib/import/import-service";
-import { DayField, QuietButton, count } from "./controls";
+import { CLOSE_HERE, DayField, QuietButton, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
+import { FreeDays } from "./free-days";
 import { Lines } from "./lines";
 import { UnsureEntries } from "./unsure-entries";
 
 const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** What the owner decides about the differences. */
-export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "rooms" | "until">;
+export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "rooms" | "freeDays" | "until">;
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -26,7 +27,11 @@ const PICK = "flex min-h-11 cursor-pointer items-center gap-3 text-[14.5px] text
 // What the old calendar says now against what was copied, by name and time. Nothing opens before its
 // owner has seen this, so all of it is here and nothing is only a number.
 export function Differences({ d, decided, busy, onDecide }: { d: Difference; decided: Decided; busy: boolean; onDecide: (decided: Decided) => void }) {
-  const isSame = d.from !== "copy" && d.added.count + d.moved.count + d.changed.count + d.gone.count + d.rooms.length === 0;
+  const newFree = d.free.filter((f) => f.isNew && !f.wholeDay);
+  const newFreeDays = d.free.filter((f) => f.isNew && f.wholeDay);
+  const freeDaysBefore = d.free.filter((f) => !f.isNew && f.wholeDay).map((f) => ({ ...f, note: f.choice === "close" ? "stays closed" : "can be booked" }));
+  const freeBefore = d.free.filter((f) => !f.isNew && !f.wholeDay);
+  const isSame = d.from !== "copy" && d.added.count + d.moved.count + d.changed.count + d.gone.count + d.rooms.length + newFree.length + newFreeDays.length === 0;
   const nameOf = new Map(d.places.map((p) => [p.id, p.name]));
   const pick = (room: string, ids: string[]) => onDecide({ ...decided, rooms: { ...decided.rooms, [room]: ids } });
   return (
@@ -72,6 +77,35 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
         );
       })}
 
+      {newFreeDays.length > 0 ? (
+        <Part title={`${count(newFreeDays.length, "entry", "entries")} over whole days, marked as free, that ${newFreeDays.length === 1 ? "is" : "are"} new or changed`}>
+          <p className={SAYS}>People can book on these days unless you keep them closed. Many calendars mark every whole day as free, also holidays.</p>
+          <fieldset disabled={busy}>
+            <FreeDays days={newFreeDays} answers={decided.freeDays} onAnswer={(freeDays) => onDecide({ ...decided, freeDays })} />
+          </fieldset>
+        </Part>
+      ) : null}
+      {newFree.length > 0 ? (
+        <Part title={`${count(newFree.length, "entry", "entries")} marked as free, new or changed`}>
+          <p className={SAYS}>
+            {newFree.length === 1 ? "Its time" : "Their times"} can be booked here. If one is taken, {CLOSE_HERE}
+          </p>
+          <Lines list={{ count: newFree.length, lines: newFree }} />
+        </Part>
+      ) : null}
+      {freeDaysBefore.length > 0 ? (
+        <Part title="Whole days marked as free, as you decided at the copy">
+          <Lines list={{ count: freeDaysBefore.length, lines: freeDaysBefore }} />
+        </Part>
+      ) : null}
+      {freeBefore.length > 0 ? (
+        <details className="border-t border-dt-line pt-2 text-[14.5px] text-dt-ink">
+          <summary className="flex min-h-11 cursor-pointer items-center underline underline-offset-4">
+            {count(freeBefore.length, "other entry", "other entries")} marked as free, so {freeBefore.length === 1 ? "its time" : "their times"} can be booked here
+          </summary>
+          <Lines list={{ count: freeBefore.length, lines: freeBefore }} />
+        </details>
+      ) : null}
       {d.unsure.count > 0 ? (
         <Part title="What we are not sure about">
           <div className="mt-2 text-[14.5px] leading-relaxed">

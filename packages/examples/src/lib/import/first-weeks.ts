@@ -1,4 +1,4 @@
-import { Temporal, sayDay, sayTime, sayWhen } from "./source";
+import { SHORTEST_DAY_MS, Temporal, isWholeDays, sayDay, sayTime, sayWhen } from "./source";
 import type { Line, Listed } from "./understand";
 
 // What a person can compare with their old calendar in a minute, before the copy and before it opens:
@@ -7,8 +7,6 @@ import type { Line, Listed } from "./understand";
 
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-/** The night the clocks go forward is an hour shorter. */
-const SHORTEST_DAY = 23 * 60 * MIN;
 const DAYS = 14;
 const SHORT_MINUTES = 10;
 const TIMES_THE_USUAL = 4;
@@ -62,7 +60,7 @@ export function sayLength(minutes: number): string {
 /** From the first start of a day to its last end. `from` and `until` are that day's two midnights. */
 function dayOf(taken: readonly Taken[], { from, until }: { from: number; until: number }, zone: string): DayOfRoom {
   // One that goes on past midnight belongs to the evening it starts in. One over days is on each of them.
-  const isOverDays = (t: Taken) => t.end - t.start >= SHORTEST_DAY;
+  const isOverDays = (t: Taken) => t.end - t.start >= SHORTEST_DAY_MS;
   const here = taken.filter((t) => t.start < until && (isOverDays(t) ? t.end > from : t.start >= from));
   const day = sayDay(from, zone);
   if (here.length === 0) return { day, hours: null, bookings: 0 };
@@ -74,8 +72,6 @@ function dayOf(taken: readonly Taken[], { from, until }: { from: number; until: 
 
 export function firstWeeks(rooms: readonly Room[], zone: string, now: number): FirstWeeks {
   const clock = (at: number) => Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone);
-  const isMidnight = (at: number) => clock(at).startOfDay().epochMilliseconds === at;
-  const isWholeDays = (t: Taken) => t.end - t.start >= SHORTEST_DAY && isMidnight(t.start) && isMidnight(t.end);
 
   const ahead = rooms.map(({ name, taken }) => ({ name, taken: taken.filter((t) => t.end > now) }));
   const all = ahead.flatMap(({ name, taken }) => taken.map((t) => ({ ...t, in: name }))).sort((a, b) => a.start - b.start);
@@ -84,17 +80,17 @@ export function firstWeeks(rooms: readonly Room[], zone: string, now: number): F
   const days = Array.from({ length: DAYS }, (_, i) => ({ from: today.add({ days: i }).epochMilliseconds, until: today.add({ days: i + 1 }).epochMilliseconds }));
 
   /** The same at the same hour many times over, such as a weekly class, is one line, and so is one that takes several rooms. */
-  const lines = (found: typeof all, wholeDay = false): Listed => {
+  const lines = (found: typeof all, areDays = false): Listed => {
     const same = [...Map.groupBy(found, (t) => JSON.stringify([t.what, minutesOf(t), sayTime(t.start, zone)])).values()].flatMap((group): Line[] => {
       const [t] = group;
       if (!t) return [];
       const [places, times] = [[...new Set(group.flatMap((g) => g.in ?? []))], new Set(group.map((g) => g.start)).size];
-      const note = [!wholeDay && sayLength(minutesOf(t)), times > 1 && `${times} times`].filter(Boolean).join(", ");
-      return [{ when: sayWhen({ ...t, wholeDay }, zone), what: t.what, in: places.join(", ") || null, note: note || null }];
+      const note = [!areDays && sayLength(minutesOf(t)), times > 1 && `${times} times`].filter(Boolean).join(", ");
+      return [{ when: sayWhen({ ...t, wholeDay: areDays }, zone), what: t.what, in: places.join(", ") || null, note: note || null }];
     });
     return { count: same.length, lines: same };
   };
-  const [whole, timed] = [all.filter(isWholeDays), all.filter((t) => !isWholeDays(t))];
+  const [whole, timed] = [all.filter((t) => isWholeDays(t, zone)), all.filter((t) => !isWholeDays(t, zone))];
   const usual = median(timed.map(minutesOf));
   return {
     from: first ? sayDay(today.epochMilliseconds, zone) : null,

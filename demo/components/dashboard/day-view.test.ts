@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WeekHours } from "@open-deltat/examples/builder/schedule";
-import { dayFromToday, dayView, offsetFromToday, without } from "./day-view";
+import { dayFromToday, dayView, offsetFromToday, sayTimes, wholeDaysOf, without } from "./day-view";
 
 // The owner's day timeline placed everything by the numbers on the clock. On the night the clocks go
 // back that hid a booking from the first 02:00 to the second, and stretched or shrank the others.
@@ -87,6 +87,30 @@ test("a booking past midnight is on both days, and a closed day has no opening",
   expect(on("2027-06-10").bookings).toEqual([late]);
   // Nothing to fit the axis to: 8:00 to 20:00.
   expect(on("2027-06-11")).toMatchObject({ bookings: [], open: [], axisStart: at("2027-06-11T06:00Z"), axisEnd: at("2027-06-11T18:00Z") });
+});
+
+describe("whole days", () => {
+  const holiday = { start: at("2027-01-31T23:00Z"), end: at("2027-02-04T23:00Z") }; // Mon 1 Feb 00:00 to Fri 5 Feb 00:00
+
+  test("are days, and never end on the midnight after", () => {
+    expect(wholeDaysOf(holiday, "Europe/Berlin")).toEqual({ first: "2027-02-01", last: "2027-02-04" });
+    const said = sayTimes(holiday, "Europe/Berlin", "en-GB");
+    expect([said.includes("4 Feb, whole days"), /5 Feb|00:00/.test(said)]).toEqual([true, false]);
+    expect(sayTimes({ ...holiday, end: at("2027-02-01T23:00Z") }, "Europe/Berlin", "en-GB")).toBe("Whole day");
+  });
+
+  test("are also the one with 25 hours, and nothing that only starts or ends at midnight", () => {
+    expect(sayTimes({ start: at("2027-10-30T22:00Z"), end: at("2027-10-31T23:00Z") }, "Europe/Berlin", "en-GB")).toBe("Whole day");
+    expect(sayTimes({ start: at("2027-01-31T23:00Z"), end: at("2027-02-01T09:00Z") }, "Europe/Berlin", "en-GB")).toBe("00:00 to 10:00");
+    expect(wholeDaysOf(holiday, "Europe/London")).toBeNull();
+  });
+
+  test("what is left of them beside a booking says its days, so it can't be read as one evening", () => {
+    const rest = { start: at("2027-02-01T18:30Z"), end: holiday.end };
+    const said = sayTimes(rest, "Europe/Berlin", "en-GB");
+    expect([said.includes("1 Feb, 19:30 to"), said.endsWith("4 Feb, midnight")]).toEqual([true, true]);
+    expect(sayTimes({ ...rest, end: at("2027-02-01T23:00Z") }, "Europe/Berlin", "en-GB")).toBe("19:30 to midnight");
+  });
 });
 
 describe("walking from day to day", () => {

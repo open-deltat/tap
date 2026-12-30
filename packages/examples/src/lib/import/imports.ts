@@ -42,6 +42,15 @@ const ImportRecord = z.object({
   unsure: z.array(
     z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable(), reason: z.string(), copied: z.boolean(), day: z.string().nullable() })
   ),
+  /** Every entry marked as free that its owner has seen, and what they said about its days. What it says is erased once they open. */
+  free: z.array(
+    z.object({
+      id: z.string(),
+      wholeDay: z.boolean(),
+      choice: z.enum(["close", "open"]).nullable(),
+      line: z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() }).nullable(),
+    })
+  ),
 });
 export type ImportRecord = Readonly<z.infer<typeof ImportRecord>>;
 

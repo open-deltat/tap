@@ -21,6 +21,19 @@ export interface UnsureGroup {
 
 export const notCopied = (lines: readonly UnsureLine[]): number => lines.filter((l) => !l.copied).length;
 
+/** An entry marked as free in the old calendar. */
+export interface FreeLine extends Line {
+  readonly id: string;
+  /** Over whole days. For those the owner says one by one whether they stay closed; the others are left out. */
+  readonly wholeDay: boolean;
+  readonly choice: "close" | "open" | null;
+  /** Not there like this at the copy. */
+  readonly isNew: boolean;
+}
+
+/** How many entries of the old calendar have a time that can be booked here although nobody decided that for each. The owner says this number before anything opens. */
+export const notBlocked = (unsure: readonly UnsureLine[], free: readonly FreeLine[]): number => notCopied(unsure) + free.filter((f) => !f.wholeDay).length;
+
 /** Those that are not copied first: there something can be sold twice. */
 export function grouped(lines: readonly UnsureLine[]): UnsureGroup[] {
   return [...Map.groupBy(lines, (l) => `${l.copied} ${l.reason}`).values()]

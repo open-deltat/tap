@@ -71,14 +71,27 @@ export interface NotUsed {
 /** What was understood and is not copied, because its time is not taken. */
 export interface LeftOut {
   readonly cancelled: readonly Mention[];
-  /** Marked as "free" in the old calendar. */
-  readonly free: readonly Mention[];
   /** Rows of a table for a time that is over. A wrong year ends up here. */
   readonly over: readonly Mention[];
 }
 
+/**
+ * Marked as "free" in the old calendar. Google writes every entry over whole days like that unless its
+ * owner changes it, so a holiday looks the same as a birthday, and only they can tell the two apart.
+ */
+export interface FreeEntry extends Mention {
+  /** The same in every export for as long as it says the same. */
+  readonly id: string;
+  /** The next date of it. */
+  readonly at: When;
+  readonly room: string | null;
+  /** Every date it has, as what would be copied if those days are closed. None where it has a time of day. */
+  readonly days: readonly SourceEntry[];
+}
+
 export interface Reading {
   readonly entries: readonly SourceEntry[];
+  readonly free: readonly FreeEntry[];
   readonly leftOut: LeftOut;
   readonly unsure: readonly Unsure[];
   readonly notUsed: readonly NotUsed[];
@@ -123,14 +136,23 @@ export const isPlace = (zone: string): boolean => ZONE_AREAS.some((area) => zone
 /** What the owner knows an entry by. */
 export const nameOf = ({ name, title }: Pick<SourceEntry, "name" | "title">): string => name ?? title ?? "a booking without a name";
 
+/** The night the clocks go forward is an hour shorter. */
+export const SHORTEST_DAY_MS = 23 * 3_600_000;
+
+/** From midnight to midnight, however it was entered. */
+export function isWholeDays({ start, end }: Pick<SourceEntry, "start" | "end">, zone: string): boolean {
+  const isMidnight = (at: number) => Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone).startOfDay().epochMilliseconds === at;
+  return end - start >= SHORTEST_DAY_MS && isMidnight(start) && isMidnight(end);
+}
+
+const DAY_AND_MONTH = { weekday: "short", day: "numeric", month: "short" } as const;
+const FORMATS = { day: { ...DAY_AND_MONTH, year: "numeric" }, "day and month": DAY_AND_MONTH, year: { year: "numeric" }, time: { hour: "2-digit", minute: "2-digit" } } as const;
 /** Making one takes far longer than using it, and a file can have thousands of lines to say. */
 const formats = new Map<string, Intl.DateTimeFormat>();
 
-const say = (at: number, zone: string, as: "day" | "time"): string => {
+const say = (at: number, zone: string, as: keyof typeof FORMATS): string => {
   const key = `${zone} ${as}`;
-  const format =
-    formats.get(key) ??
-    new Intl.DateTimeFormat("en-GB", { timeZone: zone, ...(as === "day" ? { weekday: "short", day: "numeric", month: "short", year: "numeric" } : { hour: "2-digit", minute: "2-digit" }) });
+  const format = formats.get(key) ?? new Intl.DateTimeFormat("en-GB", { timeZone: zone, ...FORMATS[as] });
   formats.set(key, format);
   return format.format(at);
 };
@@ -140,13 +162,21 @@ export const sayDay = (at: number, zone: string): string => say(at, zone, "day")
 /** "09:00" */
 export const sayTime = (at: number, zone: string): string => say(at, zone, "time");
 
+/** "Mon 1 Feb to Thu 4 Feb 2027, whole days". `end` is the midnight after the last of them, which nobody would call a day of it. */
+function sayDays(start: number, end: number, zone: string): string {
+  const last = end - 1;
+  // Without the comma after the weekday: in a span it reads as if something ended there.
+  const day = (at: number) => say(at, zone, "day and month").replace(",", "");
+  const [from, to] = [day(start), day(last)];
+  const [year, lastYear] = [say(start, zone, "year"), say(last, zone, "year")];
+  return from === to && year === lastYear ? `${from} ${year}, whole day` : `${from}${year === lastYear ? "" : ` ${year}`} to ${to} ${lastYear}, whole days`;
+}
+
 /** "Tue, 5 Jan 2027, 09:00 to 10:00", with the day of the end where that is another, or the days alone for whole days. */
 export function sayWhen({ start, end, wholeDay }: When, zone: string): string {
+  if (end !== null && (wholeDay || isWholeDays({ start, end }, zone))) return sayDays(start, end, zone);
   const first = sayDay(start, zone);
-  if (wholeDay) {
-    const last = end === null ? first : sayDay(end - 1, zone);
-    return first === last ? first : `${first} to ${last}`;
-  }
+  if (wholeDay) return first;
   const from = `${first}, ${say(start, zone, "time")}`;
   if (end === null) return from;
   const last = sayDay(end, zone);
