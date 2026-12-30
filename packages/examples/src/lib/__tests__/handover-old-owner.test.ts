@@ -3,7 +3,7 @@ import { calendarWrites } from "../calendar-writes";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, renameOwnedCalendar, saveAvailability, setOwnedCalendarListing } from "../owned-calendar-service";
 import { CARLA, CARLAS_SELLER, setupHandover } from "./handover-fixtures";
-import { ANNA, BEN, MIN, T, annaContact } from "./meeting-fixtures";
+import { ANNA, BEN, MIN, NOW, T, annaContact } from "./meeting-fixtures";
 import { MANY_WRITES_MS, SELLER } from "./purchase-fixtures";
 
 // The owner before has nothing left from the moment the calendar is somebody else's, and no money goes
@@ -75,6 +75,7 @@ describe("the old owner", () => {
 
   test("has given out passes that book nothing any more, also when marking them failed", async () => {
     const f = setupHandover({ revokePasses: async () => ({ ok: false, error: "the disk is full" }) });
+    f.clock.now = NOW;
     const made = f.passes.create({ owner: BEN, calendarId: "court", from: T, to: T + 240 * MIN, uses: 3 });
     if (!made.ok) throw new Error(made.error);
     const { token } = made.value;
@@ -97,14 +98,15 @@ describe("the old owner", () => {
     await f.paid(f.payments, ANNA, T + 120 * MIN);
     await f.mail.run();
     f.mailed.length = 0;
+    f.carlaTakesCards();
     await f.take();
-    f.clock.now = T - 60 * MIN;
-    await f.mail.run();
-    expect(f.mailed.filter((m) => m.to === "ben@example.com")).toEqual([]);
-    // From now on it is the new owner who hears of it.
     await f.paid(f.payments, ANNA, T + 240 * MIN);
     await f.mail.run();
+    // From now on it is the new owner who hears of it.
     expect(f.mailed.map((m) => m.to)).toContain("carla@example.com");
+    // By now the daily message would have gone out.
+    f.clock.now += 26 * 60 * MIN;
+    await f.mail.run();
     expect(f.mailed.map((m) => m.to)).not.toContain("ben@example.com");
   });
 
@@ -129,10 +131,10 @@ describe("the old owner", () => {
 
   test("leaves the requests that are waiting to the new owner", async () => {
     const f = setupHandover();
+    f.clock.now = NOW;
     f.registry.updateOwned("court", BEN, { bookingMode: "request", priceCents: null });
     const asked = await f.service.request({ calendarId: "court", requester: ANNA, contact: annaContact, start: T, end: T + 60 * MIN });
     if (!asked.ok) throw new Error(asked.error);
-    await f.paid(f.payments, ANNA).catch(() => undefined);
     f.registry.handOver("court", ({ handover }) => ({ handover, owner: CARLA }));
     expect(await f.service.approve({ requestId: asked.value.id, owner: BEN })).toMatchObject({ ok: false });
     expect(await f.service.approve({ requestId: asked.value.id, owner: CARLA })).toMatchObject({ ok: true });

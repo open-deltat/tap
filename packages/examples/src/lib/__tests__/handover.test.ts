@@ -79,14 +79,14 @@ describe("the link", () => {
     const withdrawn = (await f.offer("court", BEN)).code;
     f.handovers.withdraw(BEN, "court");
     const refused = (await f.offer("court", BEN)).code;
-    expect(f.handovers.refuse(refused)).toBe(true);
+    expect(await f.handovers.refuse(refused)).toBe(true);
     const runOut = await f.offer("court", BEN);
     f.clock.now = runOut.until;
 
     for (const code of ["", "x", used, replaced, withdrawn, refused, runOut.code]) {
       expect(await f.handovers.look(code, DORA)).toEqual({ kind: "gone" });
       expect(await f.handovers.take(code, DORA)).toBeNull();
-      expect(f.handovers.refuse(code)).toBe(false);
+      expect(await f.handovers.refuse(code)).toBe(false);
     }
     expect(f.registry.ownerOf("court")).toBe(BEN);
     expect(f.registry.ownerOf("cinema")).toBe(CARLA);
@@ -105,18 +105,25 @@ describe("the link", () => {
     const f = setupHandover();
     await f.paid(f.payments, ANNA);
     const { code } = await f.offer("court", BEN);
-    f.handovers.refuse(code);
+    expect(f.registry.get("court")?.notOpenYet).toBeNull();
+    await f.handovers.refuse(code);
     expect(f.handovers.stateOf(BEN, "court")).toEqual({ ok: true, value: { kind: "refused", at: f.clock.now } });
     expect(f.registry.ownerOf("court")).toBe(BEN);
     expect(await f.books()).toMatchObject({ bookings: 1, charged: 1 });
+
+    const page = f.registry.get("court");
+    expect(page && isHiddenFrom(f.registry, page, ANNA)).toBe(true);
+    expect(await holdSlot(f, "court", T + 60 * MIN, T + 120 * MIN, BEN)).toEqual({ ok: false, error: NOT_OPEN_YET });
+    expect(await holdSlot(f, "court", T + 60 * MIN, T + 120 * MIN, ANNA)).toMatchObject({ ok: false });
   });
 
   test("keeps its maker from opening the page meanwhile, or after it was refused", async () => {
     const f = setupHandover();
+    await saveAvailability(f, { id: "court", owner: BEN, week: WEEK, slotMinutes: 60, priceCents: null });
     const open = () => openOwnedCalendar(f, { id: "court", owner: BEN });
     const { code } = await f.offer("court", BEN);
     expect(await open()).toMatchObject({ ok: false });
-    f.handovers.refuse(code);
+    await f.handovers.refuse(code);
     expect(await open()).toMatchObject({ ok: false });
     expect(f.registry.get("court")?.notOpenYet).toBe("prepared");
     await f.offer("court", BEN);

@@ -4,6 +4,7 @@ import { addressOf } from "./address-block";
 import type { MeetingService } from "./meeting-request-service";
 import type { BookingPassService } from "./booking-pass-service";
 import type { DirectBookings } from "./direct-booking";
+import type { Handovers } from "./handover-service";
 import type { MyCalendarsService } from "./my-calendars";
 import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
@@ -30,6 +31,8 @@ export interface McpEndpointDeps {
   calendars: MyCalendarsService;
   /** Bringing over the caller's calendars from elsewhere. */
   imports: ImportService;
+  /** Giving one of the caller's calendars to somebody else. */
+  handovers: Handovers;
   calendarOf: CalendarLookup;
   /** The site's search, asked as this caller. */
   searchFor: (principalId: string) => CalendarSearch;
@@ -83,6 +86,7 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     deps.searchFor(principal.principalId),
     deps.direct,
     deps.imports,
+    deps.handovers,
     deps.bookingBase
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

@@ -33,4 +33,13 @@ export interface HandoverStep {
   readonly notOpenYet?: "prepared";
 }
 
-export const ownerHash = (owner: string): string => createHash("sha256").update(owner).digest("hex");
+export const isOffered = (handover: Handover | null, now: number): handover is Extract<Handover, { state: "offered" }> => handover?.state === "offered" && now < handover.until;
+
+/** Why its owner cannot open a calendar that was made for somebody else, or null. */
+export function whyStillClosed(handover: Handover | null, now: number): string | null {
+  if (isOffered(handover, now)) return "A link to take this calendar over is still open. Withdraw it first, then open the calendar for bookings.";
+  if (handover?.state === "refused") return "Whoever you made this calendar for asked for it to be removed. Delete it, or make a link for somebody else.";
+  return null;
+}
+
+export const ownerHash =(owner: string): string => createHash("sha256").update(owner).digest("hex");

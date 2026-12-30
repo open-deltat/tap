@@ -43,6 +43,8 @@ export interface PassDeps {
   /** Tells the owner when a pass books. Best effort: it never fails or undoes the booking. */
   notify: Notifier;
   mail: GuestNotes;
+  /** Maps whoever made a pass to the one id that person has now, as the registry does with its owners. */
+  canonicalOwner?: (owner: string) => string;
   now?: () => number;
 }
 
@@ -190,8 +192,16 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
   // through", it has stopped working, and its owner may revoke it.
   const spendingHere = new Set<string>();
 
-  const viewOf = (pass: BookingPass, record: BookableRecord | undefined, at: number): PassView => {
+  /** A pass is its maker's word, so it ends when the calendar becomes somebody else's (handover-service.ts), whatever its row still says. */
+  const statusOf = (pass: BookingPass, at: number): PassStatus => {
     const status = passStatus(pass, at);
+    const owner = deps.registry.ownerOf(pass.calendarId);
+    const isOver = owner !== undefined && owner !== (deps.canonicalOwner?.(pass.createdBy) ?? pass.createdBy);
+    return isOver && (status === "active" || status === "spending") ? "revoked" : status;
+  };
+
+  const viewOf = (pass: BookingPass, record: BookableRecord | undefined, at: number): PassView => {
+    const status = statusOf(pass, at);
     // The names here are only those of passes booked before names moved to booking-details; `named`
     // replaces them with the details rows.
     const bookings = pass.holds.flatMap((h) =>
@@ -259,7 +269,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     const pass = deps.store.findByTokenHash(hashManageKey(token));
     if (!pass || !verifyManageKey(token, pass.tokenHash)) return fail(PASS_NOT_VALID);
     const record = deps.registry.get(pass.calendarId);
-    const status = passStatus(pass, now());
+    const status = statusOf(pass, now());
     if (!record || (status !== "active" && status !== "spending")) {
       audit(pass, caller, "refused", record ? status : "calendar deleted");
       return fail(PASS_NOT_VALID);
@@ -331,7 +341,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       if (!label.ok) return label;
 
       const out = deps.store.listForCalendar(record.id).filter((p) => {
-        const status = passStatus(p, at);
+        const status = statusOf(p, at);
         return status === "active" || status === "spending";
       });
       if (out.length >= MAX_ACTIVE_PASSES_PER_CALENDAR) {
@@ -375,7 +385,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const pass = deps.store.get(passId);
       const record = pass && deps.registry.authorizeOwner(pass.calendarId, owner);
       if (!pass || !record) return fail("No such pass on a calendar you own.");
-      const status = passStatus(pass, now());
+      const status = statusOf(pass, now());
       // Wait only for a commit really in flight here; a pass stuck in `spending` is the owner's to stop.
       if (status === "spending" && spendingHere.has(pass.id)) return fail(BUSY);
       if (status !== "active" && status !== "spending") return fail(`That pass is already ${status}.`);

@@ -374,10 +374,12 @@ export function openGuestMail(
     readonly site: string | null;
     /** The address an account was made with, on a site that signs people in by itself and checks none. */
     readonly typedAddressOf?: (account: string) => string | null;
+    /** Whose calendar it is now, or undefined for one that is gone. */
+    readonly ownerOf?: (calendarId: string) => string | undefined;
     readonly now?: () => number;
   }
 ): GuestMail {
-  const { server, dt, site, typedAddressOf = () => null } = deps;
+  const { server, dt, site, typedAddressOf = () => null, ownerOf = () => undefined } = deps;
   const now = deps.now ?? Date.now;
   const last: { stored: Stored } = { stored: fromPieces([]) };
   const pieces = sharedRows(path, guestMailFile, (rows) => {
@@ -472,6 +474,10 @@ export function openGuestMail(
     return untouched && now() - row.createdAt > NEVER_HAPPENED_MS ? "no" : "unknown";
   }
 
+  /** To an owner whose calendar became somebody else's while this waited. Who books there is none of their business any more. */
+  const isForNobody = ({ reader, calendarIds }: Row): boolean =>
+    reader.who === "owner" && calendarIds.some((id) => (ownerOf(id) ?? reader.owner) !== reader.owner);
+
   /** Send one message, made of the rows due for it. False when the mail server cannot be used, and the rest can wait too. */
   async function handle(message: string, due: readonly Row[]): Promise<boolean> {
     const over = due.filter((r) => now() >= r.giveUpAt || r.copies >= MAX_COPIES);
@@ -481,7 +487,7 @@ export function openGuestMail(
     }
     const so = new Map<string, "yes" | "no" | "unknown">();
     for (const row of due) if (!over.includes(row)) so.set(row.id, await happened(row));
-    drop(due.filter((r) => so.get(r.id) === "no"), "not_sent");
+    drop(due.filter((r) => so.get(r.id) === "no" || isForNobody(r)), "not_sent");
     // From what is here now, because rows can be erased and messages switched off at any time.
     const [first, ...rest] = kept.rows.filter((r) => so.get(r.id) === "yes");
     if (!first) return true;

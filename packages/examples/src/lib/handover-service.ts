@@ -3,7 +3,7 @@ import type { Outcome } from "./bookable-service";
 import type { BookingDetailsStore } from "./booking-details";
 import { calendarWrites } from "./calendar-writes";
 import { inUse, whileClosing } from "./closing";
-import { CLAIM_DAYS, ownerHash, type HandedOver } from "./handover";
+import { CLAIM_DAYS, isOffered, ownerHash, type HandedOver } from "./handover";
 import { hashManageKey, mintManageKey } from "./manage-key";
 import { NOT_YOURS } from "./my-calendars";
 import { MAX_ITEMS_PER_OWNER } from "./place-service";
@@ -20,7 +20,7 @@ import type { PurchaseStore } from "./purchases";
 export interface HandoverDeps {
   readonly dt: DeltaT;
   readonly registry: Pick<BookableRegistry, "authorizeOwner" | "handedOver" | "byClaimCode" | "handOver" | "floorItems">;
-  readonly details: Pick<BookingDetailsStore, "passOn">;
+  readonly details: Pick<BookingDetailsStore, "passOn" | "forAccount">;
   readonly purchases: Pick<PurchaseStore, "forCalendar" | "forBooking">;
   /** Why this account cannot have one more calendar, or null (MyCalendarsService.noRoomFor). */
   readonly noRoomFor: (account: string) => string | null;
@@ -34,6 +34,8 @@ export interface HandoverDeps {
 /** How a link stands, for the calendar's owner. */
 export type OfferView =
   | { readonly kind: "none" }
+  /** They have it from somebody else, since then. */
+  | { readonly kind: "taken"; readonly at: number }
   | { readonly kind: "open" | "run out"; readonly until: number }
   /** Whoever had it said that the calendar is not theirs. */
   | { readonly kind: "refused"; readonly at: number };
@@ -51,6 +53,7 @@ export type Offered =
 export interface Handovers {
   /** A new link, which ends the one before. The code is in this answer and nowhere else, ever. `closed`: nobody can book until it is taken over. */
   offer(owner: string, calendarId: string): Promise<Outcome<{ code: string; until: number; closed: boolean }>>;
+  /** The link works no more. The calendar stays as it is, closed or open. */
   withdraw(owner: string, calendarId: string): Outcome<null>;
   stateOf(owner: string, calendarId: string): Outcome<OfferView>;
   /** When this account gave the calendar away, or null when it never had it. */
@@ -58,8 +61,8 @@ export interface Handovers {
   look(code: string, account: string | null): Promise<Offered>;
   /** Null for a link that does not work (`gone`). Safe to send again. */
   take(code: string, account: string): Promise<Outcome<{ calendarId: string }> | null>;
-  /** "This is not mine, remove it." False for a link that does not work. */
-  refuse(code: string): boolean;
+  /** "This is not mine, remove it." Its page is hidden, and what guests booked stays booked. False for a link that does not work. */
+  refuse(code: string): Promise<boolean>;
 }
 
 const DAY_MS = 86_400_000;
@@ -90,7 +93,11 @@ export function createHandovers(deps: HandoverDeps): Handovers {
     return isPaying ? PAYING : null;
   };
 
-  const isOpen = ({ handover }: HandedOver): boolean => handover?.state === "offered" && now() < handover.until;
+  /** The calendar's own entry already keeps everybody out. This only keeps deltat's answer the same. */
+  const shut = (calendarId: string) =>
+    dt.rules.replaceOpenHours(calendarId, []).catch((err: unknown) => {
+      console.error(`the hours of ${calendarId} are still in deltat, though nobody can book on it:`, err instanceof Error ? err.message : "unknown error");
+    });
 
   /** Whoever has just taken it, asking again because the answer got lost. */
   const hasIt = ({ handover, owner }: HandedOver, account: string): boolean => handover?.state === "taken" && owner === account;
@@ -114,12 +121,7 @@ export function createHandovers(deps: HandoverDeps): Handovers {
             current.owner === owner ? { handover: { state: "offered", hash: hashManageKey(code), until }, ...(closed && { notOpenYet: "prepared" }) } : null
           );
           if (!offered) return fail(NOT_YOURS);
-          if (closed) {
-            // The entry above already keeps everybody out. This only keeps deltat's own answer the same.
-            await dt.rules.replaceOpenHours(calendarId, []).catch((err: unknown) => {
-              console.error(`the hours of ${calendarId} are still in deltat, though nobody can book on it:`, err instanceof Error ? err.message : "unknown error");
-            });
-          }
+          if (closed) await shut(calendarId);
           return ok({ code, until, closed: offered.notOpenYet !== null });
         });
       });
@@ -135,8 +137,8 @@ export function createHandovers(deps: HandoverDeps): Handovers {
       const current = registry.handedOver(calendarId);
       if (!current || current.owner !== owner) return fail(NOT_YOURS);
       const { handover } = current;
-      if (handover?.state === "refused") return ok({ kind: "refused", at: handover.at });
-      return ok(handover?.state === "offered" ? { kind: isOpen(current) ? "open" : "run out", until: handover.until } : { kind: "none" });
+      if (handover?.state === "refused" || handover?.state === "taken") return ok({ kind: handover.state, at: handover.at });
+      return ok(handover?.state === "offered" ? { kind: isOffered(handover, now()) ? "open" : "run out", until: handover.until } : { kind: "none" });
     },
 
     gaveAway(account, calendarId) {
@@ -149,7 +151,7 @@ export function createHandovers(deps: HandoverDeps): Handovers {
       if (!found) return { kind: "gone" };
       const { record, handover } = found;
       if (account !== null && hasIt(found, account)) return { kind: "taken", calendarId: record.id };
-      if (handover?.state !== "offered" || !isOpen(found)) return { kind: "gone" };
+      if (!isOffered(handover, now())) return { kind: "gone" };
       if (found.owner === account) return { kind: "own", calendarId: record.id };
       const kernel = await dt.resources.find(record.id).catch(() => null);
       return { kind: "offered", calendar: record, turnoverMinutes: Math.round((kernel?.bufferAfter ?? 0) / 60_000), until: handover.until };
@@ -160,13 +162,15 @@ export function createHandovers(deps: HandoverDeps): Handovers {
       if (calendarId === undefined) return null;
       // In the queue that hours, plans and copies are written in, so none of them is half done.
       return calendarWrites(calendarId, async () => {
+        // A store makes its table the first time it is asked. Made within the step below, it would go again when that fails.
+        await deps.details.forAccount(account);
         const answer: { refused: string | null; has: boolean } = { refused: null, has: false };
         const taken = registry.handOver(calendarId, (current) => {
           const { record, owner, handover } = current;
           // Asked again, because another press may have been here first.
           if (!handover || !("hash" in handover) || handover.hash !== hashManageKey(code)) return null;
           answer.has = hasIt(current, account);
-          if (!isOpen(current)) return null;
+          if (!isOffered(handover, now())) return null;
           answer.refused = refusal(current, account);
           if (answer.refused !== null) return null;
           deps.details.passOn({
@@ -187,13 +191,16 @@ export function createHandovers(deps: HandoverDeps): Handovers {
       });
     },
 
-    refuse(code) {
-      const found = registry.byClaimCode(code);
-      if (!found) return false;
-      const refused = registry.handOver(found.record.id, (current) =>
-        isOpen(current) && current.handover?.state === "offered" && current.handover.hash === hashManageKey(code) ? { handover: { state: "refused", at: now() } } : null
-      );
-      return refused !== null;
+    async refuse(code) {
+      const calendarId = registry.byClaimCode(code)?.record.id;
+      if (calendarId === undefined) return false;
+      return calendarWrites(calendarId, async () => {
+        const refused = registry.handOver(calendarId, ({ handover }) =>
+          isOffered(handover, now()) && handover.hash === hashManageKey(code) ? { handover: { state: "refused", at: now() }, notOpenYet: "prepared" } : null
+        );
+        if (refused) await shut(calendarId);
+        return refused !== null;
+      });
     },
   };
 }

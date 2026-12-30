@@ -86,7 +86,7 @@ export async function cancelForSure(
  * deltat books a group in one step or not at all, so its first hold and first booking speak for all of
  * it: a late commit that finds the first hold gone books none.
  */
-async function settleUnclearCommit(dt: CommitCalls, target: CommitTarget): Promise<CommitOutcome> {
+export async function settleUnclearCommit(dt: CommitCalls, target: CommitTarget): Promise<CommitOutcome> {
   if (!(await releaseForSure(dt, target.holdId))) return { kind: "unknown" };
   const bookings = await dt.bookings.get(target.resourceId, { start: target.start, end: target.end }).catch(() => null);
   if (!bookings) return { kind: "unknown" };

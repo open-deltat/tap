@@ -13,6 +13,7 @@ import { calendarWrites } from "./calendar-writes";
 import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
 import { aboutCalendars, noGuestNotes, type GuestNotes } from "./guest-mail";
+import { whyStillClosed } from "./handover";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
@@ -220,9 +221,11 @@ export async function saveAvailability(
     const segments = expandOrFail(ranges.value, record.timezone, (deps.now ?? Date.now)());
     if (!segments.ok) return segments;
 
-    // Read again inside the queue: it may have opened since. Hours of one that is not open yet are
-    // only kept, and written by openOwnedCalendar.
-    if (!deps.registry.get(input.id)?.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
+    // Read again inside the queue: it may have opened since, or be somebody else's now. Hours of one
+    // that is not open yet are only kept, and written by openOwnedCalendar.
+    const current = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!current) return { ok: false, error: "You do not own this calendar." };
+    if (!current.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
 
     const updated = deps.registry.updateOwned(input.id, input.owner, {
       slotMinutes: input.slotMinutes,
@@ -309,6 +312,8 @@ export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; ow
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     if (!record.notOpenYet) return { ok: true, value: record };
+    const promised = whyStillClosed(deps.registry.handedOver(input.id)?.handover ?? null, (deps.now ?? Date.now)());
+    if (promised !== null) return { ok: false, error: promised };
     const written = await writeHours({ ...deps, now: deps.now ?? Date.now }, record);
     if (!written.ok) return written;
     const opened = deps.registry.updateOwned(input.id, input.owner, { notOpenYet: null });

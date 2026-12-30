@@ -15,6 +15,8 @@ import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
 import type { ImportService } from "./import/import-service";
 import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
+import { registerHandoverTool } from "./handover-mcp";
+import type { Handovers } from "./handover-service";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
 import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
@@ -114,6 +116,7 @@ export function createMeetingsMcpServer(
   search: CalendarSearch,
   direct: DirectBookings,
   imports: ImportService,
+  handovers: Handovers,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null
 ): McpServer {
@@ -135,6 +138,7 @@ export function createMeetingsMcpServer(
   registerBookingPassTools(server, passes, askedOnce);
   registerSearchTool(server, search, bookingBase);
   registerImportTools(server, imports, askedOnce, bookingBase);
+  registerHandoverTool(server, handovers, caller.principalId, bookingBase);
   registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
 
