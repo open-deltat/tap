@@ -1,6 +1,7 @@
 import { unzipSync } from "fflate";
 import { readCsv, type CsvChoices, type CsvFile, type CsvReading } from "./read-csv";
 import { readIcs } from "./read-ics";
+import { mayBeGone } from "./status-words";
 import { MAX_ENTRIES, TOO_MANY, nameOf, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
 
 // Whatever the owner has: an .ics file, a table, or a .zip with several of either, as Google Calendar
@@ -82,6 +83,25 @@ export interface ReadOptions {
   /** What the file's own names of time zones mean, as the owner said. */
   readonly zoneNames?: Readonly<Record<string, string>>;
   readonly csv?: CsvChoices;
+  /** A newer export of what was read before with these answers. */
+  readonly again?: boolean;
+}
+
+/** Many people cancel a booking by writing it into its title. Its time stays taken, and its owner is told. */
+function offByTitle(entries: readonly SourceEntry[], now: number): Unsure[] {
+  const next = new Map<string, SourceEntry>();
+  for (const e of entries) {
+    const known = next.get(e.uid);
+    if (e.end > now && mayBeGone(e.title ?? "") && (!known || e.start < known.start)) next.set(e.uid, e);
+  }
+  return [...next.values()].map((e) => ({
+    what: e.title ?? "",
+    at: { start: e.start, end: e.end, wholeDay: e.wholeDay },
+    problem: "says in its title that it may be off, and its time stays taken",
+    said: null,
+    copied: true,
+    room: (e.labels.room ?? e.labels.place)?.join(", ") ?? null,
+  }));
 }
 
 export async function readSource(bytes: Uint8Array, options: ReadOptions): Promise<Read<SourceReading>> {
@@ -89,7 +109,7 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
   const unpacked: Read<Files> = starts(bytes, 0x50, 0x4b) ? unpack(bytes) : { ok: true, value: { files: [{ name: null, text: decode(bytes) }], others: [] } };
   if (!unpacked.ok) return unpacked;
   const files = unpacked.value.files.filter((f) => f.text.trim() !== "");
-  const unread = (name: string, problem: string): Unsure => ({ what: `The file “${name.slice(0, 60)}”`, at: null, problem, copied: false });
+  const unread = (name: string, problem: string): Unsure => ({ what: `The file “${name.slice(0, 60)}”`, at: null, problem, said: null, copied: false, room: null });
   const others = [
     ...unpacked.value.others.map((name) => unread(name, "is no calendar and no table")),
     ...unpacked.value.files.flatMap(({ name, text }) => (name !== null && text.trim() === "" ? [unread(name, "is empty")] : [])),
@@ -98,8 +118,8 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
   if (calendars.length === 0) {
     if (files.length === 0) return { ok: false, error: "That file is empty." };
     if (files.some((f) => f.text.trimStart().startsWith("<"))) return { ok: false, error: WEB_PAGE };
-    const read = await readCsv(files, { window: options.window, zone: options.zone ?? options.fallback, choices: options.csv });
-    return read.ok ? { ok: true, value: { kind: "table", ...read.value, unsure: [...read.value.unsure, ...others] } } : read;
+    const read = await readCsv(files, { window: options.window, zone: options.zone ?? options.fallback, choices: options.csv, again: options.again });
+    return read.ok ? { ok: true, value: { kind: "table", ...read.value, unsure: [...read.value.unsure, ...offByTitle(read.value.entries, options.window.now), ...others] } } : read;
   }
   if (calendars.length < files.length) return { ok: false, error: BOTH_KINDS };
 
@@ -117,7 +137,8 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
       kind: "calendar",
       entries: toldApart(entries),
       leftOut: { cancelled: readings.flatMap((r) => r.leftOut.cancelled), free: readings.flatMap((r) => r.leftOut.free) },
-      unsure: [...readings.flatMap((r) => r.unsure), ...others],
+      unsure: [...readings.flatMap((r) => r.unsure), ...offByTitle(entries, options.window.now), ...others],
+      notUsed: readings.flatMap((r) => r.notUsed),
       unknownZones: [...new Set(readings.flatMap((r) => r.unknownZones))],
       zone: readings.map((r) => r.zone).find((z) => z !== null) ?? null,
       name: readings.length === 1 ? (readings[0]?.name ?? null) : null,

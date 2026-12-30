@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 
@@ -59,6 +59,28 @@ export function Choice({ name, checked, onPick, children }: { name: string; chec
       <input type="radio" name={name} checked={checked} onChange={onPick} className="size-5 shrink-0 accent-dt-ink" />
       <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
     </label>
+  );
+}
+
+const DAY_MS = 86_400_000;
+/** A day no later than `latest`, or than a year ahead. Sent when the owner leaves the field, because a date is typed bit by bit. */
+export function DayField({ label, value, earliest, latest, onChange }: { label: string; value: string; earliest?: string; latest?: string; onChange: (date: string) => void }) {
+  const [text, setText] = useState(value);
+  const [[today, yearAhead]] = useState(() => [0, 365].map((n) => new Date(Date.now() + n * DAY_MS).toISOString().slice(0, 10)));
+  return (
+    <input
+      type="date"
+      aria-label={label}
+      min={earliest ?? today}
+      max={latest ?? yearAhead}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        if (text === "") setText(value);
+        else if (text !== value) onChange(text);
+      }}
+      className={cn(FIELD, "max-w-56 tabular-nums")}
+    />
   );
 }
 

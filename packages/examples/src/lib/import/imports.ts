@@ -32,11 +32,17 @@ const ImportRecord = z.object({
   link: z.string().nullable(),
   /** The same for the same source and choices, so that asking twice makes it once. */
   fingerprint: z.string(),
-  /** How far repeating entries were written out. A newer reading goes as far, or every day would bring new ones. */
-  until: z.number(),
+  /** The last day repeating entries were written out for. A newer reading goes as far, or every day would bring new ones. */
+  until: z.string(),
+  /** Whether anything repeats. */
+  repeats: z.boolean(),
+  /** Whether the owner picked that day. Then it only moves when they say so. */
+  untilChosen: z.boolean(),
   readAt: z.number(),
-  /** What was not surely understood, for the owner to see again before they open. */
-  unsure: z.array(z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() })),
+  /** What was not surely understood, all of it, for the owner to see again before they open. */
+  unsure: z.array(
+    z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable(), reason: z.string(), copied: z.boolean(), day: z.string().nullable() })
+  ),
 });
 export type ImportRecord = Readonly<z.infer<typeof ImportRecord>>;
 

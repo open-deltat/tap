@@ -49,9 +49,10 @@ describe("single entries", () => {
     const r = await read(
       file(at("a", "STATUS:CANCELLED"), at("b", "TRANSP:TRANSPARENT"), at("c", "X-MICROSOFT-CDO-BUSYSTATUS:FREE"), at("d", "STATUS:TENTATIVE"), ["UID:e", "DTSTART:20270105T090000Z", "SUMMARY:Reminder"])
     );
-    const nine = Date.parse("2027-01-05T09:00:00Z");
-    expect(r.leftOut).toEqual({ cancelled: [{ what: "Entry a", at: nine }], free: [{ what: "Entry b", at: nine }, { what: "Entry c", at: nine }] });
-    expect(r.unsure).toEqual([{ what: "Reminder", at: nine, problem: "has no end", copied: false }]);
+    const start = Date.parse("2027-01-05T09:00:00Z");
+    const at9 = { start, end: start + 3_600_000, wholeDay: false };
+    expect(r.leftOut).toMatchObject({ cancelled: [{ what: "Entry a", at: at9 }], free: [{ what: "Entry b", at: at9 }, { what: "Entry c", at: at9 }] });
+    expect(r.unsure).toMatchObject([{ what: "Reminder", at: { start, end: null }, problem: "has no end", copied: false }]);
     expect(r.entries.map((e) => [e.uid, e.unconfirmed])).toEqual([["d", true]]);
   });
 
@@ -74,7 +75,7 @@ describe("one UID for several bookings", () => {
   test("of two versions the newer counts, and the older one's time is shown", async () => {
     const r = await read(file(event("15", "SEQUENCE:2", "SUMMARY:Visit"), event("09", "SEQUENCE:1", "SUMMARY:Visit")));
     expect(r.entries.map((e) => iso(e.start))).toEqual(["2027-01-05T15:00"]);
-    expect(r.unsure).toMatchObject([{ what: "Visit", at: Date.parse("2027-01-05T09:00:00Z"), copied: false }]);
+    expect(r.unsure).toMatchObject([{ what: "Visit", at: { start: Date.parse("2027-01-05T09:00:00Z") }, copied: false }]);
   });
 
   test("without any UID, each is its own", async () => {
@@ -144,6 +145,21 @@ describe("repeating entries", () => {
   });
 });
 
+describe("what a copy goes without", () => {
+  test("descriptions, tasks and the like are named, once each", async () => {
+    const task = ["BEGIN:VTODO", "UID:t", "SUMMARY:Order towels", "END:VTODO"];
+    const r = await read(wrap(task, [[...TUESDAYS, "DESCRIPTION:Bring shoes"], ["UID:2", "DTSTART:20270105T150000Z", "DURATION:PT1H", "DESCRIPTION:Second"]]));
+    expect(r.notUsed).toHaveLength(2);
+    expect(JSON.stringify(r.notUsed)).toContain("Order towels");
+    expect(JSON.stringify(r.notUsed)).toContain("Bring shoes");
+  });
+
+  test("busy times that are no bookings are shown as not copied", async () => {
+    const busy = ["BEGIN:VFREEBUSY", "UID:b", "DTSTAMP:20270101T000000Z", "FREEBUSY;FBTYPE=BUSY:20270105T090000Z/20270105T100000Z", "END:VFREEBUSY"];
+    expect((await read(wrap(busy, [TUESDAYS]))).unsure).toMatchObject([{ what: "Times marked as busy", copied: false }]);
+  });
+});
+
 describe("whose clock", () => {
   test("Outlook's names, and paths other writers put in front", async () => {
     const at = (tzid: string) => [`UID:${tzid}`, `DTSTART;TZID=${tzid}:20270105T090000`, "DURATION:PT1H"];
@@ -170,7 +186,7 @@ describe("whose clock", () => {
     const text = file(["UID:1", "SUMMARY:Lesson", "DTSTART;TZID=IST:20270105T090000", "DURATION:PT1H"]);
     const r = await read(text);
     expect([r.unknownZones, r.entries]).toEqual([["IST"], []]);
-    expect(r.unsure).toMatchObject([{ what: "Lesson", problem: expect.stringContaining("2027-01-05 09:00"), copied: false }]);
+    expect(r.unsure).toMatchObject([{ what: "Lesson", said: expect.stringContaining("IST"), copied: false }]);
     expect(iso((await read(text, { zoneNames: { IST: "Asia/Kolkata" } })).entries[0]?.start ?? 0)).toBe("2027-01-05T03:30");
   });
 
@@ -229,7 +245,7 @@ describe("files that are wrong or meant to hurt", () => {
   test("one entry that makes no sense is named, and the others are read", async () => {
     const r = await read(file(TUESDAYS, ["UID:x", "DTSTART:garbage", "DURATION:PT1H", "SUMMARY:Broken"], ["UID:y", "DTSTART:20270105T090000Z", "DTEND:20270104T090000Z", "SUMMARY:Backwards"]));
     expect(r.entries.map((e) => e.uid)).toEqual(["tue"]);
-    expect(r.unsure).toMatchObject([{ what: "Broken", at: null, copied: false }, { what: "Backwards", at: Date.parse("2027-01-05T09:00:00Z"), problem: "ends before it begins", copied: false }]);
+    expect(r.unsure).toMatchObject([{ what: "Broken", at: null, copied: false }, { what: "Backwards", at: { start: Date.parse("2027-01-05T09:00:00Z") }, problem: "ends before it begins", copied: false }]);
   });
 
   test.each(["FREQ=DAILY;BYMONTHDAY=31;BYMONTH=2", "FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30", "FREQ=DAILY;INTERVAL=1000000000", "FREQ=SECONDLY", "FREQ=DAILY;INTERVAL=0"])(

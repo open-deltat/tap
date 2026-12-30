@@ -2,23 +2,25 @@ import { describe, expect, test } from "bun:test";
 import { checkFloorPlan } from "../../floor-plan";
 import { DEFAULT_WEEK } from "../../my-calendars";
 import type { SourceReading } from "../read-source";
+import { tellRooms } from "../rooms";
 import type { LabelKind, SourceEntry } from "../source";
 import { placeEntries } from "../timeline";
 import { planOf, publicNames, understand, type Choices } from "../understand";
+import { grouped, notCopied } from "../unsure";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** A Monday, in winter time. */
 const MONDAY = Date.parse("2027-01-04T00:00:00Z");
-const ABOUT = { now: MONDAY - DAY, until: MONDAY + 365 * DAY, browserZone: null, calendarsLeft: 20 };
+const ABOUT = { now: MONDAY - DAY, until: "2028-01-03", browserZone: null, calendarsLeft: 20 };
 
 const entry = (uid: string, start: number, hours = 1, more: Partial<SourceEntry> = {}): SourceEntry => ({
-  uid, start, end: start + hours * HOUR, wholeDay: false, unconfirmed: false, title: null, name: null, email: null, phone: null, people: null, labels: {}, ...more,
+  uid, start, end: start + hours * HOUR, wholeDay: false, series: false, unconfirmed: false, title: null, name: null, email: null, phone: null, people: null, labels: {}, ...more,
 });
 /** Four weeks, Monday to Friday, at these hours. */
 const weeks = (hours: readonly number[], more: (day: number, hour: number) => Partial<SourceEntry> = () => ({}), name = "e") =>
   Array.from({ length: 28 }, (_, day) => day).filter((day) => day % 7 < 5).flatMap((day) => hours.map((hour) => entry(`${name}-${day}-${hour}`, MONDAY + day * DAY + hour * HOUR, 1, more(day, hour))));
-const calendar = (entries: readonly SourceEntry[]): SourceReading => ({ kind: "calendar", entries, leftOut: { cancelled: [], free: [] }, unsure: [], unknownZones: [], zone: "UTC", name: "Studio" });
+const calendar = (entries: readonly SourceEntry[]): SourceReading => ({ kind: "calendar", entries, leftOut: { cancelled: [], free: [] }, unsure: [], notUsed: [], unknownZones: [], zone: "UTC", name: "Studio" });
 const list = (entries: readonly SourceEntry[]): SourceReading => ({ ...calendar(entries), kind: "table", headings: [], columns: { start: "Start", room: "Room" }, asks: [], readWith: {}, hasRooms: true });
 const ready = async (reading: SourceReading, choices: Choices = {}, about = ABOUT) => {
   const u = await understand(reading, choices, about);
@@ -80,7 +82,7 @@ describe("bookings at the same time", () => {
 
   test("are shown with name and time, and more places are never assumed", async () => {
     const { summary } = await ready(calendar(twice));
-    expect([summary.capacity, summary.most, summary.overlaps]).toEqual([1, 2, { count: 1, lines: [{ when: "Mon, 4 Jan 2027 at 09:00", what: "Ben", in: null, note: null }] }]);
+    expect([summary.capacity, summary.most, summary.overlaps]).toEqual([1, 2, { count: 1, lines: [{ when: "Mon, 4 Jan 2027, 09:00 to 10:00", what: "Ben", in: null, note: null }] }]);
   });
 
   test("are no longer in question once the owner says how many fit", async () => {
@@ -101,23 +103,92 @@ describe("one booking of several rooms", () => {
 
   test("a cell that could also be one room's name is asked about, and either answer is used", async () => {
     const cell = "Court 1, upstairs";
-    expect(await understand(courts(cell), {}, ABOUT)).toMatchObject({ ok: true, value: { state: "asks", asks: [{ ask: "rooms", cells: [{ cell, parts: ["Court 1", "upstairs"] }] }] } });
+    expect(await understand(courts(cell), {}, ABOUT)).toMatchObject({ ok: true, value: { state: "asks", asks: [{ ask: "rooms", cells: [{ cell, offers: [["Court 1", "upstairs"]] }] }] } });
     expect(await has(courts(cell), { together: { [cell]: "one" } })).toEqual([cell]);
-    expect(await has(courts(cell), { together: { [cell]: "several" } })).toEqual(["Court 1", "upstairs"]);
+    expect(await has(courts(cell), { together: { [cell]: ["Court 1"] } })).toEqual(["Court 1"]);
+  });
+
+  const four = (cell: string) => [...["Court 1", "Court 2", "Court 3", "Court 4 (indoor)"].map((c) => entry(c, MONDAY + 9 * HOUR, 1, label("room", c))), entry("x", MONDAY + 15 * HOUR, 1, label("room", cell))];
+  const told = (cell: string, together = {}) => tellRooms(four(cell), "room", { together, loose: true });
+  test.each([
+    ["Courts 1-3", ["Court 1", "Court 2", "Court 3"]],
+    ["Court 1 - Court 3", ["Court 1", "Court 2", "Court 3"]],
+    ["Courts 1 to 3", ["Court 1", "Court 2", "Court 3"]],
+    ["Courts 1 bis 3", ["Court 1", "Court 2", "Court 3"]],
+    ["1-3", ["Court 1", "Court 2", "Court 3"]],
+    ["Courts 1-2, 4", ["Court 1", "Court 2", "Court 4 (indoor)"]],
+    ["All courts", ["Court 1", "Court 2", "Court 3", "Court 4 (indoor)"]],
+    ["Court 1 (members)", ["Court 1"]],
+  ])("%s is offered as the courts it names, and is no court of its own", (cell, offer) => {
+    expect(told(cell).unclear.map((u) => [u.cell, u.offers[0]])).toEqual([[cell, offer]]);
+    expect(told(cell, { [cell]: offer }).entries.at(-1)?.labels.room).toEqual(offer);
+  });
+
+  test.each(["egal", "any", "TBC", "-", "wer frei ist"])("%s names no room, which is asked as well", (cell) => {
+    expect(told(cell).unclear).toEqual([{ cell, offers: [] }]);
+    expect(told(cell, { [cell]: "any" }).entries.at(-1)?.labels.room).toBeUndefined();
+  });
+
+  test("the whole building in a calendar file is every hall, and is asked about", () => {
+    const halls = ["Main Hall", "Kitchen", "Whole building"].map((place) => entry(place, MONDAY, 1, label("place", place)));
+    expect(tellRooms(halls, "place", { together: {}, loose: false }).unclear).toEqual([{ cell: "Whole building", offers: [["Kitchen", "Main Hall"]] }]);
+  });
+
+  test("all rooms are asked about last, and then have those that are only named beside another", () => {
+    const halls = ["Main Hall", "Main Hall, Kitchen", "Whole building"].map((place) => entry(place, MONDAY, 1, label("place", place)));
+    const cellsOf = (together: Record<string, string[]>) => tellRooms(halls, "place", { together, loose: false }).unclear;
+    expect(cellsOf({}).map((c) => c.cell)).toEqual(["Main Hall, Kitchen"]);
+    expect(cellsOf({ "Main Hall, Kitchen": ["Main Hall", "Kitchen"] })).toEqual([{ cell: "Whole building", offers: [["Kitchen", "Main Hall"]] }]);
+  });
+
+  test("Room 1-02 is a room, and nothing is asked about the names of rooms", () => {
+    const names = ["Room 1-02", "Room 1-03", "Meeting room", "Pilates 1", "Studio B"];
+    expect(tellRooms(names.map((n) => entry(n, MONDAY, 1, label("room", n))), "room", { together: {}, loose: true }).unclear).toEqual([]);
+  });
+});
+
+describe("how far ahead repeating bookings are copied", () => {
+  /** One a week for a year, each student at another hour of the year. */
+  const students = (n: number) => calendar(Array.from({ length: n * 52 }, (_, i) => entry(`s${i % n}`, MONDAY + Math.floor(i / n) * 7 * DAY + (i % n) * HOUR, 1, { series: true })));
+
+  test("is asked where a year of them is too much, with the last day that fits", async () => {
+    const u = await understand(students(100), {}, ABOUT);
+    if (!u.ok || u.value.state !== "asks") throw new Error("no question");
+    const [ask] = u.value.asks;
+    if (ask?.ask !== "until") throw new Error("another question");
+    expect(ask).toMatchObject({ bookings: 5_200, most: 5_000 });
+    const { summary } = await ready(students(100), { until: ask.latest.date });
+    expect([summary.bookings <= 5_000, summary.bookings > 4_900, summary.until]).toEqual([true, true, ask.latest]);
+  });
+
+  test("is up to the owner, and leaves single ones alone", async () => {
+    const one = entry("single", MONDAY + 300 * DAY);
+    const { summary } = await ready({ ...students(2), entries: [...students(2).entries, one] }, { until: "2027-01-31" });
+    expect([summary.repeating, summary.bookings, summary.until?.says]).toEqual([8, 9, "Sun, 31 Jan 2027"]);
   });
 });
 
 describe("what the owner has to see", () => {
   test("whatever was not surely understood has its name, its time and the reason, and what is not copied comes first", async () => {
-    const unsure = [{ what: "Ben", at: MONDAY + 9 * HOUR, problem: "is a request", copied: true }, { what: "Anna", at: MONDAY + 33 * HOUR, problem: "has no end", copied: false }];
+    const unsure = [
+      { what: "Ben", at: { start: MONDAY + 9 * HOUR, end: MONDAY + 10 * HOUR, wholeDay: false }, problem: "is a request", said: null, copied: true, room: null },
+      { what: "Anna", at: { start: MONDAY + 33 * HOUR, end: null, wholeDay: false }, problem: "has an end we cannot read", said: "later", copied: false, room: "Court 1" },
+    ];
     const { summary } = await ready({ ...calendar(weeks([9])), unsure });
     expect(summary.unsure).toEqual({
       count: 2,
       lines: [
-        { when: "Tue, 5 Jan 2027 at 09:00", what: "Anna", in: null, note: "has no end. Not copied" },
-        { when: "Mon, 4 Jan 2027 at 09:00", what: "Ben", in: null, note: "is a request" },
+        { when: "Tue, 5 Jan 2027, 09:00", what: "Anna", in: "Court 1", note: "“later”", reason: "has an end we cannot read", copied: false, day: "Tue, 5 Jan 2027" },
+        { when: "Mon, 4 Jan 2027, 09:00 to 10:00", what: "Ben", in: null, note: null, reason: "is a request", copied: true, day: "Mon, 4 Jan 2027" },
       ],
     });
+  });
+
+  test("a thousand of them are all there, and grouped by reason, then by room and day", async () => {
+    const unsure = Array.from({ length: 1_000 }, (_, i) => ({ what: `Guest ${i}`, at: { start: MONDAY + (i % 10) * DAY, end: null, wholeDay: false }, problem: "has no end", said: null, copied: false, room: `Court ${(i % 2) + 1}` }));
+    const { summary } = await ready({ ...calendar(weeks([9])), unsure });
+    expect([summary.unsure.lines.length, notCopied(summary.unsure.lines)]).toEqual([1_000, 1_000]);
+    expect(grouped(summary.unsure.lines)).toMatchObject([{ reason: "has no end", copied: false, count: 1_000, places: expect.arrayContaining([{ in: "Court 1", day: "Mon, 4 Jan 2027", count: 100 }]) }]);
   });
 
   test("a time zone nobody can place is asked about before anything is made", async () => {

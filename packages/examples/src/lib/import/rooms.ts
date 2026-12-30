@@ -1,36 +1,96 @@
 import type { LabelKind, SourceEntry } from "./source";
 
-// One booking can take several rooms, and most systems write them into one cell: "Court 1, Court 2".
-// The same cell can be the name of one room: "Meeting room, 2nd floor". Where the other bookings of
-// the file don't settle it, the owner is asked, because a room left out would be sold again.
+// Which rooms a booking takes. Most systems write several into one cell, each in its own way: "Court 1,
+// Court 2", "Courts 1-3", "All courts". The same cell can be the name of one room: "Meeting room, 2nd
+// floor". Only a cell that is one known room, or a list of them, is read without asking. A room left out
+// would be sold again, and a room made up out of such a cell would leave the real ones free.
 
 export const sameName = (name: string): string => name.toLocaleLowerCase("en");
 
-/** What the owner said about a cell. */
-export type Together = Readonly<Record<string, "one" | "several">>;
+/** What the owner said about a cell: it is one room of that name, no particular one, or these rooms. */
+export type Together = Readonly<Record<string, "one" | "any" | readonly string[]>>;
 
 export interface SharedCell {
   readonly cell: string;
-  /** The rooms it would be. */
-  readonly parts: readonly string[];
+  /** The rooms it could be, each a way to read it. None where it names no room. */
+  readonly offers: readonly (readonly string[])[];
 }
 
-const LISTS = [",", ";", "|"];
-const JOINS = ["&", "+", "/", " and ", " AND ", " und ", " UND ", " et ", " y ", " e "];
-const RANGES = ["-", "–"];
+const LISTS = [",", ";", "|", "\n", "&", "+", "/", " and ", " und ", " et ", " y ", " e ", " en "];
+const DASHES = ["-", "–", "—"];
+const RANGE_WORDS = [" to ", " bis ", " through ", " thru ", " à ", " tot "];
+/** A cell with one of these words is for every room there is. */
+const ALL = ["all", "alle", "both", "beide", "beiden", "entire", "whole", "every", "gesamte", "gesamter", "gesamtes", "ganze", "ganzer", "ganzes", "komplett", "sämtliche", "tous", "toutes", "todas", "todos", "tutti", "tutte"];
+/** A cell that is nothing but one of these names none. */
+const ANY = ["any", "anyone", "anybody", "anywhere", "either", "no preference", "first available", "unassigned", "none", "na", "tba", "tbc", "tbd", "unknown", "various", "egal", "beliebig", "keine", "keiner", "kein", "offen", "nicht zugewiesen", "noch offen", "wer frei ist", "peu importe", "cualquiera", "qualsiasi"];
+/** What a room is called where there is only one of them. English and most others just drop the s. */
+const PLURALS: Readonly<Record<string, string>> = { plätze: "Platz", räume: "Raum", säle: "Saal", hallen: "Halle", tische: "Tisch", bahnen: "Bahn", felder: "Feld", studios: "Studio", mesas: "Mesa" };
 
-const hasDigit = (text: string): boolean => [...text].some((c) => c >= "0" && c <= "9");
-const isNumber = (text: string): boolean => text !== "" && [...text].every((c) => c >= "0" && c <= "9");
+const isDigit = (c: string): boolean => c >= "0" && c <= "9";
+const isLetter = (c: string): boolean => c.toLowerCase() !== c.toUpperCase();
+/** In small letters, with a single space for everything between them. */
+const wordsOf = (text: string): string[] => [...sameName(text)].map((c) => (isDigit(c) || isLetter(c) ? c : " ")).join("").split(" ").filter(Boolean);
+const MOST_IN_A_RANGE = 50;
+
+/** What tells it from the next one: the 12 of "Court 12", the B of "Studio B". */
+interface Counted {
+  readonly name: string;
+  readonly mark: string;
+}
+function counted(text: string): Counted | null {
+  const digits = text.slice([...text].findLastIndex((c) => !isDigit(c)) + 1);
+  const last = text.at(-1) ?? "";
+  const mark = digits !== "" ? digits : last >= "A" && last <= "Z" && [undefined, " "].includes(text.at(-2)) ? last : "";
+  return mark === "" ? null : { name: text.slice(0, text.length - mark.length).trim(), mark };
+}
+const isMark = (text: string): boolean => counted(text)?.name === "";
+
+const singular = (name: string): string => PLURALS[sameName(name)] ?? (name.length > 3 && sameName(name).endsWith("s") ? name.slice(0, -1) : name);
+const called = ({ name, mark }: Counted): string => `${name} ${mark}`.trim();
+
+/** "Courts 1-3" and "Court 1 to Court 3" as every room from the first to the last. */
+function rangeOf(piece: string): { readonly all: readonly string[]; readonly ends: readonly string[] | null } | null {
+  for (const joint of [...RANGE_WORDS, ...DASHES]) {
+    const [from, to, more] = piece.split(joint).map((p) => p.trim());
+    const [first, last] = [counted(from ?? ""), counted(to ?? "")];
+    if (!first || !last || more !== undefined || (last.name !== "" && singular(last.name) !== singular(first.name))) continue;
+    const areNumbers = [first, last].every(({ mark }) => isDigit(mark));
+    if (!areNumbers && [first, last].some(({ mark }) => isDigit(mark))) continue;
+    // Room 1-02 is a floor and a door.
+    if (last.mark.startsWith("0") && !first.mark.startsWith("0")) continue;
+    const [low, high] = areNumbers ? [Number(first.mark), Number(last.mark)] : [first.mark.charCodeAt(0), last.mark.charCodeAt(0)];
+    if (high <= low || high - low >= MOST_IN_A_RANGE) continue;
+    const named = (n: number) => called({ name: first.name, mark: areNumbers ? String(n) : String.fromCharCode(n) });
+    return { all: Array.from({ length: high - low + 1 }, (_, i) => named(low + i)), ends: last.name === "" ? null : [named(low), named(high)] };
+  }
+  return null;
+}
+
+/** Without a bracket whose other half is in the next piece. */
+function tidy(piece: string): string {
+  const text = piece.trim();
+  if (text.split("(").length === text.split(")").length) return text;
+  return (text.startsWith("(") ? text.slice(1) : text.endsWith("(") || text.endsWith(")") ? text.slice(0, -1) : text).trim();
+}
+
+const splitAt = (text: string, separators: readonly string[]): string[] => {
+  const small = sameName(text);
+  const cut = separators.flatMap((s) => {
+    const found: { from: number; to: number }[] = [];
+    for (let at = small.indexOf(s); at >= 0; at = small.indexOf(s, at + s.length)) found.push({ from: at, to: at + s.length });
+    return found;
+  }).sort((a, b) => a.from - b.from);
+  return [...cut, { from: text.length, to: text.length }].map(({ from }, i) => tidy(text.slice(cut[i - 1]?.to ?? 0, from))).filter(Boolean);
+};
 
 /** "Court 1, 2" is Court 1 and Court 2. */
-function partsOf(cell: string, separators: readonly string[]): string[] {
-  const pieces = separators.reduce((text, s) => text.replaceAll(s, "\n"), cell).split("\n").map((p) => p.trim()).filter(Boolean);
-  return pieces.reduce<string[]>((parts, piece) => {
-    const before = parts.at(-1) ?? "";
-    const space = before.lastIndexOf(" ");
-    return [...parts, isNumber(piece) && space > 0 && isNumber(before.slice(space + 1)) ? `${before.slice(0, space)} ${piece}` : piece];
+const withNames = (pieces: readonly string[]): string[] =>
+  pieces.reduce<string[]>((parts, piece) => {
+    const last = parts.at(-1) ?? "";
+    const before = counted(rangeOf(last)?.all.at(-1) ?? last);
+    const isBare = isMark(piece) || counted(rangeOf(piece)?.all[0] ?? "")?.name === "";
+    return [...parts, isBare && before && before.name !== "" ? `${before.name} ${piece}` : piece];
   }, []);
-}
 
 export interface Told {
   /** With every cell that surely is several rooms taken apart. */
@@ -40,7 +100,7 @@ export interface Told {
 
 export interface TellOptions {
   readonly together: Together;
-  /** Whether a list in a cell is asked about even if none of its parts is a room elsewhere. Only a table's column of rooms is written that loosely. */
+  /** Whether a list in a cell is asked about even if none of its parts is a room elsewhere. Only a table's columns are written that loosely. */
   readonly loose: boolean;
   /** Rooms known from before. */
   readonly known?: readonly string[];
@@ -48,30 +108,101 @@ export interface TellOptions {
 
 export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { together, loose, known = [] }: TellOptions): Told {
   const cells = [...new Set(entries.flatMap((e) => e.labels[kind] ?? []))];
-  const names = new Map([...known, ...cells].map((name) => [sameName(name), name]));
-  /** The room as it is written elsewhere: "Courts 1 and 2" are Court 1 and Court 2. */
-  const elsewhere = (part: string): string | undefined => names.get(sameName(part)) ?? names.get(sameName(part.replace("s ", " ")));
+  const from = new Set(known.map(sameName));
+  const saysAll = (cell: string) => wordsOf(cell).some((w) => ALL.includes(w));
+  const saysNone = (cell: string) => ANY.includes(wordsOf(cell).join(" ")) || wordsOf(cell).length === 0 || ["n/a", "n.a."].includes(sameName(cell));
+  const isSeveral = (cell: string) => saysAll(cell) || splitAt(cell, LISTS).length > 1 || rangeOf(cell) !== null;
+  /** Beside Court 1 and Court 2, a cell that says 2 is one of them. */
+  const marks = new Set(cells.flatMap((c) => (isMark(c) || isSeveral(c) ? [] : (counted(c)?.mark ?? []))));
+  const isShared = (cell: string) => isSeveral(cell) || saysNone(cell) || (isMark(cell) && marks.has(cell));
 
-  const unclear: SharedCell[] = [];
-  const roomsIn = new Map(
-    cells.map((cell): [string, readonly string[]] => {
-      const listed = partsOf(cell, [...LISTS, ...JOINS]);
-      const ranged = partsOf(cell, RANGES);
-      const written = listed.length > 1 ? listed : ranged.some((p) => elsewhere(p) !== undefined) ? ranged : [];
-      if (written.length < 2 || together[cell] === "one") return [cell, [cell]];
-      const parts = [...new Set(written.map((p) => elsewhere(p) ?? p))];
-      const found = written.filter((p) => elsewhere(p) !== undefined).length;
-      if (together[cell] === "several" || found === written.length) return [cell, parts];
-      const looksLikeSeveral = LISTS.some((s) => cell.includes(s)) || written.every(hasDigit);
-      if (found > 0 || (loose && looksLikeSeveral)) unclear.push({ cell, parts });
-      return [cell, [cell]];
-    })
-  );
-  if ([...roomsIn].every(([cell, rooms]) => rooms.length === 1 && rooms[0] === cell)) return { entries, unclear };
+  /** The rooms that are named by themselves somewhere, from the shortest name to the longest. */
+  const alone = [...new Set([...known, ...cells.filter((c) => together[c] === "one" || !isShared(c))])].sort((a, b) => a.length - b.length);
+  const byWords = new Map<string, string>();
+  /** The rooms a cell has in it with more around them. By their words, since a file can name thousands of places. */
+  const within = (cell: string): string[] => {
+    const words = wordsOf(cell);
+    const runs = words.flatMap((_, i) => words.slice(i).map((__, n) => words.slice(i, i + n + 1).join(" ")));
+    return [...new Set(runs.flatMap((run) => byWords.get(run) ?? []))].filter((room) => sameName(room) !== sameName(cell));
+  };
+  /** Without those that are another one with something added: "Court 1 (members)". */
+  const rooms: string[] = [];
+  for (const cell of alone) {
+    if (!from.has(sameName(cell)) && together[cell] !== "one" && within(cell).length > 0) continue;
+    rooms.push(cell);
+    byWords.set(wordsOf(cell).join(" "), cell);
+  }
+  rooms.sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  const names = new Map(rooms.map((name) => [sameName(name), name]));
+  /** The room as it is written elsewhere: "Courts 1 and 2" are Court 1 and Court 2. */
+  const elsewhere = (part: string): string | undefined => {
+    const one = counted(part);
+    return names.get(sameName(part)) ?? (one ? names.get(sameName(called({ ...one, name: singular(one.name) }))) : undefined);
+  };
+  /** The only room this can be: "2" is Court 2, and "Court 4" is "Court 4 (indoor)". Good enough to offer, not to decide. */
+  const nearly = (part: string): string | undefined => {
+    const words = wordsOf(part);
+    const [found, more] = rooms.filter((r) => sameName(r) !== sameName(part) && (isMark(part) ? counted(r)?.mark === part : words.length > 1 && words.every((w, i) => wordsOf(r)[i] === w)));
+    return more === undefined ? found : undefined;
+  };
+  /** What the numbered rooms are called where they stand alone. "Pilates 1" has its s for good. */
+  const usual = new Set(rooms.flatMap((r) => sameName(counted(r)?.name ?? "") || []));
+  const asWritten = (parts: readonly string[]): string[] => {
+    const one = (part: string) => {
+      const c = parts.length > 1 ? counted(part) : null;
+      return c && c.name !== "" && !usual.has(sameName(c.name)) ? called({ ...c, name: singular(c.name) }) : part;
+    };
+    return [...new Set(parts.map((p) => elsewhere(p) ?? nearly(one(p)) ?? one(p)))];
+  };
+
+  const read = (cell: string): { readonly rooms: readonly string[]; readonly asks: SharedCell | null } => {
+    const said = together[cell];
+    if (said === "any") return { rooms: [], asks: null };
+    if (said === "one" || (said === undefined && names.has(sameName(cell)))) return { rooms: [cell], asks: null };
+    if (said !== undefined) return { rooms: said, asks: null };
+    const ask = (...offers: (readonly string[])[]) => ({ rooms: [cell], asks: { cell, offers: [...new Map(offers.filter((o) => o.length > 0).map((o) => [o.join("\n"), o])).values()] } });
+
+    if (saysNone(cell)) return ask();
+    if (isMark(cell)) return ask([nearly(cell) ?? []].flat());
+    const pieces = withNames(splitAt(cell, LISTS));
+    const ranges = pieces.map(rangeOf);
+    const parts = asWritten(pieces.flatMap((p, i) => ranges[i]?.all ?? [p]));
+    const isKnown = (part: string) => elsewhere(part) !== undefined;
+    if (ranges.some((r) => r !== null)) {
+      const ends = pieces.length === 1 ? ranges[0]?.ends : null;
+      return loose || parts.some(isKnown) ? ask(parts, ...(ends ? [asWritten(ends)] : [])) : { rooms: [cell], asks: null };
+    }
+    if (pieces.length > 1) {
+      if (pieces.every(isKnown)) return { rooms: parts, asks: null };
+      if (pieces.some(isKnown)) return ask(parts);
+      const named = within(cell);
+      return loose || named.length > 0 ? ask(parts, named) : { rooms: [cell], asks: null };
+    }
+    const dashed = withNames(splitAt(cell, DASHES));
+    const named = kind === "calendar" ? [] : within(cell);
+    if (dashed.length > 1 && dashed.some(isKnown)) return ask(asWritten(dashed), named);
+    // "Anna" and "Anna, private" are two calendars. Two rooms are seldom told apart like that.
+    return named.length > 0 ? ask(named) : { rooms: [cell], asks: null };
+  };
+
+  // "Whole building" is every hall in it, and "All Saints, High Street" is an address. Only the owner can tell.
+  const isForAll = (cell: string) => together[cell] === undefined && !names.has(sameName(cell)) && saysAll(cell);
+  const single = cells.filter((cell) => !isForAll(cell)).map((cell) => [cell, read(cell)] as const);
+  /** Also those that are only ever named beside another one. */
+  const every = [...new Set([...rooms, ...single.flatMap(([, r]) => (r.asks ? [] : r.rooms))])].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  const isAsked = loose || every.length > 0;
+  const forAll = cells.filter(isForAll).map((cell) => [cell, { rooms: [cell], asks: isAsked ? { cell, offers: every.length > 0 ? [every] : [] } : null }] as const);
+  const readings = new Map([...single, ...forAll]);
+  const first = single.flatMap(([, r]) => r.asks ?? []);
+  // Which rooms there are can depend on the other answers, so "all of them" is asked after those.
+  const unclear = first.length > 0 && known.length === 0 ? first : [...first, ...forAll.flatMap(([, r]) => r.asks ?? [])];
+  if ([...readings].every(([cell, r]) => r.rooms.length === 1 && r.rooms[0] === cell)) return { entries, unclear };
   return {
     entries: entries.map((e) => {
-      const labels = e.labels[kind];
-      return labels ? { ...e, labels: { ...e.labels, [kind]: [...new Set(labels.flatMap((cell) => roomsIn.get(cell) ?? [cell]))] } } : e;
+      const { [kind]: labels, ...others } = e.labels;
+      if (!labels) return e;
+      const taken = [...new Set(labels.flatMap((cell) => readings.get(cell)?.rooms ?? [cell]))];
+      return { ...e, labels: taken.length > 0 ? { ...others, [kind]: taken } : others };
     }),
     unclear,
   };

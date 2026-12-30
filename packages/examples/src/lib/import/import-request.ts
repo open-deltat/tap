@@ -13,12 +13,13 @@ const switching = {
   nothingChanged: z.boolean(),
   gone: z.enum(["remove", "keep"]),
   rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)),
+  until: z.iso.date().nullable(),
 };
 const Ask = z.discriminatedUnion("do", [
   z.strictObject({ do: z.literal("preview"), ...bringing }),
   z.strictObject({ do: z.literal("create"), ...bringing }),
   z.strictObject({ do: z.literal("look"), ...switching }),
-  z.strictObject({ do: z.literal("switch"), ...switching, seen: z.string().max(64) }),
+  z.strictObject({ do: z.literal("switch"), ...switching, seen: z.string().max(64), notCopied: z.number().int().min(0) }),
 ]);
 export type ImportAsk = z.input<typeof Ask>;
 

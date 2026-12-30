@@ -1,7 +1,7 @@
 import ICAL from "ical.js";
 import { RRuleTemporal } from "rrule-temporal";
 import { collapseDisplayText } from "../display-text";
-import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, type LabelKind, type Mention, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
+import { MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, isPlace, type LabelKind, type Mention, type NotUsed, type Read, type Reading, type SourceEntry, type Unsure, type When, type Window } from "./source";
 import { takeTurns } from "./turns";
 import { instantAt, wallAt, zoneOf, type Observance, type Zone, type ZoneDefinition } from "./zones";
 
@@ -26,7 +26,15 @@ const param = (property: Property, name: string): string | null => {
 };
 
 /** Why an entry could not be copied, in words that go on after its title. */
-class NotUnderstood extends Error {}
+class NotUnderstood extends Error {
+  constructor(
+    problem: string,
+    /** What stands there. */
+    readonly said: string | null = null
+  ) {
+    super(problem);
+  }
+}
 
 /** A moment as the file writes it: a day, or a time on some clock. */
 type Moment = { readonly day: string } | { readonly wall: string; readonly zone: Zone };
@@ -53,7 +61,7 @@ function momentsOf(property: Property, clock: Clock): Moment[] {
     const zone = tzid === null ? clock.zone : clock.zoneNamed(tzid);
     if (zone === null) {
       clock.unknown.add(tzid ?? "");
-      throw new NotUnderstood(`is at ${written.replace("T", " ").slice(0, 16)} in a time zone called “${tzid}”, which we don’t know`);
+      throw new NotUnderstood("is in a time zone we don’t know", `${written.replace("T", " ").slice(0, 16)} ${tzid}`);
     }
     return [{ wall: written, zone }];
   });
@@ -189,11 +197,10 @@ const sequenceOf = (event: Component): number => Number(first(event, "sequence")
 const contentOf = (event: Component): string =>
   JSON.stringify(["dtstart", "dtend", "duration", "rrule", "rdate", "exdate", "summary", "location", "attendee"].map((name) => all(event, name)));
 
-interface Occurrence {
+interface Occurrence extends When {
   readonly event: Component;
-  readonly start: number;
   readonly end: number;
-  readonly wholeDay: boolean;
+  readonly series: boolean;
 }
 
 /** What was changed about one date of a repeating entry, or about that date and all later ones. */
@@ -231,6 +238,8 @@ function movedAlong(moment: Moment, { from, to }: Change): Moment {
   return { wall: Temporal.PlainDateTime.from(moment.wall).add(local(from).until(local(to))).toString(), zone: moment.zone };
 }
 
+const isRepeated = (event: Component): boolean => first(event, "rrule") !== undefined || first(event, "rdate") !== undefined;
+
 interface Understood {
   readonly occurrences: readonly Occurrence[];
   readonly noEnd: readonly Occurrence[];
@@ -244,8 +253,9 @@ function occurrencesOf(master: Component | null, changes: readonly Change[], str
     const start = instantOf(moment, clock.zone);
     const end =
       length === null ? start : "days" in length && "day" in moment ? instantOf({ day: Temporal.PlainDate.from(moment.day).add({ days: length.days }).toString() }, clock.zone) : start + lengthMs(length);
-    (length === null ? noEnd : occurrences).push({ event, start, end, wholeDay: "day" in moment });
+    (length === null ? noEnd : occurrences).push({ event, start, end, wholeDay: "day" in moment, series });
   };
+  const series = master !== null && isRepeated(master);
 
   const begins = master && momentIn(master, "dtstart", clock);
   if (master && !begins) throw new NotUnderstood("has no start");
@@ -313,10 +323,11 @@ function readGroup(uid: string, events: readonly Component[], cancelsAll: boolea
   const older = masters.filter((e) => sequenceOf(e) !== newest && !same.has(contentOf(e)));
 
   const unsure: Unsure[] = [];
-  const startIfKnown = (event: Component): number | null => {
+  const roomOf = (event: Component): string | null => textIn(event, "resources") ?? textIn(event, "location");
+  const whenIfKnown = (event: Component): When | null => {
     try {
       const start = momentIn(event, "dtstart", clock);
-      return start ? instantOf(start, clock.zone) : null;
+      return start ? { start: instantOf(start, clock.zone), end: null, wholeDay: "day" in start } : null;
     } catch {
       return null;
     }
@@ -325,10 +336,10 @@ function readGroup(uid: string, events: readonly Component[], cancelsAll: boolea
     try {
       return work();
     } catch (err) {
-      const problem = err instanceof NotUnderstood ? err.message : "could not be understood";
-      const at = startIfKnown(event);
+      const { message: problem, said } = err instanceof NotUnderstood ? err : new NotUnderstood("could not be understood");
+      const at = whenIfKnown(event);
       // What is over for good is nobody's concern. Something that repeats may not be.
-      if (at === null || at > window.now || first(event, "rrule")) unsure.push({ what: titleOf(event), at, problem, copied: false });
+      if (at === null || at.start > window.now || isRepeated(event)) unsure.push({ what: titleOf(event), at, problem, said, copied: false, room: roomOf(event) });
       return null;
     }
   };
@@ -340,7 +351,7 @@ function readGroup(uid: string, events: readonly Component[], cancelsAll: boolea
 
   const state = (o: Occurrence) => (cancelsAll ? "cancelled" : statusOf(o.event));
   const isAhead = (o: Occurrence) => o.end > window.now;
-  const mention = (o: Occurrence): Mention => ({ what: titleOf(o.event), at: o.start });
+  const mention = ({ event, start, end, wholeDay }: Occurrence): Mention => ({ what: titleOf(event), at: { start, end: end > start ? end : null, wholeDay } });
   /** The next one of each, not every date it repeats on. */
   const nextOf = (occurrences: readonly Occurrence[]): Occurrence[] =>
     [...Map.groupBy(occurrences.filter(isAhead), (o) => o.event).values()].map((list) => list.reduce((a, b) => (b.start < a.start ? b : a)));
@@ -348,21 +359,52 @@ function readGroup(uid: string, events: readonly Component[], cancelsAll: boolea
   const occurrences = read.flatMap((r) => r.occurrences).filter((o) => o.end > window.from);
   const taken = (o: Occurrence) => state(o) === "busy" || state(o) === "tentative";
   const replaced = older.flatMap((event) => {
-    const start = attempt(event, () => momentIn(event, "dtstart", clock));
-    const at = start ? instantOf(start, clock.zone) : null;
-    return at !== null && at > window.now ? [{ what: titleOf(event), at, problem: "is there in two versions. Only the newer one was copied", copied: false }] : [];
+    attempt(event, () => momentIn(event, "dtstart", clock));
+    const at = whenIfKnown(event);
+    return at !== null && at.start > window.now ? [{ what: titleOf(event), at, problem: "is there in two versions, and only the newer one was copied", said: null, copied: false, room: roomOf(event) }] : [];
   });
   return {
-    entries: occurrences.filter(taken).map((o) => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, unconfirmed: state(o) === "tentative", ...detailsOf(o.event, label) })),
+    entries: occurrences.filter(taken).map((o) => ({ uid, start: o.start, end: o.end, wholeDay: o.wholeDay, series: o.series, unconfirmed: state(o) === "tentative", ...detailsOf(o.event, label) })),
     cancelled: nextOf(occurrences.filter((o) => state(o) === "cancelled")).map(mention),
     free: nextOf(occurrences.filter((o) => state(o) === "free")).map(mention),
     unsure: [
       ...unsure,
       ...replaced,
-      ...nextOf(read.flatMap((r) => r.noEnd).filter(taken)).map((o) => ({ ...mention(o), problem: `has no end${all(o.event, "rrule").length > 0 ? ", and it repeats" : ""}`, copied: false })),
+      ...nextOf(read.flatMap((r) => r.noEnd).filter(taken)).map((o) => ({ ...mention(o), problem: `has no end${o.series ? ", and it repeats" : ""}`, said: null, copied: false, room: roomOf(o.event) })),
     ],
   };
 }
+
+/** What an entry can say beside its time, its title and who is coming. The copy goes without it, and its owner should know. */
+const LEFT_BEHIND: Readonly<Record<string, string>> = {
+  description: "The descriptions",
+  comment: "The comments",
+  categories: "The categories",
+  attach: "The attached files",
+};
+const LEFT_BEHIND_PARTS: Readonly<Record<string, string>> = { vtodo: "The tasks", vjournal: "The journal entries", vavailability: "The opening hours" };
+
+function notUsedIn(calendars: readonly Component[], now: number): NotUsed[] {
+  const parts = calendars.flatMap(([, , all]) => all);
+  // What is written on past entries is of no use to anybody here, and says how much there is only roughly.
+  const events = parts.filter(([n]) => n === "vevent").filter((e) => first(e, "rrule") || Date.parse(textIn(e, "dtstart") ?? "") > now - DAY_MS);
+  const counted = (what: string, found: readonly (string | null)[]): NotUsed[] => {
+    const said = found.filter((t) => t !== null);
+    const [example] = said;
+    return example === undefined ? [] : [{ what: `${what} (${said.length.toLocaleString("en")})`, example: example.length > 60 ? `${example.slice(0, 60)}…` : example }];
+  };
+  return [
+    ...Object.entries(LEFT_BEHIND).flatMap(([name, what]) => counted(what, events.map((e) => textIn(e, name)))),
+    ...counted("Everybody invited but the first", events.map((e) => all(e, "attendee").filter((p) => !ROOMS.includes(param(p, "cutype")?.toUpperCase() ?? "") && addressOf(p) !== addressOf(first(e, "organizer")))[1]).map((p) => (p ? (param(p, "cn") ?? addressOf(p)) : null))),
+    ...Object.entries(LEFT_BEHIND_PARTS).flatMap(([name, what]) => counted(what, parts.filter(([n]) => n === name).map(titleOf))),
+  ];
+}
+
+/** Some servers hand out only when somebody is busy, in a form of its own (VFREEBUSY). */
+const busyBlocks = (calendar: Component): Unsure[] =>
+  calendar[2]
+    .filter((part) => part[0] === "vfreebusy" && all(part, "freebusy").length > 0)
+    .map((part) => ({ what: "Times marked as busy", at: null, problem: "are in a form we don’t read", said: `${all(part, "freebusy").length} of them`, copied: false, room: null }));
 
 /** The file's own time zones, with the parts their clock changes are made of. */
 function definitionsIn(calendar: Component): ZoneDefinition[] {
@@ -465,7 +507,8 @@ export async function readIcs(text: string, { window, zone = null, fallback, zon
     value: {
       entries: groups.flatMap((g) => g.entries),
       leftOut: { cancelled: groups.flatMap((g) => g.cancelled), free: groups.flatMap((g) => g.free) },
-      unsure: groups.flatMap((g) => g.unsure),
+      unsure: [...groups.flatMap((g) => g.unsure), ...calendars.flatMap(({ calendar }) => busyBlocks(calendar))],
+      notUsed: notUsedIn(calendars.map((c) => c.calendar), window.now),
       unknownZones: [...new Set(calendars.flatMap((c) => [...c.clock.unknown]))],
       zone: calendars.map((c) => c.home).find((z) => z !== null) ?? null,
       name: calendars.map((c) => c.label).find((n) => n !== null) ?? null,

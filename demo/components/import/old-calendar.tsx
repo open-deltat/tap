@@ -5,6 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { undoImport } from "@open-deltat/examples/actions/my-imports";
 import type { Difference, ImportView } from "@open-deltat/examples/lib/import/import-service";
+import { notCopied } from "@open-deltat/examples/lib/import/unsure";
 import { MainButton, QuietButton, Refusal } from "./controls";
 import { Differences, type Decided } from "./differences";
 import { FILE_TYPES, NO_ANSWER, send, type OldCalendar as From } from "./send";
@@ -23,7 +24,7 @@ interface Compared {
   readonly with: Decided;
 }
 
-const AS_FOUND: Decided = { gone: "keep", rooms: {} };
+const AS_FOUND: Decided = { gone: "keep", rooms: {}, until: null };
 
 // Moving from the old calendar to this one: compare the two, show the owner what is different, and
 // open on their yes. It covers every calendar of the same import, because they were one over there.
@@ -34,6 +35,9 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   const [compared, setCompared] = useState<Compared | null>(null);
   const [decided, setDecided] = useState<Decided>(AS_FOUND);
   const [asking, setAsking] = useState<"undo" | "newer" | null>(null);
+  /** The differences whose uncopied entries the owner has said yes to. */
+  const [accepted, setAccepted] = useState<string | null>(null);
+  const free = compared ? notCopied(compared.difference.unsure.lines) : 0;
   const all = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
   const readAt = sayAt(view.readAt, view.zone);
   const isUndecided = compared !== null && compared.with !== decided;
@@ -54,9 +58,10 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   };
 
   const switchOver = async ({ newer, difference, with: decisions }: Compared) => {
+    if (free > 0 && accepted !== difference.seen) return setError("Some entries of your old calendar are not copied. Tick above that you have seen them.");
     setBusy(true);
     setError(null);
-    const answer = await send(newer.from, { do: "switch", importId: view.id, nothingChanged: newer.nothingChanged, ...decisions, seen: difference.seen });
+    const answer = await send(newer.from, { do: "switch", importId: view.id, nothingChanged: newer.nothingChanged, ...decisions, seen: difference.seen, notCopied: free });
     setBusy(false);
     if (!answer.ok) return setError(answer.error);
     if (!answer.value.switched) {
@@ -134,6 +139,22 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
             <p className="border-t border-dt-line pt-4 text-[14.5px] leading-relaxed text-dt-ink">
               <span className="font-semibold">Has your old calendar stopped taking bookings?</span> One made there from now on would be missing here.
             </p>
+          ) : null}
+          {free > 0 && !isUndecided ? (
+            <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-2xl border border-dt-held/40 bg-dt-held-soft px-4 py-3 text-[14.5px] leading-relaxed text-dt-held-ink">
+              <input
+                type="checkbox"
+                checked={accepted === compared.difference.seen}
+                onChange={(e) => {
+                  setError(null);
+                  setAccepted(e.target.checked ? compared.difference.seen : null);
+                }}
+                className="mt-0.5 size-5 shrink-0 accent-dt-ink"
+              />
+              <span>
+                I have looked through the {free === 1 ? "one entry that is" : `${free.toLocaleString("en")} entries that are`} not copied. {free === 1 ? "Its time" : "Their times"} can be booked here.
+              </span>
+            </label>
           ) : null}
           {/* Beside the button that was pressed: the list above it can be long. */}
           {error ? <Refusal>{error}</Refusal> : null}

@@ -8,6 +8,8 @@ const FIELDS: Readonly<Record<CsvField, string>> = {
   endTime: "End time only",
   duration: "How long it is",
   wholeDay: "Whether it is all day",
+  weekday: "Weekday",
+  repeats: "How often it happens",
   name: "Name",
   firstName: "First name",
   lastName: "Last name",

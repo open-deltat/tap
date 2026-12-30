@@ -65,6 +65,12 @@ export function durationOf(text: string): Duration | null {
   return minutes.every((m) => m !== null) ? whole(minutes.reduce((a, b) => a + b, 0)) : null;
 }
 
+/** Whether a text says a length somewhere: "30 min before", "plus 2 Std. Aufbau". Not "5 m", which can be metres. */
+export function mentionsLength(text: string): boolean {
+  const tokens = tokensOf(text);
+  return tokens.some((token, i) => numberOf(token) !== null && (tokens[i + 1] ?? "").length > 1 && UNITS.has(tokens[i + 1] ?? ""));
+}
+
 /** What the numbers alone in a column count, or null where neither its heading nor the numbers settle it. */
 export function unitOf(heading: string, values: readonly number[]): Unit | null {
   const words = tokensOf(heading.replaceAll("_", " ").replaceAll("(", " ").replaceAll(")", " "));

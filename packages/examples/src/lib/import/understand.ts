@@ -3,12 +3,15 @@ import type { WeekHours } from "../../examples/builder/schedule";
 import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../floor-plan";
 import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
+import { placesOf } from "./copy-bookings";
 import { MAX_PARTS, NOTHING_KNOWN, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
-import { CSV_FIELDS, type CsvAsk, type CsvColumns } from "./read-csv";
+import { CSV_FIELDS, END_DATE_ANSWERS, OTHER_USES, type CsvAsk, type CsvColumns } from "./read-csv";
 import type { SourceReading } from "./read-source";
+import { PATTERNS } from "./repeats";
 import { sameName, tellRooms, type SharedCell } from "./rooms";
-import { LABEL_KINDS, isPlace, nameOf, sayWhen, type LabelKind, type Mention, type Read, type SourceEntry, type Unsure } from "./source";
+import { LABEL_KINDS, Temporal, isPlace, nameOf, sayDay, sayWhen, type LabelKind, type Mention, type NotUsed, type Read, type SourceEntry, type Unsure } from "./source";
 import { placeEntries } from "./timeline";
+import { notCopied, type UnsureLine } from "./unsure";
 
 // From what the old calendar says to what would be made here, with every guess in the open. The page
 // and the assistant show the same Understanding, send back what is wrong as Choices, and get a new one.
@@ -32,8 +35,10 @@ export const ChoicesSchema = z.strictObject({
   capacity: z.number().int().optional(),
   /** What the rooms are told apart by; null puts everything in one calendar. */
   splitBy: z.enum(LABEL_KINDS).nullable().optional(),
-  /** Whether a cell such as "Court 1, Court 2" is one room of that name or several. */
-  together: z.record(z.string().max(500), z.enum(["one", "several"])).optional(),
+  /** Whether a cell such as "Courts 1-3" is one room of that name, no particular one, or which rooms it is. */
+  together: z.record(z.string().max(500), z.union([z.enum(["one", "any"]), z.array(z.string().min(1).max(200)).min(1).max(MAX_PARTS)])).optional(),
+  /** The last day that repeating bookings are copied for. Single ones are copied however far ahead they are. */
+  until: z.iso.date().optional(),
   as: z.enum(["calendars", "tables"]).optional(),
   /** Whether entries over whole days, such as holidays, close the calendar. */
   wholeDays: z.enum(["close", "leave out"]).optional(),
@@ -44,6 +49,10 @@ export const ChoicesSchema = z.strictObject({
       dayFirst: z.boolean().optional(),
       lengthMinutes: z.number().int().min(5).max(24 * 60).optional(),
       lengthUnit: z.enum(["minutes", "hours"]).optional(),
+      others: z.record(z.string().max(500), z.enum(["ignore", "leave out", ...OTHER_USES])).optional(),
+      words: z.record(z.string().max(2_000), z.enum(["taken", "gone"])).optional(),
+      repeats: z.record(z.string().max(2_000), z.enum([...PATTERNS, "once", "leave out"])).optional(),
+      endDate: z.enum(END_DATE_ANSWERS).optional(),
     })
     .optional(),
 });
@@ -62,6 +71,8 @@ export interface Layout {
   readonly parts: readonly { readonly label: string | null; readonly name: string; readonly entries: readonly SourceEntry[] }[];
   /** How many bookings that writes: a day off is one for each place. */
   readonly writes: number;
+  /** The last day that repeating bookings are in it for. */
+  readonly until: string;
 }
 
 /** One entry of the old calendar, for its owner's eyes. */
@@ -73,12 +84,11 @@ export interface Line {
   readonly in: string | null;
   readonly note: string | null;
 }
-/** All of them counted, and as many shown as a person can go through. */
-export interface Listed {
+/** All of them. How many are put on a screen at once is up to whoever shows them. */
+export interface Listed<L extends Line = Line> {
   readonly count: number;
-  readonly lines: readonly Line[];
+  readonly lines: readonly L[];
 }
-const MAX_LINES = 500;
 const MAX_PLACES_SAID = 3;
 
 /** An entry that is in several calendars, such as a day off for all, is one line. */
@@ -91,7 +101,7 @@ export function listed(lines: readonly Line[]): Listed {
     const more = places.length - MAX_PLACES_SAID;
     return [{ ...line, in: line.in === null ? null : `${places.slice(0, MAX_PLACES_SAID).join(", ")}${more > 0 ? ` and ${more} more` : ""}` }];
   });
-  return { count: same.length, lines: same.slice(0, MAX_LINES) };
+  return { count: same.length, lines: same };
 }
 
 interface Placed {
@@ -101,16 +111,46 @@ interface Placed {
 export const byTime = (a: Placed, b: Placed): number => a.entry.start - b.entry.start;
 
 export const entryLine = (entry: SourceEntry, zone: string, more: Partial<Pick<Line, "in" | "note">> = {}): Line => ({
-  when: sayWhen(entry.start, zone, entry.wholeDay),
+  when: sayWhen(entry, zone),
   what: nameOf(entry),
   in: null,
   note: null,
   ...more,
 });
-export const mentionLine = ({ what, at }: Mention, zone: string, note: string | null = null): Line => ({ when: at === null ? null : sayWhen(at, zone), what, in: null, note });
+const mentionLine = ({ what, at }: Mention, zone: string): Line => ({ when: at && sayWhen(at, zone), what, in: null, note: null });
 /** Those whose time is free here come first: that is where something can be sold twice. */
-export const unsureLines = (unsure: readonly Unsure[], zone: string): Line[] =>
-  [...unsure].sort((a, b) => Number(a.copied) - Number(b.copied) || (a.at ?? 0) - (b.at ?? 0)).map((u) => mentionLine(u, zone, `${u.problem}${u.copied ? "" : ". Not copied"}`));
+export const unsureLines = (unsure: readonly Unsure[], zone: string): UnsureLine[] =>
+  [...unsure]
+    .map((u) => ({ u, on: u.at?.start ?? u.day ?? null }))
+    .sort((a, b) => Number(a.u.copied) - Number(b.u.copied) || (a.on ?? 0) - (b.on ?? 0))
+    .map(({ u, on }) => ({ ...mentionLine(u, zone), in: u.room, note: u.said === null ? null : `“${u.said}”`, reason: u.problem, copied: u.copied, day: on === null ? null : sayDay(on, zone) }));
+
+/** A day as 2027-06-30 and as its owner reads it. */
+export interface Until {
+  readonly date: string;
+  readonly says: string;
+}
+const startOf = (date: string, zone: string): number => Temporal.PlainDate.from(date).toZonedDateTime(zone).epochMilliseconds;
+export const untilOf = (date: string, zone: string): Until => ({ date, says: sayDay(startOf(date, zone), zone) });
+
+/** Before any of them are left out for being too far ahead: the owner may want those. */
+export const repeatsAhead = (entries: readonly SourceEntry[], now: number): boolean => entries.some((e) => e.series && e.end > now);
+
+/** Without the dates of repeating entries after that day. */
+export function onlyUntil(entries: readonly SourceEntry[], date: string, zone: string): SourceEntry[] {
+  const over = startOf(Temporal.PlainDate.from(date).add({ days: 1 }).toString(), zone);
+  return entries.filter((e) => !e.series || e.start < over);
+}
+
+/** The last day until which no more than `most` are left, or null where there are too many without the repeating ones. */
+export function latestFor(entries: readonly SourceEntry[], most: number, zone: string, now: number): string | null {
+  const starts = entries.filter((e) => e.series).map((e) => e.start).sort((a, b) => a - b);
+  const tooMany = starts[most - (entries.length - starts.length)];
+  if (tooMany === undefined || tooMany < now) return null;
+  const last = Temporal.Instant.fromEpochMilliseconds(tooMany).toZonedDateTimeISO(zone).toPlainDate().subtract({ days: 1 });
+  const today = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(zone).toPlainDate();
+  return Temporal.PlainDate.compare(last, today) < 0 ? null : last.toString();
+}
 
 export interface Summary {
   readonly name: string;
@@ -138,11 +178,14 @@ export interface Summary {
   /** Bookings at a time when fewer fit than there are. */
   readonly overlaps: Listed;
   /** What was not surely understood. */
-  readonly unsure: Listed;
+  readonly unsure: Listed<UnsureLine>;
   readonly cancelled: Listed;
   readonly markedFree: Listed;
-  /** Repeating bookings are written out until here. */
-  readonly until: string;
+  /** What else is in the file and is not copied. */
+  readonly notUsed: readonly NotUsed[];
+  /** How many of the bookings are dates of something that repeats, and the last day those are copied for. Null where nothing does. */
+  readonly repeating: number;
+  readonly until: Until | null;
   readonly table: { readonly headings: readonly string[]; readonly columns: CsvColumns } | null;
 }
 
@@ -151,7 +194,9 @@ export type Ask =
   | { readonly ask: "zone" }
   /** Names of time zones in the file that nobody but its owner can place. */
   | { readonly ask: "zones"; readonly names: readonly string[] }
-  | { readonly ask: "rooms"; readonly cells: readonly SharedCell[] };
+  | { readonly ask: "rooms"; readonly by: LabelKind; readonly cells: readonly SharedCell[] }
+  /** With every date of the repeating ones there are too many bookings. `latest` is the last day that fits. */
+  | { readonly ask: "until"; readonly bookings: number; readonly most: number; readonly latest: Until };
 export type Understanding =
   | { readonly state: "asks"; readonly asks: readonly Ask[]; readonly table: Summary["table"] }
   | { readonly state: "ready"; readonly summary: Summary; readonly layout: Layout };
@@ -177,7 +222,8 @@ const TABLE_WORDS = ["table", "tisch", "mesa", "tavolo", "tafel", "seat", "platz
 
 export interface About {
   readonly now: number;
-  readonly until: number;
+  /** The last day repeating bookings are copied for, where the owner didn't choose one. */
+  readonly until: string;
   /** The zone of the browser the owner sits at, where there is one. */
   readonly browserZone: string | null;
   /** How many more calendars this account can have. */
@@ -186,8 +232,8 @@ export interface About {
 
 const ahead = (entries: readonly SourceEntry[], now: number) => entries.filter((e) => e.end > now);
 
-/** In one calendar where several fit, a booking takes as many places as it has rooms. */
-export const placesOf = (entry: SourceEntry): number => entry.labels.room?.length ?? 1;
+/** A table's cells for rooms and people are typed by hand. A place can be an address, commas and all. */
+export const isWrittenLoosely = (kind: LabelKind): boolean => kind === "room" || kind === "staff";
 
 export async function understand(reading: SourceReading, choices: Choices, about: About): Promise<Read<Understanding>> {
   const isTable = reading.kind === "table";
@@ -199,18 +245,28 @@ export async function understand(reading: SourceReading, choices: Choices, about
     ...(reading.unknownZones.length > 0 ? [{ ask: "zones", names: reading.unknownZones } as const] : []),
   ];
   if (asks.length > 0 || zone === null) return { ok: true, value: { state: "asks", asks, table } };
+  const most = MAX_BOOKINGS.toLocaleString("en");
+  if (notCopied(unsureLines(reading.unsure, zone)) > MAX_BOOKINGS) {
+    return { ok: false, error: `More than ${most} entries in that file cannot be read. ${isTable ? "One of the columns is probably not what we take it for, so say which column holds what." : "Export it again, or export a shorter period."}` };
+  }
 
   const closes = choices.wholeDays !== "leave out";
-  const read = closes ? reading.entries : reading.entries.filter((e) => !e.wholeDay);
+  const until = choices.until ?? about.until;
+  const read: readonly SourceEntry[] = onlyUntil(reading.entries, until, zone).filter((e) => closes || !e.wholeDay);
   const unclear = new Map<LabelKind, readonly SharedCell[]>();
   const entries = LABEL_KINDS.reduce((before, kind) => {
-    const told = tellRooms(before, kind, { together: choices.together ?? {}, loose: isTable && kind === "room" });
+    const told = tellRooms(before, kind, { together: choices.together ?? {}, loose: isTable && isWrittenLoosely(kind) });
     unclear.set(kind, told.unclear);
     return told.entries;
   }, read);
   const next = ahead(entries, about.now);
-  const most = MAX_BOOKINGS.toLocaleString("en");
-  if (next.length > MAX_BOOKINGS) return { ok: false, error: `That is ${next.length.toLocaleString("en")} bookings still to come. ${most} is the most one account can bring over.` };
+  /** A repeating booking without an end is one a week for good, so the owner says how far ahead is enough. */
+  const askUntil = (bookings: number, error: string): Read<Understanding> => {
+    // Each entry makes about as many bookings as the others.
+    const latest = latestFor(next, Math.floor((MAX_BOOKINGS * next.length) / bookings), zone, about.now);
+    return latest === null ? { ok: false, error } : { ok: true, value: { state: "asks", asks: [{ ask: "until", bookings, most: MAX_BOOKINGS, latest: untilOf(latest, zone) }], table } };
+  };
+  if (next.length > MAX_BOOKINGS) return askUntil(next.length, `That is ${next.length.toLocaleString("en")} bookings still to come. ${most} is the most one account can bring over.`);
 
   const { possible, guess } = guessSplit(entries, isTable && reading.hasRooms);
   const by = choices.splitBy === undefined ? (guess?.by ?? null) : choices.splitBy;
@@ -218,7 +274,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
   if (split && split.parts.length === 0) return { ok: false, error: "No booking in that file says that, so it cannot tell your rooms apart." };
   // Several rooms in one calendar only count where it has more than one place.
   const cells = unclear.get(by ?? "room") ?? [];
-  if (cells.length > 0 && (split !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", cells }], table } };
+  if (cells.length > 0 && (split !== null || (choices.capacity ?? 1) > 1)) return { ok: true, value: { state: "asks", asks: [{ ask: "rooms", by: by ?? "room", cells }], table } };
   if (split && split.parts.length > MAX_PARTS) return { ok: false, error: `That would be ${split.parts.length} calendars. ${MAX_PARTS} is the most.` };
 
   const count = split?.parts.length ?? 1;
@@ -236,13 +292,16 @@ export async function understand(reading: SourceReading, choices: Choices, about
 
   const placed = await Promise.all(parts.map((p) => placeEntries(p.entries, { capacity, turnover: 0, taken: [], ...(split === null && { placesOf }) })));
   const writes = placed.reduce((n, p) => n + p.bookings.length, 0);
-  if (writes > MAX_BOOKINGS) return { ok: false, error: `That would make ${writes.toLocaleString("en")} bookings, because one that closes a day or takes several rooms counts for each place. ${most} is the most one account can bring over. Leave the whole days out, or lower how many fit at the same time.` };
+  if (writes > MAX_BOOKINGS) {
+    return askUntil(writes, `That would make ${writes.toLocaleString("en")} bookings, because one that closes a day or takes several rooms counts for each place. ${most} is the most one account can bring over. Leave the whole days out, or lower how many fit at the same time.`);
+  }
 
   const hours = choices.week ? { week: choices.week, from: "you" as const } : guessHours(entries, zone);
   const slotMinutes = choices.slotMinutes ?? guessSlotMinutes(entries);
-  const starts = next.map((e) => e.start);
+  const [first, last] = [next.reduce<SourceEntry | null>((a, b) => (a && a.start <= b.start ? a : b), null), next.reduce<SourceEntry | null>((a, b) => (a && a.start >= b.start ? a : b), null)];
+  const unsure = unsureLines(reading.unsure, zone);
   const nameless = new Set(split?.without);
-  const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes };
+  const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until };
   const summary: Summary = {
     name,
     zone,
@@ -263,8 +322,8 @@ export async function understand(reading: SourceReading, choices: Choices, about
         .map((x) => entryLine(x.entry, zone, { in: x.in }))
     ),
     bookings: next.length,
-    first: starts.length > 0 ? sayWhen(starts.reduce((a, b) => Math.min(a, b)), zone) : null,
-    last: starts.length > 0 ? sayWhen(starts.reduce((a, b) => Math.max(a, b)), zone) : null,
+    first: first && sayWhen(first, zone),
+    last: last && sayWhen(last, zone),
     unconfirmed: next.filter((e) => e.unconfirmed).length,
     wholeDays: ahead(reading.entries, about.now).filter((e) => e.wholeDay).length,
     wholeDaysClose: closes,
@@ -274,10 +333,12 @@ export async function understand(reading: SourceReading, choices: Choices, about
         .sort(byTime)
         .map((x) => entryLine(x.entry, zone, { in: x.in }))
     ),
-    unsure: listed(unsureLines(reading.unsure, zone)),
+    unsure: { count: unsure.length, lines: unsure },
     cancelled: listed(reading.leftOut.cancelled.map((m) => mentionLine(m, zone))),
     markedFree: listed(reading.leftOut.free.map((m) => mentionLine(m, zone))),
-    until: sayWhen(about.until, zone, true),
+    notUsed: reading.notUsed,
+    repeating: next.filter((e) => e.series).length,
+    until: repeatsAhead(reading.entries, about.now) ? untilOf(until, zone) : null,
     table,
   };
   return { ok: true, value: { state: "ready", summary, layout } };

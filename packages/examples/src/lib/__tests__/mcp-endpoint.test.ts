@@ -207,7 +207,38 @@ describe("bringing an old calendar over through MCP", () => {
   test("what was not understood is in the answer with its row and why", async () => {
     const client = await connect(endpoint().deps, "stranger");
     const seen = await call(client, "import_calendar", { text: [text, `77,${day(4)} 16:00,later,Broken Row,Court 1`].join("\n"), timezone: "Europe/Berlin" });
-    expect(seen.body).toMatchObject({ understood: { not_surely_understood: { count: 1, which: [{ what: `row 12: ${day(4)} 16:00, Broken Row`, note: "has an end we cannot read, “later”. Not copied" }] } } });
+    expect(seen.body).toMatchObject({
+      understood: {
+        not_surely_understood: { count: 1, which: [{ what: `row 12: ${day(4)} 16:00, Broken Row`, in: "Court 1", why: "has an end we cannot read", note: "“later”", copied: false }] },
+        not_surely_understood_in_short: { not_copied: 1, by_reason: [{ why: "has an end we cannot read", count: 1, where: [{ in: "Court 1", count: 1 }] }] },
+      },
+    });
+  });
+
+  test("what is not copied is told in full, read page by page, and has to be said before it opens", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const broken = Array.from({ length: 260 }, (_, n) => `x${n},${day(20)} 09:00,later,Broken ${n},Court 1`);
+    const long = { text: [text, ...broken].join("\n"), timezone: "Europe/Berlin" };
+    const made = (await call(client, "import_calendar", { ...long, create: true })).body as { import: { import_id: string }; understood: { not_surely_understood: { count: number; which: unknown[]; next_from: number } } };
+    expect(made.understood.not_surely_understood).toMatchObject({ count: 260, next_from: 50 });
+
+    const again = { import_id: made.import.import_id, nothing_changed: true };
+    const page = async (from: number) => (await call(client, "switch_import", { ...again, show: { list: "not_surely_understood", from } })).body as { differences: { not_surely_understood: { which: { what: string }[]; next_from?: number } } };
+    const [first, second] = [await page(0), await page(200)];
+    expect([first.differences.not_surely_understood.which.length, first.differences.not_surely_understood.next_from]).toEqual([200, 200]);
+    expect([second.differences.not_surely_understood.which.length, second.differences.not_surely_understood.next_from]).toEqual([60, undefined]);
+
+    const { seen } = (await call(client, "switch_import", again)).body as { seen: string };
+    expect((await call(client, "switch_import", { ...again, seen })).body).toMatchObject({ error: "REFUSED", message: expect.stringContaining("260 entries") });
+    expect((await call(client, "switch_import", { ...again, seen, not_copied: 260 })).body).toMatchObject({ switched: true });
+  });
+
+  test("a column nobody has a use for is named before anything is made", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const more = text.split("\n").map((line, n) => `${line},${n === 0 ? "Paid by" : "card"}`).join("\n");
+    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin", create: true })).isError).toBe(true);
+    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin" })).body).toMatchObject({ created: false, questions: [{ ask: "unused", columns: [{ heading: "Paid by", example: "card" }] }] });
+    expect((await call(client, "import_calendar", { text: more, timezone: "Europe/Berlin", other_columns: { "Paid by": "ignore" }, create: true })).body).toMatchObject({ created: true, understood: { in_the_file_and_not_used: [{ what: "The column “Paid by”" }] } });
   });
 });
 

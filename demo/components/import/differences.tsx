@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import type { ImportAsk } from "@open-deltat/examples/lib/import/import-request";
 import type { Difference } from "@open-deltat/examples/lib/import/import-service";
-import { count } from "./controls";
+import { DayField, QuietButton, count } from "./controls";
 import { Lines } from "./lines";
+import { UnsureEntries } from "./unsure-entries";
+
+const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** What the owner decides about the differences. */
-export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "rooms">;
+export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "rooms" | "until">;
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -22,7 +25,8 @@ const PICK = "flex min-h-11 cursor-pointer items-center gap-3 text-[14.5px] text
 // What the old calendar says now against what was copied, by name and time. Nothing opens before its
 // owner has seen this, so all of it is here and nothing is only a number.
 export function Differences({ d, decided, busy, onDecide }: { d: Difference; decided: Decided; busy: boolean; onDecide: (decided: Decided) => void }) {
-  const isSame = d.added.count + d.moved.count + d.gone.count + d.rooms.length === 0;
+  const isSame = d.from !== "copy" && d.added.count + d.moved.count + d.changed.count + d.gone.count + d.rooms.length === 0;
+  const nameOf = new Map(d.places.map((p) => [p.id, p.name]));
   const pick = (room: string, ids: string[]) => onDecide({ ...decided, rooms: { ...decided.rooms, [room]: ids } });
   return (
     <div className="flex flex-col gap-4">
@@ -40,6 +44,11 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
               {d.roomsGone.length > 0 ? ` (your old calendar no longer has ${d.roomsGone.map((r) => `“${r}”`).join(", ")})` : null}. If it is really new, take this import back and bring your calendar over again.
             </p>
             <Lines list={room.bookings} />
+            {room.maybe ? (
+              <QuietButton disabled={busy} onClick={() => pick(room.name, [...(room.maybe ?? [])])} className="text-dt-ink underline">
+                It means {listOf.format(room.maybe.map((id) => nameOf.get(id) ?? ""))}
+              </QuietButton>
+            ) : null}
             <fieldset disabled={busy} className="mt-2 max-h-64 overflow-y-auto">
               <legend className="sr-only">What is “{room.name}” here?</legend>
               {d.places.map((place) => (
@@ -63,9 +72,10 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
       })}
 
       {d.unsure.count > 0 ? (
-        <Part title={`${count(d.unsure.count, "entry", "entries")} we are not sure about`}>
-          <p className={SAYS}>Where it says “Not copied”, the time can be booked here. If it is taken, book it here yourself after opening, or correct it in your old calendar first.</p>
-          <Lines list={d.unsure} />
+        <Part title="What we are not sure about">
+          <div className="mt-2 text-[14.5px] leading-relaxed">
+            <UnsureEntries list={d.unsure} />
+          </div>
         </Part>
       ) : null}
       {d.clashes.count > 0 ? (
@@ -90,6 +100,11 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
           <Lines list={d.moved} />
         </Part>
       ) : null}
+      {d.changed.count > 0 ? (
+        <Part title={`${d.changed.count.toLocaleString("en")} at the same time, with something else said`}>
+          <Lines list={d.changed} />
+        </Part>
+      ) : null}
       {d.gone.count > 0 ? (
         <Part title={`${d.gone.count.toLocaleString("en")} no longer there`}>
           <Lines list={d.gone} />
@@ -102,6 +117,16 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
               </label>
             ))}
           </fieldset>
+        </Part>
+      ) : null}
+      {d.until ? (
+        <Part title={`Repeating bookings are here until ${d.until.says}`}>
+          <p className={SAYS}>After that day their times can be booked. {d.from === "copy" ? null : "Pick a later one if you need more, up to a year ahead."}</p>
+          {d.from === "copy" ? null : (
+            <div className="mt-2">
+              <DayField key={d.until.date} label="Copy repeating bookings until" value={decided.until ?? d.until.date} earliest={d.until.date} onChange={(until) => onDecide({ ...decided, until })} />
+            </div>
+          )}
         </Part>
       ) : null}
     </div>

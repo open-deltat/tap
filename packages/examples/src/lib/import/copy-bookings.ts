@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { sqlstateOf, type DeltaT } from "@open-deltat/client";
 import { opaqueRef, type BookingDetails, type BookingDetailsStore } from "../booking-details";
-import type { SourceEntry } from "./source";
+import type { LabelKind, SourceEntry } from "./source";
 import { createTimeline, placeEntries, type Crowded, type PlannedBooking, type Span } from "./timeline";
 
 // Making the bookings here match the old calendar. Each booking gets an id worked out from the entry
@@ -40,9 +40,12 @@ const bookingIdOf = (resourceId: string, { entry, copy, start, end }: PlannedBoo
 /** Who the owner sees on the booking. */
 const whoIs = (entry: SourceEntry): string => entry.name ?? entry.title ?? "Booked in your old calendar";
 
+/** What the owner sees on a booking, beside its time. */
+export type Said = Pick<BookingDetails, "name" | "email" | "note">;
+
 interface Imported extends Span {
   readonly id: string;
-  readonly name: string;
+  readonly said: Said;
 }
 
 /** What is on one calendar or table now and not over yet. */
@@ -60,7 +63,7 @@ export async function readPresent({ dt, details, now }: CopyDeps, calendarId: st
   const [calendar, tables, holds] = await Promise.all([dt.resources.find(calendarId), dt.resources.get({ parentId: calendarId }), dt.holds.getMany(ids)]);
   // After the holds, so that one that becomes a booking in between is still seen.
   const bookings = await dt.bookings.getMany(ids);
-  const names = new Map((await details.forCalendars(ids)).filter((d) => d.source === "import").map((d) => [d.bookingId, d.name]));
+  const known = new Map((await details.forCalendars(ids)).filter((d) => d.source === "import").map(({ bookingId, name, email, note }) => [bookingId, { name, email, note }]));
   const resources = new Map([...(calendar ? [calendar] : []), ...tables].map((r) => [r.id, r]));
   const at = now();
   return ids.map((resourceId) => {
@@ -72,10 +75,10 @@ export async function readPresent({ dt, details, now }: CopyDeps, calendarId: st
       capacity: resource.capacity,
       turnover: resource.bufferAfter ?? 0,
       imported: ahead.flatMap(({ id, start, end }) => {
-        const name = names.get(id);
-        return name === undefined ? [] : [{ id, start, end, name }];
+        const said = known.get(id);
+        return said === undefined ? [] : [{ id, start, end, said }];
       }),
-      own: [...ahead.filter((b) => !names.has(b.id)), ...(holds[resourceId] ?? []).filter((h) => h.expiresAt > at)],
+      own: [...ahead.filter((b) => !known.has(b.id)), ...(holds[resourceId] ?? []).filter((h) => h.expiresAt > at)],
     };
   });
 }
@@ -90,8 +93,8 @@ export function whereBefore(present: readonly Present[]): (entry: SourceEntry) =
 export interface Target {
   readonly resourceId: string;
   readonly entries: readonly SourceEntry[];
-  /** Bookings from before, by id, that stay as they are. */
-  readonly keep: ReadonlySet<string>;
+  /** Bookings from before, by id, that keep their time, with the entry they now stand for, or null for one that is no longer there. */
+  readonly keep: ReadonlyMap<string, SourceEntry | null>;
 }
 
 /** An entry as it was copied before: one booking, or the parts of one that found no room whole. */
@@ -120,7 +123,7 @@ function beforeOn({ resourceId, imported }: Present): Before[] {
   return [...Map.groupBy(imported, (b) => b.id.slice(0, KEY_LENGTH))].map(([key, parts]) => ({
     key,
     resourceId,
-    name: parts[0]?.name ?? "",
+    name: parts[0]?.said.name ?? "",
     start: parts.reduce((n, p) => Math.min(n, p.start), Infinity),
     end: parts.reduce((n, p) => Math.max(n, p.end), -Infinity),
     ids: parts.map((p) => p.id),
@@ -169,7 +172,10 @@ export function compare(present: readonly Present[], entriesOn: (resourceId: str
       (w) => [uidOf(w.key), whoIs(w.entry)]
     ),
   ];
-  const keep = new Set([...renumbered.map((p) => p.from), ...(gone === "keep" ? old : [])].flatMap((b) => b.ids));
+  const keep = new Map([
+    ...renumbered.flatMap(({ from, to }) => from.ids.map((id) => [id, to.entry] as const)),
+    ...(gone === "keep" ? old : []).flatMap((b) => b.ids.map((id) => [id, null] as const)),
+  ]);
   const placed = [...same.map((p) => p.to), ...moved.map((p) => p.to), ...now];
   const entries = Map.groupBy(placed, (w) => w.resourceId);
   return {
@@ -182,51 +188,70 @@ export function compare(present: readonly Present[], entriesOn: (resourceId: str
 }
 
 type Booking = PlannedBooking & { readonly id: string };
+/** A booking that keeps its time and says something else now: more people, another name. */
+export interface Updated extends Span {
+  readonly id: string;
+  readonly entry: SourceEntry;
+  readonly before: Said;
+  readonly after: Said;
+}
+/** Everything that is done on one calendar or table, and nothing more: the owner's yes is to exactly this. */
 export interface Change {
   readonly resourceId: string;
   readonly wanted: readonly Booking[];
-  readonly add: readonly Booking[];
+  readonly add: readonly (Booking & { readonly said: Said })[];
+  readonly update: readonly Updated[];
   readonly remove: readonly Imported[];
   readonly crowded: readonly Crowded[];
 }
 
-/** What has to change on one calendar or table so that it is as `target` says. */
-export async function planChange(present: Present, { entries, keep }: Target, placesOf?: (entry: SourceEntry) => number): Promise<Change> {
+/** What has to change on one calendar or table so that it is as `target` says. `by` is what the calendars are told apart by. */
+export async function planChange(present: Present, { entries, keep }: Target, by: LabelKind | null): Promise<Change> {
   const kept = present.imported.filter((b) => keep.has(b.id));
-  const placed = await placeEntries(entries, { capacity: present.capacity, turnover: present.turnover, taken: present.own, kept, ...(placesOf && { placesOf }) });
+  const placed = await placeEntries(entries, { capacity: present.capacity, turnover: present.turnover, taken: present.own, kept, ...(by === null && { placesOf }) });
   const wanted = placed.bookings.map((b) => ({ ...b, id: bookingIdOf(present.resourceId, b) }));
-  const there = new Set(present.imported.map((b) => b.id));
+  const there = new Map(present.imported.map((b) => [b.id, b]));
   const stays = new Set([...wanted, ...kept].map((b) => b.id));
+  const update = [
+    ...wanted.flatMap((b) => (there.has(b.id) ? [{ ...b, after: saidOf(b.entry, by, b.beside) }] : [])),
+    // What was at the same time when it was copied is not known any more, so that part of its note stays.
+    ...kept.flatMap((b) => {
+      const entry = keep.get(b.id);
+      const after = entry ? saidOf(entry, by, []) : null;
+      return !entry || !after || (b.said.note ?? "").startsWith(`${after.note ?? ""}${after.note === null ? "" : ", "}${BESIDE}`) ? [] : [{ ...b, entry, after }];
+    }),
+  ].flatMap(({ id, start, end, entry, after }): Updated[] => {
+    const before = there.get(id)?.said;
+    return before && (before.name !== after.name || before.email !== after.email || before.note !== after.note) ? [{ id, start, end, entry, before, after }] : [];
+  });
   return {
     resourceId: present.resourceId,
     wanted,
-    add: wanted.filter((b) => !there.has(b.id)),
+    add: wanted.filter((b) => !there.has(b.id)).map((b) => ({ ...b, said: saidOf(b.entry, by, b.beside) })),
+    update,
     remove: present.imported.filter((b) => !stays.has(b.id)),
     crowded: placed.crowded,
   };
 }
 
-const MAX_NOTE_LENGTH = 500;
+/** In one calendar where several fit, a booking takes as many places as it has rooms. */
+export const placesOf = (entry: SourceEntry): number => entry.labels.room?.length ?? 1;
 
-function detailsOf({ id, entry, beside }: Booking, resourceId: string, createdAt: number): BookingDetails {
+const MAX_NOTE_LENGTH = 500;
+const BESIDE = "at the same time in your old calendar: ";
+
+function saidOf(entry: SourceEntry, by: LabelKind | null, beside: readonly SourceEntry[]): Said {
   const name = whoIs(entry);
   const note = [
     entry.title === name ? null : entry.title,
     entry.people === null ? null : `${entry.people} ${entry.people === 1 ? "person" : "people"}`,
     entry.phone,
+    // What the calendars are told apart by is the calendar it is on. The rest has no other place here.
+    ...(["room", "staff", "place"] as const).flatMap((kind) => (kind === by ? [] : [entry.labels[kind]?.join(" and ") ?? null])),
     entry.unconfirmed ? "not confirmed in your old calendar" : null,
-    ...beside.map((b) => `at the same time in your old calendar: ${b.name ?? b.title ?? "another booking"}`),
+    ...beside.map((b) => `${BESIDE}${b.name ?? b.title ?? "another booking"}`),
   ].filter((part) => part !== null);
-  return {
-    bookingId: id,
-    calendarId: resourceId,
-    account: null,
-    name,
-    email: entry.email,
-    note: note.length > 0 ? note.join(", ").slice(0, MAX_NOTE_LENGTH) : null,
-    source: "import",
-    createdAt,
-  };
+  return { name, email: entry.email, note: note.length > 0 ? note.join(", ").slice(0, MAX_NOTE_LENGTH) : null };
 }
 
 type NewBooking = { id: string; resourceId: string; start: number; end: number; label: string };
@@ -254,7 +279,12 @@ async function book(dt: DeltaT, items: readonly NewBooking[]): Promise<number> {
  * doesn't need the room of a removed booking is added first. Doing it again finishes it.
  */
 export async function applyChanges({ dt, details, now }: CopyDeps, calendarId: string, changes: readonly Change[]): Promise<{ refused: number }> {
-  await details.putMany(changes.flatMap((c) => c.wanted.map((b) => detailsOf(b, c.resourceId, now()))));
+  const createdAt = now();
+  await details.putMany(
+    changes.flatMap(({ resourceId, add, update }) =>
+      [...add, ...update.map(({ id, after }) => ({ id, said: after }))].map(({ id, said }): BookingDetails => ({ ...said, bookingId: id, calendarId: resourceId, account: null, source: "import", createdAt }))
+    )
+  );
   const added = changes.flatMap((change) => {
     const leaving = createTimeline<Span>(1);
     change.remove.forEach((b) => leaving.put(b));

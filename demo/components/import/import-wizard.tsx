@@ -118,6 +118,7 @@ function Done({ made, bookings, onSwitched }: { made: ImportView; bookings: numb
         </h2>
         <p className="mt-1.5 text-[15px] leading-relaxed text-dt-ink-2">
           {made.open ? "Every booking that was copied keeps its time." : "Look at them in your dashboard, change what you like, and switch over when you are ready."}
+          {made.until ? ` Repeating ones are here until ${made.until.says}.` : null}
         </p>
         <ul className="mt-4 flex flex-wrap gap-2">
           {made.calendars.map((c) => (

@@ -4,8 +4,9 @@ import type { Temporal as TemporalTypes } from "temporal-spec";
 // What every reader (read-ics.ts, read-csv.ts) turns an old calendar into: one flat list of times
 // that were taken, with whatever the file says about each. Nothing here is stored.
 //
-// The rule for all of them: what is not surely understood is never guessed quietly. It is asked, or it
-// is named in `unsure` so that its owner finds it again.
+// The rule for all of them: nothing in the file is passed over without a word. What is not surely
+// understood is asked, or named in `unsure` so that its owner finds it again, and what the reading has
+// no use for is named in `notUsed`.
 
 /** Temporal is built into the runtime this app is served with, but not yet into TypeScript's library. */
 export const { Temporal } = globalThis as unknown as { Temporal: typeof TemporalTypes };
@@ -14,13 +15,21 @@ export const { Temporal } = globalThis as unknown as { Temporal: typeof Temporal
 export const LABEL_KINDS = ["room", "calendar", "staff", "place"] as const;
 export type LabelKind = (typeof LABEL_KINDS)[number];
 
-export interface SourceEntry {
-  /** The same in every export of the same booking. */
-  readonly uid: string;
+/** A time as its owner reads it. */
+export interface When {
   readonly start: number;
-  readonly end: number;
+  /** Null where the file doesn't say. */
+  readonly end: number | null;
   /** Entered as whole days, not as a time: a holiday, a day off. */
   readonly wholeDay: boolean;
+}
+
+export interface SourceEntry extends When {
+  /** The same in every export of the same booking. */
+  readonly uid: string;
+  readonly end: number;
+  /** One date of something that repeats. How far ahead those are copied is up to the owner. */
+  readonly series: boolean;
   /** Tentative in the old calendar. */
   readonly unconfirmed: boolean;
   readonly title: string | null;
@@ -36,15 +45,27 @@ export interface SourceEntry {
 export interface Mention {
   /** What it is called there, or its row. */
   readonly what: string;
-  /** When it starts, or null where that is not known; then `what` has whatever is written there. */
-  readonly at: number | null;
+  /** Null where that is not known; then `what` has whatever is written there. */
+  readonly at: When | null;
 }
 
 export interface Unsure extends Mention {
-  /** Goes on after `what`: "has no end". */
+  /** Goes on after `what`: "has no end". The same words for the same reason, which is what they are grouped by. */
   readonly problem: string;
+  /** What stands there and could not be read. */
+  readonly said: string | null;
   /** Whether its time is copied all the same. Where it isn't, that time can be sold here. */
   readonly copied: boolean;
+  /** The room it is for, as it stands there. */
+  readonly room: string | null;
+  /** Where the day is clear and the time is not. */
+  readonly day?: number | null;
+}
+
+/** Something in the file that a copy goes without: a column, the descriptions, a kind of entry. */
+export interface NotUsed {
+  readonly what: string;
+  readonly example: string | null;
 }
 
 /** What was understood and is not copied, because its time is not taken. */
@@ -58,6 +79,7 @@ export interface Reading {
   readonly entries: readonly SourceEntry[];
   readonly leftOut: LeftOut;
   readonly unsure: readonly Unsure[];
+  readonly notUsed: readonly NotUsed[];
   /** Names of time zones nobody can place. The entries written in them are in `unsure`. */
   readonly unknownZones: readonly string[];
   /** The time zone the file names, or null. */
@@ -99,11 +121,27 @@ export const nameOf = ({ name, title }: Pick<SourceEntry, "name" | "title">): st
 /** Making one takes far longer than using it, and a file can have thousands of lines to say. */
 const formats = new Map<string, Intl.DateTimeFormat>();
 
-/** "Tue, 5 Jan 2027 at 09:00", or the day alone for an entry over whole days. */
-export function sayWhen(at: number, zone: string, wholeDay = false): string {
-  const key = `${zone} ${wholeDay}`;
+const say = (at: number, zone: string, as: "day" | "time"): string => {
+  const key = `${zone} ${as}`;
   const format =
-    formats.get(key) ?? new Intl.DateTimeFormat("en-GB", { timeZone: zone, weekday: "short", day: "numeric", month: "short", year: "numeric", ...(!wholeDay && { hour: "2-digit", minute: "2-digit" }) });
+    formats.get(key) ??
+    new Intl.DateTimeFormat("en-GB", { timeZone: zone, ...(as === "day" ? { weekday: "short", day: "numeric", month: "short", year: "numeric" } : { hour: "2-digit", minute: "2-digit" }) });
   formats.set(key, format);
   return format.format(at);
+};
+
+/** "Tue, 5 Jan 2027" */
+export const sayDay = (at: number, zone: string): string => say(at, zone, "day");
+
+/** "Tue, 5 Jan 2027, 09:00 to 10:00", with the day of the end where that is another, or the days alone for whole days. */
+export function sayWhen({ start, end, wholeDay }: When, zone: string): string {
+  const first = sayDay(start, zone);
+  if (wholeDay) {
+    const last = end === null ? first : sayDay(end - 1, zone);
+    return first === last ? first : `${first} to ${last}`;
+  }
+  const from = `${first}, ${say(start, zone, "time")}`;
+  if (end === null) return from;
+  const last = sayDay(end, zone);
+  return `${from} to ${last === first ? "" : `${last}, `}${say(end, zone, "time")}`;
 }

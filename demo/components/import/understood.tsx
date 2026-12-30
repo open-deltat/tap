@@ -7,9 +7,10 @@ import { DOW_LABEL, DOW_ORDER, type WeekHours } from "@open-deltat/examples/buil
 import type { Choices, Listed, Summary } from "@open-deltat/examples/lib/import/understand";
 import type { LabelKind } from "@open-deltat/examples/lib/import/source";
 import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
-import { FIELD, PANEL, QuietButton, Row, count } from "./controls";
+import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
 import { Lines } from "./lines";
 import { TableColumns } from "./table-columns";
+import { UnsureEntries } from "./unsure-entries";
 import { ZoneSelect } from "./zone-select";
 
 // What we understood, with every guess where it can be put right. A choice that changes what the old
@@ -126,6 +127,12 @@ export function Understood({
           </Row>
         ) : null}
 
+        {s.until ? (
+          <Row label="Repeating bookings" from={`${count(s.repeating, "date")} until ${s.until.says}. One that goes on longer has to be copied again before then. Pick an earlier day if that is enough.`}>
+            <DayField key={s.until.date} label="Copy repeating bookings until" value={s.until.date} onChange={(until) => onReread({ ...choices, until })} />
+          </Row>
+        ) : null}
+
         <Row label="At the same time" from={s.most > 1 ? `In your old calendar up to ${s.most} overlap${several ? " in one" : ""}.` : null}>
           <CapacityField key={s.capacity} value={s.capacity} each={several} onChange={(capacity) => onReread({ ...choices, capacity })} />
         </Row>
@@ -195,15 +202,7 @@ function LeftOut({ list, says }: { list: Listed; says: string }) {
 
 function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; says: ReactNode }[] {
   return [
-    s.unsure.count > 0 && {
-      key: "unsure",
-      says: (
-        <>
-          We are not sure about {count(s.unsure.count, "entry", "entries")}. Where it says “Not copied”, the time could be booked here again. Correct it in your old calendar or your file and start over, or book that time here yourself.
-          <Lines list={s.unsure} />
-        </>
-      ),
-    },
+    s.unsure.count > 0 && { key: "unsure", says: <UnsureEntries list={s.unsure} /> },
     s.overlaps.count > 0 && {
       key: "overlaps",
       says: (
@@ -237,5 +236,21 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
     s.unconfirmed > 0 && { key: "unconfirmed", says: `${count(s.unconfirmed, "booking")} not confirmed yet. ${s.unconfirmed === 1 ? "It keeps its" : "They keep their"} time.` },
     s.cancelled.count > 0 && { key: "cancelled", says: <LeftOut list={s.cancelled} says="cancelled, so left out" /> },
     s.markedFree.count > 0 && { key: "free", says: <LeftOut list={s.markedFree} says="marked as free time, so left out" /> },
+    s.notUsed.length > 0 && {
+      key: "not-used",
+      says: (
+        <>
+          This is in your file as well, and is not copied:
+          <ul className="mt-2 flex max-h-48 flex-col gap-1.5 overflow-y-auto text-[14px]">
+            {s.notUsed.map((n) => (
+              <li key={n.what} className="[overflow-wrap:anywhere]">
+                <span className="font-medium">{n.what}</span>
+                {n.example === null ? null : `, for example “${n.example}”`}
+              </li>
+            ))}
+          </ul>
+        </>
+      ),
+    },
   ].filter((n) => n !== false);
 }

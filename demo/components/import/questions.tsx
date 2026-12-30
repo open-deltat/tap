@@ -3,11 +3,13 @@
 import { useState, type ReactNode } from "react";
 import type { Ask, Choices, Summary } from "@open-deltat/examples/lib/import/understand";
 import type { CsvColumns } from "@open-deltat/examples/lib/import/read-csv";
-import { Choice, FIELD, MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
+import { EndDate, RepeatTexts, StatusWords, UnusedColumns } from "./column-questions";
+import { Choice, DayField, FIELD, MainButton, PANEL, QuietButton, Refusal, count } from "./controls";
 import { TableColumns } from "./table-columns";
 import { ZoneSelect } from "./zone-select";
 
 const LENGTHS = [15, 30, 45, 60, 90, 120, 180] as const;
+const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
 const Question = ({ children }: { children: ReactNode }) => <legend className="float-left mb-3 w-full text-[15px] font-medium text-dt-ink [overflow-wrap:anywhere]">{children}</legend>;
 
@@ -30,7 +32,8 @@ export function Questions({
   onOther: () => void;
 }) {
   const [columns, setColumns] = useState<CsvColumns>(table?.columns ?? {});
-  const [csv, setCsv] = useState<Pick<NonNullable<Choices["csv"]>, "startColumn" | "lengthMinutes" | "lengthUnit" | "dayFirst">>({});
+  const [csv, setCsv] = useState<Omit<NonNullable<Choices["csv"]>, "columns">>({});
+  const [until, setUntil] = useState<string | null>(null);
   const [zone, setZone] = useState<string | null>(null);
   const [zones, setZones] = useState<Readonly<Record<string, string>>>({});
   const [together, setTogether] = useState<NonNullable<Choices["together"]>>({});
@@ -43,7 +46,18 @@ export function Questions({
       case "start_column":
         return csv.startColumn !== undefined;
       case "length":
-        return csv.lengthMinutes !== undefined;
+        // Or a column that nobody used says it.
+        return csv.lengthMinutes !== undefined || Object.values(csv.others ?? {}).some((use) => use === "end" || use === "duration");
+      case "unused":
+        return a.columns.every(({ heading }) => csv.others?.[heading] !== undefined);
+      case "words":
+        return a.words.every(({ word }) => csv.words?.[word] !== undefined);
+      case "repeats":
+        return a.texts.every(({ text }) => csv.repeats?.[text] !== undefined);
+      case "end_date":
+        return csv.endDate !== undefined;
+      case "until":
+        return true;
       case "length_unit":
         return csv.lengthUnit !== undefined;
       case "day_first":
@@ -61,12 +75,21 @@ export function Questions({
     const open = asks.find((a) => !isAnswered(a));
     if (open) return setMissing(open.ask === "columns" ? "Choose the column that says when a booking starts." : "Answer everything above first.");
     setMissing(null);
+    const tooMany = asks.find((a) => a.ask === "until");
     onAnswer({
       ...choices,
       ...(zone !== null && { zone }),
+      ...(tooMany && { until: until ?? tooMany.latest.date }),
       zones: { ...choices.zones, ...zones },
       together: { ...choices.together, ...together },
-      csv: { ...choices.csv, ...csv, ...(asks.some((a) => a.ask === "columns") && { columns }) },
+      csv: {
+        ...choices.csv,
+        ...csv,
+        others: { ...choices.csv?.others, ...csv.others },
+        words: { ...choices.csv?.words, ...csv.words },
+        repeats: { ...choices.csv?.repeats, ...csv.repeats },
+        ...(asks.some((a) => a.ask === "columns") && { columns }),
+      },
     });
   };
 
@@ -159,26 +182,77 @@ export function Questions({
             </div>
           </>
         );
-      case "rooms": {
-        const all = (means: "one" | "several") => setTogether(Object.fromEntries(a.cells.map(({ cell }) => [cell, means])));
+      case "unused":
         return (
           <>
-            <Question>One room, or several booked together? Every one of several is then taken.</Question>
+            <Question>{a.columns.length === 1 ? "We don’t use one column of your table" : `We don’t use ${a.columns.length} columns of your table`}</Question>
+            <UnusedColumns ask={a} others={csv.others} onChange={(others) => setCsv({ ...csv, others })} />
+          </>
+        );
+      case "words":
+        return (
+          <>
+            <Question>Does a booking with {a.words.length === 1 ? "this word" : "these words"} still take its time?</Question>
+            <StatusWords ask={a} words={csv.words} onChange={(words) => setCsv({ ...csv, words })} />
+          </>
+        );
+      case "repeats":
+        return (
+          <>
+            <Question>Some bookings seem to happen more than once. What does each of these mean?</Question>
+            <RepeatTexts ask={a} repeats={csv.repeats} onChange={(repeats) => setCsv({ ...csv, repeats })} />
+          </>
+        );
+      case "end_date":
+        return (
+          <>
+            <Question>
+              {count(a.count, "booking")} {a.count === 1 ? "has" : "have"} a last day under “{a.heading}” long after the first. What happens in between?
+            </Question>
+            <EndDate ask={a} value={csv.endDate} onChange={(endDate) => setCsv({ ...csv, endDate })} />
+          </>
+        );
+      case "until":
+        return (
+          <>
+            <Question>Until when do we copy your repeating bookings?</Question>
+            <div className="clear-both flex flex-col gap-2">
+              <p className="text-[14.5px] leading-relaxed text-dt-ink-2">
+                For a whole year that is {count(a.bookings, "booking")}, and one account can bring over {a.most.toLocaleString("en")}. {a.latest.says} is the last day that fits. An earlier one is fine too, such as the end of your term.
+              </p>
+              <DayField label="Copy repeating bookings until" value={until ?? a.latest.date} latest={a.latest.date} onChange={setUntil} />
+            </div>
+          </>
+        );
+      case "rooms": {
+        const [one, many] = a.by === "staff" ? ["person", "people"] : ["room", "rooms"];
+        const pick = (cell: string, means: "one" | "any" | readonly string[]) => setTogether({ ...together, [cell]: means === "one" || means === "any" ? means : [...means] });
+        const isPicked = (cell: string, offer: readonly string[]) => Array.isArray(together[cell]) && together[cell].join("\n") === offer.join("\n");
+        const suggested = a.cells.filter((c) => c.offers.length > 0);
+        return (
+          <>
+            <Question>
+              Which {many} are meant? A booking for several takes every one of them.
+            </Question>
             <div className="clear-both flex flex-col gap-4">
-              {a.cells.length > 2 ? (
-                <div className="flex flex-wrap gap-x-5">
-                  <QuietButton onClick={() => all("one")}>All are one room</QuietButton>
-                  <QuietButton onClick={() => all("several")}>All are several</QuietButton>
+              {suggested.length > 2 ? (
+                <div>
+                  <QuietButton onClick={() => setTogether({ ...together, ...Object.fromEntries(suggested.map(({ cell, offers: [first = []] }) => [cell, [...first]])) })}>Pick the first answer for all</QuietButton>
                 </div>
               ) : null}
-              {a.cells.map(({ cell, parts }) => (
+              {a.cells.map(({ cell, offers }) => (
                 <fieldset key={cell}>
-                  <legend className="text-[14.5px] font-medium text-dt-ink [overflow-wrap:anywhere]">{cell}</legend>
-                  <Choice name={`rooms ${cell}`} checked={together[cell] === "several"} onPick={() => setTogether({ ...together, [cell]: "several" })}>
-                    Several: {parts.join(" and ")}
+                  <legend className="text-[14.5px] font-medium text-dt-ink [overflow-wrap:anywhere]">“{cell}”</legend>
+                  {offers.map((offer) => (
+                    <Choice key={offer.join("\n")} name={`rooms ${cell}`} checked={isPicked(cell, offer)} onPick={() => pick(cell, offer)}>
+                      {listOf.format(offer)}
+                    </Choice>
+                  ))}
+                  <Choice name={`rooms ${cell}`} checked={together[cell] === "one"} onPick={() => pick(cell, "one")}>
+                    One {one} called that
                   </Choice>
-                  <Choice name={`rooms ${cell}`} checked={together[cell] === "one"} onPick={() => setTogether({ ...together, [cell]: "one" })}>
-                    One room with this name
+                  <Choice name={`rooms ${cell}`} checked={together[cell] === "any"} onPick={() => pick(cell, "any")}>
+                    No {one} in particular, so put it where it is free
                   </Choice>
                 </fieldset>
               ))}
