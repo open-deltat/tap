@@ -236,7 +236,14 @@ const whatChanged = (before: Said, after: Said): string =>
 
 const fewOf = (names: readonly string[]): string => `${names.slice(0, 10).join(", ")}${names.length > 10 ? " and more" : ""}`;
 
-const rememberFree =({ id, wholeDay, choice, when, what, in: room, note }: FreeLine): ImportRecord["free"][number] => ({ id, wholeDay, choice, line: { when, what, in: room, note } });
+/** The same for the same old calendar with the same answers. Of a link only the address is in it, not what it gives. */
+const printOf = (answers: unknown, source: Source | null): string =>
+  createHash("sha256")
+    .update(JSON.stringify([answers, source?.kind === "link" ? source.url : null, source?.kind === "given" ? source.table : null]))
+    .update(source?.kind === "file" ? source.bytes : "")
+    .digest("hex");
+
+const rememberFree = ({ id, wholeDay, choice, when, what, in: room, note }: FreeLine): ImportRecord["free"][number] => ({ id, wholeDay, choice, line: { when, what, in: room, note } });
 
 export function createImportService(deps: ImportDeps): ImportService {
   const now = deps.now ?? Date.now;
@@ -497,10 +504,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (input.source.kind === "file" && summary.kind === "table" && input.choices.notInTable === undefined) return fail(NOT_SAID);
     const link = input.source.kind === "link" ? input.source.url : null;
 
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify([input.choices, link, input.source.kind === "given" ? input.source.table : null]))
-      .update(input.source.kind === "file" ? input.source.bytes : "")
-      .digest("hex");
+    const fingerprint = printOf(input.choices, input.source);
     const same = allOf(owner).find((r) => r.fingerprint === fingerprint && r.createdAt > now() - SAME_AGAIN_MS);
     if (same) return ok({ import: view(same), summary });
     if ((await storedFor(owner)) + layout.writes > MAX_BOOKINGS) return fail(TOO_MANY);
@@ -848,7 +852,10 @@ export function createImportService(deps: ImportDeps): ImportService {
 
   async function switchOver(owner: string, importId: string, yes: Yes): Promise<Outcome<Switched>> {
     const known = mine(owner, importId);
-    if (known?.saidYesTo === yes.seen && !isWaiting(known)) return ok({ switched: true, import: view(known) });
+    const { source, ...answers } = yes;
+    const thisYes = printOf(answers, source);
+    // Only with the same old calendar: a newer one can have bookings that are not here yet. What a link gives now, only reading it tells.
+    if (known?.saidYesTo === thisYes && !isWaiting(known) && source?.kind !== "link") return ok({ switched: true, import: view(known) });
     const planned = await planFor(owner, importId, yes);
     if (!planned.ok) return planned;
     const { difference, copies, owed, after } = planned.value;
@@ -869,7 +876,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       return fail(`${lost.length.toLocaleString("en")} ${lost.length === 1 ? "entry of your old calendar is" : "entries of your old calendar are"} neither taken here nor in the list you saw, so nothing opens: ${fewOf(lost.map((e) => `“${nameOf(e)}”, ${sayWhen(e, after.zone)}`))}. Look at the changes once more.`);
     }
     // The yes. Whatever happens from here on, every one of its calendars opens.
-    const yesSaid: ImportRecord = { ...after, doing: "opening", saidYesTo: yes.seen };
+    const yesSaid: ImportRecord = { ...after, doing: "opening", saidYesTo: thisYes };
     deps.imports.put(yesSaid);
     const opened = await openAll(yesSaid).catch((err: unknown) => fail(messageOf(err)));
     if (opened.ok) return ok({ switched: true, import: view(opened.value) });

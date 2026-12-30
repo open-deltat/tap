@@ -27,7 +27,7 @@ const ImportRecord = z.object({
   calendarIds: z.array(z.string()).min(1),
   /** Written before the first of its calendars opens or is deleted, so that a restart in between goes on with the others. */
   doing: z.enum(["opening", "undoing"]).nullable(),
-  /** The differences its owner said yes to last. The same yes again, after an answer that got lost, is done already. */
+  /** What its owner said yes to last: the differences, their answers and the old calendar, as one hash. The same yes again, after an answer that got lost, is done already. */
   saidYesTo: z.string().nullable(),
   zone: z.string(),
   by: z.enum(LABEL_KINDS).nullable(),

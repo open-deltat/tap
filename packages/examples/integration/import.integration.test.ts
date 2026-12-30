@@ -1047,6 +1047,31 @@ describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
     expect(must(await next.service.switchOver(OWNER, made.id, yes))).toMatchObject({ switched: true, import: { open: true } });
   });
 
+  test.each([["not cut off", false], ["cut off after the yes", true]] as const)("an old yes with a newer file, the switch %s: nobody hears that it is done, and the new differences come back", async (_name, isCut) => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    const look: Look = { ...NOTHING_CHANGED, source: fromIcs(tenDays()), nothingChanged: false };
+    const yes = { ...look, seen: must(await s.service.look(OWNER, made.id, look)).seen, notCopied: 0 };
+    if (isCut) {
+      const update = spyOn(s.registry, "updateOwned").mockImplementation(() => {
+        throw new Error("the process is gone");
+      });
+      expect(refusal(await quietly(() => s.service.switchOver(OWNER, made.id, yes)))).toContain("the rest opens by itself");
+      update.mockRestore();
+    } else expect(must(await s.service.switchOver(OWNER, made.id, yes)).switched).toBe(true);
+
+    const newer = { ...yes, source: fromIcs([...tenDays(), { uid: "since", start: at(3, 15), end: at(3, 16), title: "Since" }]) };
+    const answer = must(await s.service.switchOver(OWNER, made.id, newer));
+    if (answer.switched) throw new Error("the newer file was not read");
+    expect(whatIn(answer.difference.added)).toEqual(["Since"]);
+    expect(answer.difference.seen).not.toBe(yes.seen);
+    // The same yes as before is still done already.
+    expect(must(await s.service.switchOver(OWNER, made.id, yes)).switched).toBe(true);
+    expect(must(await s.service.switchOver(OWNER, made.id, { ...newer, seen: answer.difference.seen })).switched).toBe(true);
+    expect(refusal(await s.hold(id, at(3, 15), at(3, 16)))).not.toBeNull();
+  });
+
   test.each([["closed", false], ["open", true]] as const)("while it copies into a calendar that is %s: the next start takes the wide opening away again", async (_name, isOpen) => {
     const s = site();
     const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
