@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { startingPoints } from "@open-deltat/examples/lib/starting-points";
 import { calendarZones } from "@open-deltat/examples/lib/my-calendars";
 import { CreateCalendarArgs } from "@open-deltat/examples/lib/calendars-mcp";
-import { agentMessage, calendarInWords, EXAMPLE_CALENDAR } from "./agent-message";
+import { agentMessage, calendarInWords, createTask, EXAMPLE_CALENDAR } from "./agent-message";
 import { argsOf, EMPTY_DRAFT, nameOf, priceCentsOf, settingsOf, withSettings, zoneFor } from "./draft";
 
 const points = startingPoints();
@@ -56,7 +56,7 @@ describe("the visitor's zone", () => {
 
 describe("the message for an agent", () => {
   test("names the address it was given, and the command with it", () => {
-    const said = agentMessage("https://example.test/mcp", EXAMPLE_CALENDAR);
+    const said = agentMessage("https://example.test/mcp", createTask(EXAMPLE_CALENDAR));
     expect(said).toContain("claude mcp add --transport http deltat https://example.test/mcp");
     expect(said).toContain(EXAMPLE_CALENDAR);
     expect(said).not.toContain("delt.at");

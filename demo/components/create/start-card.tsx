@@ -31,6 +31,18 @@ export function StartCard({ point }: { point: StartingPoint }) {
   );
 }
 
+/** A room from above, as large as what it stands in. */
+export const PlanPicture = ({ plan }: { plan: NonNullable<StartingPoint["plan"]> }) => (
+  <svg viewBox={`0 0 ${plan.width} ${plan.height}`} className="size-full">
+    {plan.marks.map((m, i) => (
+      <rect key={i} x={m.x} y={m.y} width={m.width} height={m.height} rx={0.4} className="fill-dt-line-strong" />
+    ))}
+    {plan.items.map((i) => (
+      <rect key={i.id} x={i.x + 0.1} y={i.y + 0.1} width={i.width - 0.2} height={i.height - 0.2} rx={i.shape === "round" ? i.width / 2 : 0.2} fill="currentColor" />
+    ))}
+  </svg>
+);
+
 function Picture({ point: { id, args, plan } }: { point: StartingPoint }) {
   if (id === "empty") {
     return (
@@ -39,18 +51,7 @@ function Picture({ point: { id, args, plan } }: { point: StartingPoint }) {
       </span>
     );
   }
-  if (plan) {
-    return (
-      <svg viewBox={`0 0 ${plan.width} ${plan.height}`} className="size-full">
-        {plan.marks.map((m, i) => (
-          <rect key={i} x={m.x} y={m.y} width={m.width} height={m.height} rx={0.4} className="fill-dt-line-strong" />
-        ))}
-        {plan.items.map((i) => (
-          <rect key={i.id} x={i.x + 0.1} y={i.y + 0.1} width={i.width - 0.2} height={i.height - 0.2} rx={i.shape === "round" ? i.width / 2 : 0.2} fill="currentColor" />
-        ))}
-      </svg>
-    );
-  }
+  if (plan) return <PlanPicture plan={plan} />;
   const places = args.capacity ?? 1;
   if (places > 1) {
     const across = Math.ceil(Math.sqrt(places * 3));

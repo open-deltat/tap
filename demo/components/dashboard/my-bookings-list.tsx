@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { cancelMyBooking } from "@open-deltat/examples/actions/my-bookings";
+import { ExampleMark } from "@/components/example/example-mark";
 
 // The bookings a signed-in person made, soonest first, each with its way out. Cancelling asks once,
 // because the time is free for anyone else the moment it goes through.
@@ -21,6 +22,7 @@ export interface MyBookingRow {
   withPass: boolean;
   /** What was paid by card, e.g. "€20.00", or null. */
   paid: string | null;
+  example: boolean;
 }
 
 export function MyBookingsList({ bookings }: { bookings: readonly MyBookingRow[] }) {
@@ -64,6 +66,7 @@ function BookingRow({ booking }: { booking: MyBookingRow }) {
             className="block py-1 text-[13px] text-dt-ink-3 underline-offset-4 [overflow-wrap:anywhere] hover:underline"
           >
             {booking.calendarName}
+            {booking.example ? <ExampleMark className="ml-2 align-middle" /> : null}
           </Link>
           {booking.paid ? <p className="text-[13px] tabular-nums text-dt-ink-2">{booking.paid} paid</p> : null}
         </div>

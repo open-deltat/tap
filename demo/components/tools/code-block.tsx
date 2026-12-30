@@ -1,8 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
+
+/** A browser may end a line after the two dashes of a flag, and `--` alone reads as something else. */
+const withWholeFlags = (code: string) =>
+  code.split(" ").map((word, i) => (
+    <Fragment key={i}>
+      {i > 0 ? " " : null}
+      {word.startsWith("--") && !word.includes("\n") ? <span className="whitespace-nowrap">{word}</span> : word}
+    </Fragment>
+  ));
 
 // A dark code fence (the docs' look) with a copy button. The button carries the page's Umami event,
 // because copying the snippet is the main action on the setup pages.
@@ -49,7 +58,7 @@ export function CodeBlock({
       </div>
       {/* Wrapped, not scrolled: a phone reader should not have to swipe sideways through a command. */}
       <pre className="whitespace-pre-wrap break-words p-4 font-mono text-[12.5px] leading-relaxed text-[#e4e4e7]">
-        <code>{code}</code>
+        <code>{withWholeFlags(code)}</code>
       </pre>
     </div>
   );

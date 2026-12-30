@@ -9,6 +9,7 @@ import { AppointmentsView } from "@/components/booking/appointments-view";
 import { NotOpenYet } from "@/components/booking/not-open-yet";
 import { PlaceView } from "@/components/booking/place-view";
 import { SeenElsewhere } from "@/components/booking/seen-elsewhere";
+import { ExampleBar } from "@/components/example/example-bar";
 
 // Calendars people make are never indexed. Their titles are user-supplied text on our
 // domain, so indexing them would make creating calendars worth abusing for links rather than for
@@ -30,12 +31,20 @@ export default async function BookablePage({ params, searchParams }: { params: P
   if (!record) notFound();
   // The link of one table or seat opens the whole place, with that one picked out.
   const place = record.partOf === null ? record : await getPublicBookable(record.partOf);
-  const { name, notOpenYet } = place ?? record;
+  const { name, notOpenYet, example } = place ?? record;
   if (notOpenYet) return <NotOpenYet name={name} />;
-  if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} />;
+  if (isPlace(place)) {
+    return (
+      <>
+        {example ? <ExampleBar id={place.id} /> : null}
+        <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} />
+      </>
+    );
+  }
   const View = VIEWS[record.display];
   return (
     <>
+      {example ? <ExampleBar id={record.id} /> : null}
       <SeenElsewhere seen={seen} priceCents={record.priceCents} currency={record.currency} />
       <View record={record} />
     </>

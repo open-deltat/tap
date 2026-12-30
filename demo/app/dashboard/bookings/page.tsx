@@ -44,6 +44,7 @@ export default async function MyBookingsPage() {
             started: b.started,
             withPass: b.source === "pass",
             paid: b.paid && formatMoney(b.paid.amountCents, b.paid.currency),
+            example: b.example,
           }))}
         />
       )}

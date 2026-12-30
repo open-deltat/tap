@@ -413,7 +413,7 @@ export function setOwnedCalendarListing(
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   if (record.example && input.listing) return { ok: false, error: "This calendar is an example that only you can see, so it cannot be in search." };
-  const listing =input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
+  const listing = input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
   if (!listing.ok) return listing;
   const updated = deps.registry.updateOwned(input.id, input.owner, { listing: listing.value });
   return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };

@@ -8,14 +8,30 @@ import { toWeek, weekInWords } from "@open-deltat/examples/lib/weekly-hours";
 
 export const EXAMPLE_CALENDAR = "“Consultations”, Berlin time, 30-minute slots, weekdays 9 to 5.";
 
-export const agentMessage = (mcpUrl: string, calendar: string): string => `Create a calendar for me on Δt.
+/** What the agent is to do: in a few words, and as steps once it is connected. */
+export interface AgentTask {
+  readonly title: string;
+  readonly steps: readonly string[];
+}
+
+export const createTask = (calendar: string): AgentTask => ({
+  title: "Create a calendar for me on Δt.",
+  steps: [`Create this calendar: ${calendar}`, "Give me its booking link."],
+});
+
+/** For the example business, where there are requests to answer. */
+export const answerTask = (calendar: string): AgentTask => ({
+  title: "Answer the requests on my example calendar on Δt.",
+  steps: [`Show me who is waiting for an answer on “${calendar}”.`, "Say which you would approve and why. Approve or decline only what I tell you to."],
+});
+
+export const agentMessage = (mcpUrl: string, { title, steps }: AgentTask): string => `${title}
 
 1. Connect to the MCP server at ${mcpUrl}, unless that address is connected already. No other server will do, even one called deltat.
 In Claude Code, run: claude mcp add --transport http deltat ${mcpUrl}
 If you cannot add a server yourself, as in Claude Desktop or claude.ai, tell me in one sentence to add that address under Customize, Connectors, Add custom connector.
 2. Only I can sign in, so stop here and tell me how. In Claude Code: type /reload-plugins, then /mcp, pick deltat and sign in, then tell you to go on.
-3. Create this calendar: ${calendar}
-4. Give me its booking link.`;
+${steps.map((step, i) => `${i + 3}. ${step}`).join("\n")}`;
 
 /** The calendar in the form, in words that lead an agent to the same create_calendar call. */
 export function calendarInWords(args: CreateCalendarArgs, { id, plan }: Pick<StartingPoint, "id" | "plan">): string {

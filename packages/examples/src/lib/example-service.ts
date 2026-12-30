@@ -7,7 +7,7 @@ import type { Outcome } from "./bookable-service";
 import { calendarWrites } from "./calendar-writes";
 import { toCreateInput } from "./calendars-mcp";
 import { closeForOnce } from "./closed-times";
-import { EXAMPLE_CALENDARS, EXAMPLE_DAYS, type ExampleCalendar } from "./example-business";
+import { EXAMPLE_CALENDARS, EXAMPLE_DAYS, type ExampleCalendar, type When } from "./example-business";
 import type { MeetingService } from "./meeting-request-service";
 import type { MyCalendarsService } from "./my-calendars";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
@@ -45,6 +45,16 @@ export interface Examples {
 /** When an example calendar goes by itself. */
 export const exampleEnds = ({ createdAt }: Pick<BookableRecord, "createdAt">): number => createdAt + EXAMPLE_DAYS * DAY_MS;
 
+/** Null in the hour the clocks skip. */
+function startOf(opened: number, timeZone: string, { inDays, at }: When): number | null {
+  const { toDate: day } = dateRangeInZone(opened, timeZone, inDays);
+  const [span] = expandRecurrence({ daysOfWeek: DAYS, startTime: at, endTime: "24:00", fromDate: day, toDate: day, timeZone });
+  return span?.start ?? null;
+}
+
+/** When something in the example is, however long ago it was opened. */
+export const exampleTime = ({ createdAt, timezone }: Pick<BookableRecord, "createdAt" | "timezone">, when: When): number | null => startOf(createdAt, timezone, when);
+
 export function createExamples(deps: ExampleDeps): Examples {
   const { dt, registry, details, calendars, meetings } = deps;
   const now = deps.now ?? Date.now;
@@ -52,19 +62,17 @@ export function createExamples(deps: ExampleDeps): Examples {
   /** One thing at a time for one person: a second press waits and finds what the first one made. */
   const alone = <T>(owner: string, work: () => Promise<T>) => calendarWrites(`example of ${owner}`, work);
 
-  /** The time that begins `inDays` days from today at `at`. Null in the hour the clocks skip. */
-  const timeOn = ({ timezone, slotMinutes }: BookableRecord, inDays: number, at: string): Slot | null => {
-    const { toDate: day } = dateRangeInZone(now(), timezone, inDays);
-    const [span] = expandRecurrence({ daysOfWeek: DAYS, startTime: at, endTime: "24:00", fromDate: day, toDate: day, timeZone: timezone });
-    return span ? { start: span.start, end: span.start + slotMinutes * 60_000 } : null;
+  const timeOn = ({ timezone, slotMinutes }: BookableRecord, when: When): Slot | null => {
+    const start = startOf(now(), timezone, when);
+    return start === null ? null : { start, end: start + slotMinutes * 60_000 };
   };
 
   async function fill(owner: string, record: BookableRecord, { bookings, requests, closed }: ExampleCalendar): Promise<void> {
     const byName = new Map(record.floor?.items.map((i) => [i.name, i.id]));
     const idsOf = (names: readonly string[]) => names.flatMap((name) => byName.get(name) ?? []);
 
-    const booked = bookings.flatMap(({ inDays, at, guest, tables }) => {
-      const time = timeOn(record, inDays, at);
+    const booked = bookings.flatMap(({ guest, tables, ...when }) => {
+      const time = timeOn(record, when);
       const label = opaqueRef();
       const ids = tables ? idsOf(tables) : [record.id];
       return time ? ids.map((resourceId) => ({ id: ulid(), resourceId, ...time, label, guest })) : [];
@@ -83,8 +91,8 @@ export function createExamples(deps: ExampleDeps): Examples {
       }))
     );
 
-    for (const { inDays, at, guest, note, approved } of requests) {
-      const time = timeOn(record, inDays, at);
+    for (const { guest, note, approved, ...when } of requests) {
+      const time = timeOn(record, when);
       const request = time && meetings.madeUp({ calendarId: record.id, owner, name: guest, note, ...time });
       if (!request || !approved) continue;
       const answered = await meetings.approve({ requestId: request.id, owner });

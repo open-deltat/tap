@@ -13,8 +13,8 @@ import { dateRangeInZone } from "../src/examples/builder/schedule";
 import { commitHold, holdSlot } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { openCancelling } from "../src/lib/cancelling";
-import { EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../src/lib/example-business";
-import { createExamples } from "../src/lib/example-service";
+import { CLOSED_EVENING, EXAMPLE_CALENDARS, EXAMPLE_DAYS, LARGE_PARTY } from "../src/lib/example-business";
+import { createExamples, exampleTime } from "../src/lib/example-service";
 import { noGuestMail } from "../src/lib/guest-mail";
 import { createStillTaken } from "../src/lib/import/still-taken";
 import { createMeetingService } from "../src/lib/meeting-request-service";
@@ -102,13 +102,17 @@ describe.skipIf(!enabled)("the made-up business on a live deltat", () => {
     const s = openSite();
     const owner = person();
     const { id } = must(await s.examples.open(owner, "Europe/Berlin"));
-    const { record, bookings } = await s.calendar(owner, "Bella Cucina");
+    const { record, bookings, closed } = await s.calendar(owner, "Bella Cucina");
     expect(record.id).toBe(id);
     expect(bookings.some((b) => b.alongWith.length > 0)).toBe(true);
     const day = (n: number) => dateRangeInZone(Date.now(), record.timezone, n).toDate;
     const broken = the(record.floor?.items.find((i) => i.name === "D1")).id;
     expect((await readPlaceDay(s.booking, id, day(1))).flatMap((t) => t.free)).not.toContain(broken);
-    expect(await readPlaceDay(s.booking, id, day(3))).toHaveLength(3);
+    expect(await readPlaceDay(s.booking, id, day(1))).toHaveLength(3);
+    // Where the dashboard points to: the party is on that time, and nobody new can come on the other.
+    const [party, closedEvening] = [the(exampleTime(record, LARGE_PARTY)), the(exampleTime(record, CLOSED_EVENING))];
+    expect(bookings.some((b) => b.start === party && b.alongWith.length > 0)).toBe(true);
+    expect(closed.some((c) => c.resourceId === id && c.start <= closedEvening && closedEvening < c.end)).toBe(true);
     // Its own account has one booking there, to see and cancel under Your bookings.
     expect((await s.details.forAccount(owner)).map((d) => d.name)).toEqual(["You"]);
   });

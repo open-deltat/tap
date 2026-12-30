@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Armchair, ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
+import { Armchair, ArrowLeft, ArrowUpRight, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
+import { Button } from "@open-deltat/examples/components/ui/button";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { myImports } from "@open-deltat/examples/actions/my-imports";
@@ -28,6 +29,9 @@ import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
 import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
+import { ExampleInSearch } from "@/components/example/example-in-search";
+import { ExampleMark } from "@/components/example/example-mark";
+import { RemoveExample } from "@/components/example/remove-example";
 
 export const metadata = { title: "Manage calendar" };
 
@@ -36,10 +40,11 @@ export default async function ManageCalendarPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ new?: string; tab?: string }>;
+  searchParams: Promise<{ new?: string; tab?: string; at?: string }>;
 }) {
   const { id } = await params;
-  const { new: justMade, tab } = await searchParams;
+  const { new: justMade, tab, at } = await searchParams;
+  const time = Date.parse(String(at));
   const result = await getCalendar(id);
   if (!result.ok) notFound();
   const { record, holds, closed } = result.value;
@@ -53,7 +58,7 @@ export default async function ManageCalendarPage({
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
-  const opened = tab === "settings" || (tab === "floor" && drawable) ? tab : null;
+  const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) ? tab : null;
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -66,6 +71,7 @@ export default async function ManageCalendarPage({
         <div className="flex flex-col gap-3">
           <RenameField id={id} initialName={record.name} />
           <div className="flex flex-wrap items-center gap-2">
+            {record.example ? <ExampleMark /> : null}
             <Badge variant="secondary" className="gap-1.5">
               <CalendarClock className="size-3" /> {record.slotMinutes}-min slots
             </Badge>
@@ -76,7 +82,13 @@ export default async function ManageCalendarPage({
               <Globe className="size-3" /> {record.timezone}
             </Badge>
           </div>
-          {justMade === undefined ? (
+          {record.example ? (
+            <Button asChild variant="outline" className="h-11 self-start rounded-full px-5 sm:h-10">
+              <Link href={`/b/${id}`}>
+                See what guests see <ArrowUpRight />
+              </Link>
+            </Button>
+          ) : justMade === undefined ? (
             <ShareLinks path={`/b/${id}`} />
           ) : (
             <CalendarReady
@@ -128,11 +140,18 @@ export default async function ManageCalendarPage({
 
         <TabsContent value="bookings" className="pt-2">
           {isPlace(record) ? (
-            <PlaceBookings place={record} initialBookings={bookings} initialHolds={holds} initialClosed={closed} mailOn={guestMail.on} />
+            <PlaceBookings
+              place={record}
+              initialBookings={bookings}
+              initialHolds={holds}
+              initialClosed={closed}
+              initialTime={Number.isNaN(time) ? null : time}
+              mailOn={guestMail.on}
+            />
           ) : (
             <LiveSchedule
               calendarId={id}
-              open={record.notOpenYet === null}
+              opens={record.example ? "example" : record.notOpenYet ? "later" : "open"}
               timezone={record.timezone}
               week={record.week}
               initialBookings={bookings}
@@ -169,11 +188,27 @@ export default async function ManageCalendarPage({
             <h3 className="text-sm font-medium">Who can book</h3>
             <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
           </div>
-          <div className="flex flex-col gap-2 border-t pt-6">
-            <h3 className="text-sm font-medium">Search</h3>
-            <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} open={!record.notOpenYet} />
-          </div>
-          {seller === "unavailable" ? null : (
+          {record.example ? (
+            <div id="search" className="flex scroll-mt-20 flex-col gap-3 border-t pt-6">
+              <h3 className="text-sm font-medium">How people would find it in search</h3>
+              <ExampleInSearch record={record} />
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Search</h3>
+              <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} open={!record.notOpenYet} />
+            </div>
+          )}
+          {record.example ? (
+            price === null ? null : (
+              <div id="payments" className="flex scroll-mt-20 flex-col gap-2 border-t pt-6">
+                <h3 className="text-sm font-medium">Card payments</h3>
+                <p className="max-w-prose text-sm text-pretty">
+                  Guests would pay {price} by card when they book, and get all of it back if they cancel before it starts.
+                </p>
+              </div>
+            )
+          ) : seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
               <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
@@ -189,14 +224,20 @@ export default async function ManageCalendarPage({
             Edit the name inline in the header above. The time zone ({record.timezone}) was set when the
             calendar was created and stays.
           </p>
-          <div className="flex flex-col gap-2 border-t pt-6">
-            <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
-            <p className="text-muted-foreground text-xs">
-              Removes the calendar and every booking on it. This cannot be undone.
-              {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
-            </p>
-            <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
-          </div>
+          {record.example ? (
+            <div className="border-t pt-6">
+              <RemoveExample />
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
+              <p className="text-muted-foreground text-xs">
+                Removes the calendar and every booking on it. This cannot be undone.
+                {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
+              </p>
+              <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
+            </div>
+          )}
         </TabsContent>
       </Tabs>
     </main>

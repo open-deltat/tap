@@ -14,6 +14,7 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { examples } from "@open-deltat/examples/lib/examples-live";
 import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
@@ -368,6 +369,10 @@ async function sweepDetails(): Promise<void> {
 }
 void sweepDetails();
 setInterval(() => void sweepDetails(), ROLL_EVERY_MS);
+
+const removeOldExamples = () => examples.removeOld().catch((err: unknown) => console.error(`old examples were not removed: ${String(err)}`));
+void removeOldExamples();
+setInterval(() => void removeOldExamples(), ROLL_EVERY_MS);
 
 // Payments that a closed tab, a lost reply or a restart left halfway, and refunds after a cancel. One
 // run after the other: the next is planned only once this one is done.

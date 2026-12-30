@@ -12,7 +12,7 @@ import { formatPrice } from "@/components/booking/price";
 import { useOwnZone } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
 import { AgentMessage } from "./agent-message-block";
-import { calendarInWords, EXAMPLE_CALENDAR } from "./agent-message";
+import { calendarInWords, createTask, EXAMPLE_CALENDAR } from "./agent-message";
 import { BookingPreview } from "./booking-preview";
 import { argsOf, EMPTY_DRAFT, nameOf, priceCentsOf, settingsOf, withSettings, zoneFor, type Settings } from "./draft";
 import { forgetDraft, saveDraft, useDraft } from "./saved-draft";
@@ -299,7 +299,7 @@ export function CreateCalendar({
       <AgentMessage
         folded
         mcpUrl={mcpUrl}
-        calendar={draft === EMPTY_DRAFT && !params.has("from") ? EXAMPLE_CALENDAR : calendarInWords(argsOf(draft, point, zone), point)}
+        task={createTask(draft === EMPTY_DRAFT && !params.has("from") ? EXAMPLE_CALENDAR : calendarInWords(argsOf(draft, point, zone), point))}
       />
     </div>
   );

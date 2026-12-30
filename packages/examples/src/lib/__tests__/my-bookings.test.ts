@@ -58,7 +58,7 @@ describe("seeing your bookings", () => {
     const list = await listMyBookings(deps, ANNA);
     expect(list).toEqual({
       ok: true,
-      value: [{ id: "b", calendarId: "court", calendarName: "Court 1", timezone: "UTC", start: T, end: T + 60 * MIN, started: false, source: "web", paid: null }],
+      value: [{ id: "b", calendarId: "court", calendarName: "Court 1", timezone: "UTC", start: T, end: T + 60 * MIN, started: false, source: "web", paid: null, example: false }],
     });
     expect(JSON.stringify(list)).not.toContain("issuer.test");
   });
