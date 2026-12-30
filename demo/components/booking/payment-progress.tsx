@@ -7,12 +7,12 @@ import { CalendarCheck, CreditCard, Loader2, Undo2 } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { viewPayment } from "@open-deltat/examples/actions/payments";
 import { releasePublicHold } from "@open-deltat/examples/actions/public-booking";
+import { cancelInWords } from "@open-deltat/examples/lib/booking-rules";
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { PurchaseStatus, PurchaseView } from "@open-deltat/examples/lib/purchase-service";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocale } from "@/lib/use-locale";
-import { AddToCalendar } from "./booked-next";
-import { spanLabel } from "./request-status";
+import { AddToCalendar } from "./booked-next";import { spanLabel } from "./request-status";
 
 // How one payment stands. It asks again while anything can still change, so coming back from Stripe
 // ends at "Booked and paid" without a click.
@@ -104,7 +104,7 @@ export function PaymentProgress({
         ) : status.kind === "paid" ? (
           <>
             <Heading icon={<CalendarCheck />} title="Booked and paid">
-              Cancel before it starts and you get everything back.
+              {cancelInWords(view.cancel, true)}
             </Heading>
             <Facts view={view} calendar={calendar} money={money} />
             <div className="flex flex-col gap-2">

@@ -332,8 +332,8 @@ server.listen(port, () => {
   console.log(`> Ready on http://localhost:${port}`);
 });
 
-// A save writes open hours HORIZON_DAYS ahead and nothing else does, so a calendar nobody re-saves
-// would stop taking bookings two months on. This rewrites every calendar's window from its stored
+// A save writes open hours only as far as the calendar's own rules reach and nothing else does, so a
+// calendar nobody re-saves would stop taking bookings once that has passed. This rewrites every calendar's window from its stored
 // pattern: once now (each deploy restarts the clock on a missed day) and then daily. A missed run
 // costs nothing while the window still has weeks left.
 const ROLL_EVERY_MS = 86_400_000;

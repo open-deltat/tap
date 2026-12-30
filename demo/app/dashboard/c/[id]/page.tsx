@@ -17,8 +17,7 @@ import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
 import { liveBooking } from "@/components/dashboard/live-booking";
 import { LiveSchedule } from "@/components/dashboard/live-schedule";
 import { ShareLinks } from "@/components/dashboard/share-links";
-import { BookingAccess } from "@/components/dashboard/booking-access";
-import { BookingMode } from "@/components/dashboard/booking-mode";
+import { BookingRulesForm } from "@/components/dashboard/booking-rules-form";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
@@ -35,7 +34,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const [inbox, seller] = await Promise.all([calendarMeetingRequests(id), mySellerState()]);
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
-  const showRequests = record.bookingMode === "request" || requests.length > 0;
+  const showRequests = record.bookingMode !== "instant" || requests.length > 0;
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
@@ -66,7 +65,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
       </div>
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
+      <Tabs defaultValue={record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings"}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -129,14 +128,11 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           />
         </TabsContent>
 
-        <TabsContent value="settings" className="flex flex-col gap-6 pt-2">
-          <div className="flex flex-col gap-2">
-            <h3 className="text-sm font-medium">How visitors book</h3>
-            <BookingMode id={id} initial={record.bookingMode} />
-          </div>
-          <div className="flex flex-col gap-2 border-t pt-6">
-            <h3 className="text-sm font-medium">Who can book</h3>
-            <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
+        {/* Kept like the plan, so that half-written questions are not lost. */}
+        <TabsContent value="settings" forceMount className="flex flex-col gap-6 pt-2 data-[state=inactive]:hidden">
+          <div className="flex flex-col gap-5">
+            <h2 className="text-lg font-semibold tracking-tight">Booking rules</h2>
+            <BookingRulesForm record={record} />
           </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Search</h3>
@@ -145,7 +141,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           {seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
-              <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
+              <CardPayments calendarId={id} state={seller} price={price} mode={record.bookingMode} />
             </div>
           )}
           <p className="text-muted-foreground border-t pt-6 text-sm">

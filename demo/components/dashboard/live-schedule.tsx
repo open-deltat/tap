@@ -17,6 +17,7 @@ import {
 } from "@open-deltat/examples/components/labeled-timeline";
 import type { WeekHours } from "@open-deltat/examples/builder";
 import { ChevronLeft, ChevronRight, Radio } from "lucide-react";
+import { Answers } from "@/components/answers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { pickerDateOf } from "@/components/booking/open-days";
@@ -353,12 +354,13 @@ export function LiveSchedule({
           {view.bookings.length > 0 ? (
             <ul aria-label={`Bookings on ${dayLabel}`} className="divide-y divide-dt-line border-y border-dt-line text-sm">
               {view.bookings.map((b) => (
-                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
                   <div className="min-w-0 [overflow-wrap:anywhere]">
                     <p className="font-medium tabular-nums text-dt-ink">
                       {timeOnly(b.start)} to {timeOnly(b.end)}
                     </p>
                     <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                    <Answers answers={b.answers} />
                   </div>
                   <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
                 </li>

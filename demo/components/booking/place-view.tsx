@@ -7,7 +7,7 @@ import { readVisitor } from "./visitor";
 // The public booking page of a calendar with a floor plan: a time, and the room as it is with what
 // is free then.
 export async function PlaceView({ place, pickedId }: { place: Place; pickedId: string | null }) {
-  const visitor = await readVisitor();
+  const visitor = await readVisitor(place.id);
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-8 sm:px-6 sm:py-10">
       <AmbientBackground />

@@ -3,6 +3,7 @@
 // "use client" file cannot be called on the server.
 
 import type { BookingWithWho } from "@open-deltat/examples/lib/booking-details";
+import type { Answer } from "@open-deltat/examples/lib/booking-questions";
 
 export interface LiveBooking {
   id: string;
@@ -13,6 +14,7 @@ export interface LiveBooking {
   /** Who booked, from booking-details (never the kernel); null when no one is on record. */
   name: string | null;
   email: string | null;
+  answers: readonly Answer[];
   /** Nobody hears by email that it is cancelled, although there is an address. */
   guestUntold: boolean;
   /** The other tables or seats booked in one go with it. Cancelling one cancels them all. */
@@ -27,6 +29,7 @@ export const liveBooking = (b: BookingWithWho): LiveBooking => ({
   end: b.end,
   name: b.who?.name ?? null,
   email: b.who?.email ?? null,
+  answers: b.who?.answers ?? [],
   guestUntold: b.who?.guestUntold ?? false,
   alongWith: b.alongWith,
 });
