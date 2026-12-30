@@ -148,7 +148,7 @@ await db.rules.create([{ resourceId: seat12.id, start: 1719216000000, end: 17192
 async replaceOpenHours(resourceId: string, segments: { start: number; end: number }[]): Promise<Rule[]>
 ```
 
-Swap a resource's open hours for a new set. It creates the new rules first, then deletes the old ones, so a failure partway through never leaves the resource with no schedule at all. Blackouts and bookings are left alone. This is the "save my weekly hours" move.
+Swap a resource's open hours for a new set, and get back the rules it then has. Only the difference is written: hours that stay keep their rules. It creates the new rules first, then deletes the old ones, so a failure partway through never leaves the resource with no schedule at all. Blackouts and bookings are left alone. This is the "save my weekly hours" move.
 
 ```ts
 await db.rules.replaceOpenHours(seat12.id, [{ start: 1719216000000, end: 1719244800000 }]);
