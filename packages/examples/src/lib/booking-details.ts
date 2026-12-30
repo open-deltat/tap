@@ -9,9 +9,11 @@ import { storedRows } from "./stored-rows";
  * opaque reference (`opaqueRef`), never a person's name, so the WAL holds nothing to erase. These
  * rows are the one place the person is written.
  *
- * - Write order: the kernel booking first (it can refuse), then this row. A row whose booking the
- *   kernel no longer has (cancelled, collected, or never landed) is hidden on read, because readers
- *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
+ * - Write order: this row first, then the kernel booking under the same id, so no booking is ever
+ *   without its person (book-held.ts). A row whose booking the kernel does not have (cancelled,
+ *   collected, or never landed) is hidden on read, because readers join from the kernel's bookings,
+ *   and is removed by `sweep` (start-up and daily, demo/server.ts). A payment has the person in its
+ *   own row, and writes this one before it says that the time is booked (purchase-service.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
  *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent

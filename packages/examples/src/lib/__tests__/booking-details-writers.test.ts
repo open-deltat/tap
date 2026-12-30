@@ -80,23 +80,23 @@ describe("the public booking page", () => {
     });
   });
 
-  test("the details are written after the kernel booking, and not at all when the kernel refuses", async () => {
-    const seenAtPut: boolean[] = [];
+  test("the details are written before the kernel booking, and gone again when the kernel refuses", async () => {
+    const bookedAtPut: number[] = [];
     const meetings = setupMeetings({ mode: "instant" });
     const spy: BookingDetailsStore = {
       ...meetings.details,
-      put: async (d) => {
-        seenAtPut.push(meetings.state.bookings.some((b) => b.id === d.bookingId));
-        return meetings.details.put(d);
+      put: async (...d) => {
+        bookedAtPut.push(meetings.state.bookings.length);
+        return meetings.details.put(...d);
       },
     };
     const deps = { ...meetings, details: spy };
     expect((await commitHold(deps, "cal1", await holdAt(deps, T), "Wendy Web", null, ANNA)).ok).toBe(true);
-    expect(seenAtPut).toEqual([true]);
+    expect(bookedAtPut).toEqual([0]);
 
     meetings.state.commitFails = true;
     expect((await commitHold(deps, "cal1", await holdAt(deps, T + 60 * MIN), "Wendy Web", null, ANNA)).ok).toBe(false);
-    expect(seenAtPut).toEqual([true]);
+    expect((await deps.details.forAccount(ANNA)).map((d) => d.bookingId)).toEqual(meetings.state.bookings.map((b) => b.id));
   });
 
   test("an email that is not one is refused before anything is booked", async () => {

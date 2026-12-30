@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { written } from "./book-held";
 import { listFile, type StoreFile } from "./move-files";
 import { sharedRows } from "./shared-rows";
 
@@ -42,12 +43,16 @@ export interface OpenHolds {
    * Record a hold about to be placed. Counting and recording are one step, so any number of requests
    * at once still end at the limit. A group is one hold, and `place` bounds how much of one place an
    * account has in all its holds. `mine` is all the account holds now, this one included, and `freeAt`
-   * when its earliest hold runs out.
+   * when its earliest hold runs out. `not_written`: the disk is full, so who books could not be written
+   * down either (book-held.ts), and there is no use in holding a time.
    */
   open(
     hold: OpenHold,
     place?: { readonly ids: readonly string[]; readonly most: number }
-  ): { readonly ok: true; readonly mine: readonly OpenHold[] } | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number };
+  ):
+    | { readonly ok: true; readonly mine: readonly OpenHold[] }
+    | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number }
+    | { readonly ok: false; readonly why: "not_written" };
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
   close(holdId: string): void;
@@ -62,17 +67,6 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
     return success ? [[id, data]] : [];
   })));
 
-  // A write that fails (a full disk) is not the caller's problem: what counts is in memory, and the disk
-  // only spares people a restart. Thrown from `close`, it would tell somebody whose booking went through
-  // that it had not.
-  const change: typeof rows.change = (put, remove) => {
-    try {
-      rows.change(put, remove);
-    } catch (err) {
-      console.error("open holds could not be written:", err);
-      rows.remember(put, remove);
-    }
-  };
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
 
   return {
@@ -83,7 +77,7 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
       if (mine.length >= MAX_OPEN_HOLDS) return { ok: false, why: "holds", freeAt };
       const there = place && [hold, ...mine].flatMap((h) => [h, ...h.more]).filter((h) => place.ids.includes(h.calendarId));
       if (place && there && there.length > place.most) return { ok: false, why: "place", freeAt };
-      change([[hold.holdId, hold]], over);
+      if (written("A hold", () => rows.change([[hold.holdId, hold]], over)) === "not_written") return { ok: false, why: "not_written" };
       return { ok: true, mine: [hold, ...mine] };
     },
     get(holdId) {
@@ -91,7 +85,10 @@ export function openOpenHolds(path: string, opts?: { now?: () => number }): Open
       return hold && live(hold) ? hold : undefined;
     },
     close(holdId) {
-      if (rows.now().has(holdId)) change([], [holdId]);
+      if (!rows.now().has(holdId)) return;
+      // Forgotten in memory where the disk is full. Thrown, it would tell somebody whose booking went
+      // through that it had not.
+      if (written("The end of a hold", () => rows.change([], [holdId])) === "not_written") rows.remember([], [holdId]);
     },
   };
 }

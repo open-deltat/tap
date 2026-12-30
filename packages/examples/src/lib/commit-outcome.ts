@@ -32,6 +32,8 @@ export interface CommitTarget {
    * `opaqueRef`), never a person's name. Its uniqueness is how the read-back recognises the booking.
    */
   readonly label: string;
+  /** The booking's id, for a caller who has written it down already. */
+  readonly bookingId?: string;
   /** Booked in the same step or not at all, for the same time and under the same label. */
   readonly more?: readonly HeldTogether[];
 }
@@ -99,11 +101,10 @@ async function settleUnclearCommit(dt: CommitCalls, target: CommitTarget): Promi
  * after an unclear failure the hold has already been released. Never throws.
  */
 export async function commitAndConfirm(dt: CommitCalls, target: CommitTarget): Promise<CommitOutcome> {
-  const { holdId, label, more = [] } = target;
-  const bookingId = ulid();
+  const { holdId, label, bookingId = ulid(), more = [] } = target;
   const commit =
     more.length === 0
-      ? dt.holds.commit(holdId, { label })
+      ? dt.holds.commit(holdId, { label, bookingId })
       : dt.holds.commitMany([holdId, ...more.map((m) => m.holdId)], { label, bookingIds: [bookingId, ...more.map((m) => m.bookingId)] }).then(() => ({ bookingId }));
   const answered = await commit.then(
     ({ bookingId }): CommitOutcome => ({ kind: "booked", bookingId }),

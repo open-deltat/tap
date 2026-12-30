@@ -461,7 +461,7 @@ describe("what is on the disk", () => {
     const { payments, purchases } = f.server();
     const holdId = await f.hold(payments);
     await withFullDisk(f.purchasesPath, async () => {
-      for (const _ of [1, 2]) await expect(f.start(payments, holdId)).rejects.toThrow();
+      for (const _ of [1, 2]) expect(await f.start(payments, holdId)).toEqual({ ok: false, error: expect.stringContaining("Nothing was charged") });
       expect(purchases.get(holdId)).toBeUndefined();
       expect(f.cards.checkouts.size).toBe(0);
     });

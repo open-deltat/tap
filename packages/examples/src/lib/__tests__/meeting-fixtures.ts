@@ -165,8 +165,8 @@ export function fakeDeltaT() {
         return { id, expiresAt: h.expiresAt };
       },
       placeMany: async (many: { id?: string; resourceId: string; start: number; end: number; expiresAt: number }[]) => Promise.all(many.map((h) => dt.holds.place(h))),
-      commit: async (holdId: string, opts?: { label?: string }) => {
-        const [bookingId = ""] = (await dt.holds.commitMany([holdId], opts)).bookingIds;
+      commit: async (holdId: string, opts?: { label?: string; bookingId?: string }) => {
+        const [bookingId = ""] = (await dt.holds.commitMany([holdId], { label: opts?.label, ...(opts?.bookingId && { bookingIds: [opts.bookingId] }) })).bookingIds;
         return { bookingId, holdId };
       },
       commitMany: async (holdIds: string[], opts?: { label?: string; bookingIds?: string[] }) => {

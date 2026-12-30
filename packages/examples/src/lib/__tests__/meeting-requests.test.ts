@@ -141,10 +141,10 @@ describe("the owner's answer", () => {
     const asked = await ask();
     if (!asked.ok) throw new Error(asked.error);
     const approved = await service.approve({ requestId: asked.value.id, owner: OWNER });
-    expect(approved).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: "booking1" } } });
+    expect(approved).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: state.bookings[0]?.id } } });
     // The kernel booking holds time only; the requester's name is in booking-details.
-    expect(state.bookings.map((b) => b.id)).toEqual(["booking1"]);
-    expect(await details.get("booking1")).toMatchObject({ name: "Anna Example", source: "meeting_request" });
+    expect(state.bookings).toHaveLength(1);
+    expect(await details.get(state.bookings[0]?.id ?? "")).toMatchObject({ name: "Anna Example", source: "meeting_request" });
     expect((await service.approve({ requestId: asked.value.id, owner: OWNER })).ok).toBe(false);
   });
 
@@ -186,7 +186,7 @@ describe("the owner's answer", () => {
     const asked = await ask();
     if (!asked.ok) throw new Error(asked.error);
     state.commitReplyLost = true;
-    expect(await service.approve({ requestId: asked.value.id, owner: OWNER })).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: "booking1" } } });
+    expect(await service.approve({ requestId: asked.value.id, owner: OWNER })).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: state.bookings[0]?.id } } });
     state.commitReplyLost = false;
     expect((await service.approve({ requestId: asked.value.id, owner: OWNER })).ok).toBe(false);
     expect(state.bookings).toHaveLength(1);

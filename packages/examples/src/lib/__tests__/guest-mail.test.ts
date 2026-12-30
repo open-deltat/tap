@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { commitHold, holdSlot } from "../bookable-service";
 import { openGuestMail, type GuestNote } from "../guest-mail";
@@ -6,7 +6,9 @@ import type { Mail, SendOutcome } from "../mail-server";
 import { cancelOwnedBooking } from "../owned-calendar-service";
 import { textOnDisk } from "./database-fixtures";
 import { ANNA, MIN, OWNER, T, annaContact, setupMeetings, tmpPath } from "./meeting-fixtures";
-import { dieEverywhere, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // What a guest hears, and what they never hear twice or wrongly.
 

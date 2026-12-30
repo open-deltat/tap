@@ -3,9 +3,10 @@ import { counterOffer, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
+import { NOT_BOOKED_UNSAVED, NOT_HELD_UNSAVED, bookHeld } from "./book-held";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { takenAway } from "./closing";
-import { commitAndConfirm, releaseForSure } from "./commit-outcome";
+import { releaseForSure } from "./commit-outcome";
 import { MAX_TOGETHER, mostHeldAt } from "./floor-plan";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
@@ -264,6 +265,7 @@ export async function holdTogether(
   const most = mostHeldAt(onPlan?.length ?? 0);
   const opened = deps.openHolds.open(hold, onPlan ? { ids: onPlan, most } : undefined);
   if (!opened.ok) {
+    if (opened.why === "not_written") return NOT_HELD_UNSAVED;
     const minutes = Math.max(1, Math.ceil((opened.freeAt - Date.now()) / 60_000));
     const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
     const error =
@@ -398,8 +400,8 @@ export interface Booked {
 /**
  * Book all that was held together, or nothing, for the person who held it. The kernel gets an opaque
  * label and nothing about the person (NOT-02, GAP-02); their name, email and account go to
- * booking-details, written after the kernel booking so a refused commit leaves no row. The messages to
- * them and to the owner are written down before it (guest-mail.ts); `mailed` says whether they get one.
+ * booking-details, written before the kernel booking (book-held.ts). So are the messages to them and to
+ * the owner (guest-mail.ts); `mailed` says whether they get one.
  */
 export async function commitHold(
   deps: HoldDeps & { payments: PaidCalendars; mail: GuestNotes },
@@ -425,7 +427,10 @@ export async function commitHold(
     owner: tellOwner(deps.registry.ownerOf(id), { account: hold.account, name, email: mail }),
   });
   try {
-    const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
+    const guestUntold = hold.account !== null && hold.account === about.calendarOwner && !message.willSend;
+    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now(), guestUntold } as const;
+    const outcome = await bookHeld(deps, { resourceId: id, holdId, start, end, label, more }, who);
+    if (outcome.kind === "not_written") return NOT_BOOKED_UNSAVED;
     if (outcome.kind === "unknown") {
       // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
       return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
@@ -433,10 +438,6 @@ export async function commitHold(
     deps.openHolds.close(holdId);
     if (outcome.kind === "not_booked") return HOLD_GONE;
     const { bookingId } = outcome;
-    // A failed write loses the person on the owner's side, never the booking they were told about.
-    const guestUntold = hold.account !== null && hold.account === about.calendarOwner && !message.willSend;
-    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now(), guestUntold } as const;
-    await deps.details.put(...[{ bookingId, calendarId: id }, ...more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }))).catch(() => {});
     return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title: about.title, mailed: message.willSend } };
   } finally {
     message.done();

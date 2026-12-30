@@ -152,15 +152,15 @@ describe("booking with a pass", () => {
     const keep = must(await passes.hold({ token, caller: GUEST, start: T }));
     const spare = must(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN }));
     const booked = must(await passes.book({ token, caller: GUEST, holdId: keep.holdId, bookedBy: "Anna from Acme", note: "Intro call" }));
-    expect(booked).toMatchObject({ bookingId: "booking1", start: T, end: T + 30 * MIN, usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, start: T, end: T + 30 * MIN, usesLeft: 0 });
     // The kernel booking holds time only; the name is in booking-details.
-    expect(state.bookings.map((b) => b.id)).toEqual(["booking1"]);
-    expect(await details.get("booking1")).toMatchObject({ name: "Anna from Acme", note: "Intro call", source: "pass" });
+    expect(state.bookings).toHaveLength(1);
+    expect(await details.get(booked.bookingId)).toMatchObject({ name: "Anna from Acme", note: "Intro call", source: "pass" });
     expect(state.released).toEqual([spare.holdId]); // the other hold goes back the moment the pass is spent
 
     expect(await passes.findTimes({ token, caller: GUEST })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(must(await passes.list({ owner: OWNER }))).toEqual([
-      expect.objectContaining({ id: pass.id, status: "spent", usesLeft: 0, bookings: [{ bookingId: "booking1", start: T, end: T + 30 * MIN, bookedBy: "Anna from Acme", note: "Intro call" }] }),
+      expect.objectContaining({ id: pass.id, status: "spent", usesLeft: 0, bookings: [{ bookingId: state.bookings[0]?.id, start: T, end: T + 30 * MIN, bookedBy: "Anna from Acme", note: "Intro call" }] }),
     ]);
   });
 
@@ -501,12 +501,12 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     state.commitReplyLost = true;
     const booked = must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }));
     state.commitReplyLost = false;
-    expect(booked).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
 
     // Single use: the pass is spent, so it cannot book a second time.
     expect(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(state.bookings).toHaveLength(1);
-    expect(must(await passes.list({ owner: OWNER }))[0]).toMatchObject({ id: pass.id, status: "spent", bookings: [expect.objectContaining({ bookingId: "booking1" })] });
+    expect(must(await passes.list({ owner: OWNER }))[0]).toMatchObject({ id: pass.id, status: "spent", bookings: [expect.objectContaining({ bookingId: state.bookings[0]?.id })] });
     expect(notices).toHaveLength(1);
   });
 
@@ -592,7 +592,7 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     state.commitLandsLate = true;
     const booked = must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }));
     state.commitLandsLate = false;
-    expect(booked).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
     expect(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(state.bookings).toHaveLength(1);
   });
@@ -615,7 +615,7 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     const held = must(await passes.hold({ token, caller: GUEST, start: T }));
     state.commitReplyLost = true;
     state.releaseFails = "gone";
-    expect(must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }))).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }))).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
   });
 
   test("a connection error whose text happens to say 'expired' is not taken for the kernel's refusal", async () => {
