@@ -1,6 +1,7 @@
 import type { QuestionKind } from "@open-deltat/examples/lib/booking-questions";
 import type { BookingMode, BookingRules } from "@open-deltat/examples/lib/booking-rules";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
+import { typedNumber } from "@/lib/typed-number";
 
 // The booking rules as they stand in the owner's form: text in every field, as somebody types it. What
 // is right and what is not, only the schema says (booking-rules.ts changeRules), here and on the server.
@@ -89,9 +90,7 @@ export function draftOf({ bookingMode, requireLoginToBook, rules }: Pick<Bookabl
 }
 
 const isEmpty = (text: string) => text.trim() === "";
-/** An empty field is no number, which the schema then says. */
-const numberIn = (text: string): number => (isEmpty(text) ? NaN : Number(text));
-const limitIn = (text: string): number | null => (isEmpty(text) ? null : Number(text));
+const limitIn = (text: string): number | null => (isEmpty(text) ? null : typedNumber(text));
 
 const questionOf = ({ id, kind, label, required, min, max, options }: QuestionDraft) => ({
   ...(id !== undefined && { id }),
@@ -102,17 +101,20 @@ const questionOf = ({ id, kind, label, required, min, max, options }: QuestionDr
   ...(kind === "choice" && { options: options.split("\n").filter((line) => !isEmpty(line)) }),
 });
 
-/** The change to save. A field that is not shown is left out, so nothing in it can stand in the way. */
+/**
+ * The change to save. A field that is not shown is left out, so nothing in it can stand in the way. One
+ * that needs a number and has none gets NaN, which the schema refuses at the field.
+ */
 export const changeOf = (draft: RulesDraft, hasPlan: boolean) => ({
-  ...(draft.mode === "soon" && { askWithinHours: numberIn(draft.askWithinHours) }),
-  ahead: draft.aheadKind === "days" ? { kind: "days", days: numberIn(draft.aheadDays) } : { kind: "dates", from: draft.aheadFrom, to: draft.aheadTo },
-  noticeMinutes: isEmpty(draft.notice) ? 0 : Number(draft.notice) * NOTICE_UNITS[draft.noticeUnit],
+  ...(draft.mode === "soon" && { askWithinHours: typedNumber(draft.askWithinHours) }),
+  ahead: draft.aheadKind === "days" ? { kind: "days", days: typedNumber(draft.aheadDays) } : { kind: "dates", from: draft.aheadFrom, to: draft.aheadTo },
+  noticeMinutes: isEmpty(draft.notice) ? 0 : typedNumber(draft.notice) * NOTICE_UNITS[draft.noticeUnit],
   email: draft.email,
   questions: draft.questions.map(questionOf),
   bookingsPerPerson: limitIn(draft.bookingsPerPerson),
   bookingsPerDay: limitIn(draft.bookingsPerDay),
   bookingsPerWeek: limitIn(draft.bookingsPerWeek),
   ...(hasPlan && { mostTogether: limitIn(draft.mostTogether) }),
-  holdsPerPerson: numberIn(draft.holdsPerPerson),
-  cancel: draft.cancelKind === "until" ? { kind: "until", hours: numberIn(draft.cancelHours) } : { kind: draft.cancelKind },
+  holdsPerPerson: typedNumber(draft.holdsPerPerson),
+  cancel: draft.cancelKind === "until" ? { kind: "until", hours: typedNumber(draft.cancelHours) } : { kind: draft.cancelKind },
 });

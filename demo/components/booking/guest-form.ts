@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { FieldErrors } from "@open-deltat/examples/lib/booking-questions";
 import { checkFilled, type Asked, type Filled, type Refusal } from "@open-deltat/examples/lib/booking-rules";
+import { typedNumber } from "@/lib/typed-number";
 import type { Prefill } from "./prefill";
 
 // What a guest fills in, checked in the browser with the same schema the server decides with
@@ -15,7 +16,7 @@ export interface Typed extends Prefill {
 }
 
 const answerFrom = (kind: Asked["questions"][number]["kind"], typed: TypedAnswer | undefined): string | number | boolean | null =>
-  typed === undefined || (typeof typed === "string" && typed.trim() === "") ? null : kind === "number" ? Number(typed) : typed;
+  typed === undefined || (typeof typed === "string" && typed.trim() === "") ? null : kind === "number" ? typedNumber(String(typed)) : typed;
 
 /** What the server gets for it: a number is a number, and what was left empty is left out. */
 export const filledFrom = (asked: Asked, { name, email, answers }: Typed): Filled => ({

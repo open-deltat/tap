@@ -25,6 +25,10 @@ test("a typed number is a number, and what was left empty is not sent as an answ
   });
 });
 
+test("a number with a decimal comma", () => {
+  expect(read({ q_people: "2,5", q_first: true })).toMatchObject({ ok: true, value: { answers: [{ answer: "2.5" }, { answer: "Yes" }] } });
+});
+
 test("each field that is missing or wrong is named, and an answer to nothing is dropped", () => {
   expect(read({ q_people: "four" }, " ")).toMatchObject({ ok: false, fields: { email: expect.any(String), q_people: "Enter a number from 1 to 8.", q_first: expect.any(String) } });
   expect(filledFrom(asked, { name: "Anna", email: "", answers: { q_old: "x" } }).answers).not.toHaveProperty("q_old");
