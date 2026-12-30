@@ -155,16 +155,25 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
-function load(path: string): Map<string, BookingDetails> {
+interface Loaded {
+  readonly rows: Map<string, BookingDetails>;
+  /** Rows this version cannot read, by a newer one that ran on this file before a rollback. */
+  readonly unread: readonly unknown[];
+}
+
+function load(path: string): Loaded {
+  const nothing: Loaded = { rows: new Map(), unread: [] };
   try {
-    if (!existsSync(path)) return new Map();
+    if (!existsSync(path)) return nothing;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows)
-      ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }]))
-      : new Map();
+    const stored: unknown = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
+    if (!Array.isArray(stored)) return nothing;
+    return {
+      rows: new Map(stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }])),
+      unread: stored.filter((d) => !isDetails(d)),
+    };
   } catch {
-    return new Map();
+    return nothing;
   }
 }
 
@@ -172,20 +181,24 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const rows = load(path);
+  const { rows, unread } = load(path);
+  // Shown to nobody here and written back as they are, because the newer version comes back for them.
+  const kept = new Set(unread);
 
   // Sibling then rename, so a crash mid-write cannot truncate every row at once.
   const flush = (): void => {
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...rows.values()] }));
+    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...rows.values(), ...kept] }));
     renameSync(tmp, path);
   };
-  const remove = (ids: readonly string[]): number => {
+  const remove = (ids: readonly string[], unreadToo: readonly unknown[] = []): number => {
     ids.forEach((id) => rows.delete(id));
-    if (ids.length > 0) flush();
-    return ids.length;
+    unreadToo.forEach((row) => kept.delete(row));
+    const gone = ids.length + unreadToo.length;
+    if (gone > 0) flush();
+    return gone;
   };
 
   return {
@@ -204,10 +217,11 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       return [...rows.values()].filter((d) => d.account === account);
     },
     async erase(match) {
-      const ids = [...rows.values()]
-        .filter((d) => ("bookingId" in match ? d.bookingId === match.bookingId : sameEmail(d.email, match.email)))
-        .map((d) => d.bookingId);
-      return remove(ids);
+      const isMeant = ({ bookingId, email }: { readonly bookingId?: unknown; readonly email?: unknown }) =>
+        "bookingId" in match ? bookingId === match.bookingId : typeof email === "string" && sameEmail(email, match.email);
+      const ids = [...rows.values()].filter(isMeant).map((d) => d.bookingId);
+      // Somebody who wants to be forgotten is forgotten in these too.
+      return remove(ids, [...kept].filter((row) => typeof row === "object" && row !== null && isMeant(row)));
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
