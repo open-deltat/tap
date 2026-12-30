@@ -9,6 +9,7 @@ import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
 import { createMeetingsMcpServer, type CalendarLookup } from "./meetings-mcp";
 import type { CalendarSearch } from "./search-mcp";
+import type { ExportService } from "./export/export-service";
 import type { ImportService } from "./import/import-service";
 
 // The hosted MCP endpoint (`/mcp`), as a plain Request -> Response function so it runs the same in a
@@ -30,6 +31,8 @@ export interface McpEndpointDeps {
   calendars: MyCalendarsService;
   /** Bringing over the caller's calendars from elsewhere. */
   imports: ImportService;
+  /** And taking them along to somewhere else. */
+  exports: ExportService;
   calendarOf: CalendarLookup;
   /** The site's search, asked as this caller. */
   searchFor: (principalId: string) => CalendarSearch;
@@ -83,6 +86,7 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     deps.searchFor(principal.principalId),
     deps.direct,
     deps.imports,
+    deps.exports,
     deps.bookingBase
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

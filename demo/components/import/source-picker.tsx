@@ -75,7 +75,7 @@ export function SourcePicker({ busy, error, onPick }: { busy: boolean; error: st
           >
             <FileUp className="size-5 text-dt-ink-2" />
             <span className="text-[15px] font-medium text-dt-ink">Choose a file</span>
-            <span className="text-[13px] text-dt-ink-3">.ics, the .zip from Google, or our own table filled in</span>
+            <span className="text-[13px] text-dt-ink-3">.ics, the .zip from Google or from Δt, or our own table filled in</span>
             <input
               id={fileId}
               type="file"

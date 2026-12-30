@@ -20,12 +20,13 @@ import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
 import { forgetText, type ImportRecord, type Imports } from "./imports";
 import { readGivenTable, readSource, type SourceReading } from "./read-source";
+import { applyOwnSettings, understandOwn } from "./own-export";
 import { NAMED_IN, alsoTaken, sameName, tellRooms } from "./rooms";
 import { FURTHEST_MS, FURTHEST_YEARS, Temporal, leftOutBecause, nameOf, sayDay, sayWhen, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure, type Window } from "./source";
 import type { StillTaken } from "./still-taken";
 import type { GivenTable } from "./strict-table";
 import { TooMuchWork } from "./turns";
-import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, roomlessLines, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type RoomlessLine, type Summary, type Understanding, type Until } from "./understand";
+import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, repeatsAhead, roomlessLines, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type PlannedCalendar, type RoomlessLine, type Summary, type Understanding, type Until } from "./understand";
 import type { Underway } from "./underway";
 import { notBlocked, type FreeLine, type UnsureLine } from "./unsure";
 
@@ -217,6 +218,9 @@ const BAD_UNTIL = "Repeating bookings can be copied for any day from today to a 
 const NO_LATER = "To copy repeating bookings for longer, give us an export of your old calendar again.";
 const NO_OTHER_ROOM = "To put a booking into another room, give us your old calendar again as a file.";
 const LINKED_TABLE = "That link gives a table and not a calendar. Download it, then bring it as a file or give it to your assistant.";
+const SAYS_IT_ITSELF = "An export from Δt says all of that itself. Bring it over as it is, and change it afterwards.";
+const NOT_OURS = "This was brought over from an export from Δt, so it can only be compared with a newer one of those.";
+const NOT_FROM_OURS = "That is an export from Δt, and this was brought over from another calendar. Give us a newer export of that one.";
 const NOT_SAID = "Say first whether everything from your old calendar is in the table. If not, write what is missing.";
 const EARLIER_UNTIL = "Repeating bookings are copied for longer than that already. Pick a later day.";
 const NOTHING_NEWER = "Give us a newer export of your old calendar, or say that nothing changed there since you exported it.";
@@ -301,6 +305,10 @@ export function createImportService(deps: ImportDeps): ImportService {
     const window = windowUntil(until);
     const reading = await readFrom(source, window, choices, browserZone);
     if (!reading.ok) return reading;
+    if (reading.value.kind === "ours") {
+      if (Object.values(choices).some((c) => c !== undefined)) return fail(SAYS_IT_ITSELF);
+      return understandOwn(reading.value, { now: window.now, until, calendarsLeft: MAX_CALENDARS_PER_OWNER - deps.registry.listOwned(owner).length });
+    }
     return understand(reading.value, choices, { now: window.now, until, browserZone, calendarsLeft: MAX_CALENDARS_PER_OWNER - deps.registry.listOwned(owner).length });
   }
 
@@ -415,7 +423,7 @@ export function createImportService(deps: ImportDeps): ImportService {
         const taken = await readTaken(deps.dt, calendarId, [...on.keys()], now());
         return [...on].flatMap(([id, entries]) => {
           const there = taken.get(id);
-          return there ? stillFree({ ...there, entries, placesOf: by === null ? placesOf : () => 1 }) : entries;
+          return there ? stillFree({ ...there, entries, placesOf: placesOf(by) }) : entries;
         });
       })
     );
@@ -429,28 +437,29 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   async function makeCalendars(owner: string, layout: Layout, contact?: Contact): Promise<Outcome<Made>> {
-    const shape = { timezone: layout.zone, week: layout.week, slotMinutes: layout.slotMinutes, capacity: layout.capacity, notOpenYet: "loading" } as const;
-    const target = (resourceId: string, entries: readonly SourceEntry[]): Target => ({ resourceId, entries, keep: new Map() });
-    if (layout.as === "tables") {
-      const made = await deps.calendars.create(owner, { ...shape, name: layout.name, floor: planOf(layout.parts) }, contact);
-      if (!made.ok) return made;
-      const { id, floor } = made.value;
-      const tables = layout.parts.map((part) => ({ part, id: floor?.items.find((i) => sameName(i.name) === sameName(part.name))?.id ?? "" }));
-      return ok({ calendarIds: [id], parts: tables.map((t) => ({ label: t.part.label, resourceIds: [t.id] })), copies: [{ calendarId: id, targets: tables.map((t) => target(t.id, t.part.entries)) }] });
-    }
-    const made: { id: string; part: Layout["parts"][number] }[] = [];
-    for (const part of layout.parts) {
-      const calendar = await deps.calendars.create(owner, { ...shape, name: part.name }, contact);
-      if (!calendar.ok) {
-        await discardNowOrLater(owner, made.map((m) => m.id));
-        return calendar;
-      }
-      made.push({ id: calendar.value.id, part });
+    const made: { readonly id: string; readonly parts: readonly { readonly label: string | null; readonly target: Target }[] }[] = [];
+    const makeOne = async ({ input, parts, own }: PlannedCalendar): Promise<Outcome<null>> => {
+      const calendar = await deps.calendars.create(owner, { ...input, notOpenYet: "loading" }, contact);
+      if (!calendar.ok) return calendar;
+      const { id, floor } = calendar.value;
+      const idOf = (table: string): string => {
+        const item = floor?.items.find((i) => sameName(i.name) === sameName(table));
+        if (!item) throw new Error("a table is missing on a new plan");
+        return item.id;
+      };
+      made.push({ id, parts: parts.map((p) => ({ label: p.label, target: { resourceId: p.isTable ? idOf(p.name) : id, entries: p.entries, keep: new Map() } })) });
+      return own ? applyOwnSettings({ dt: deps.dt, registry: deps.registry, now }, { id, owner }, own, idOf) : ok(null);
+    };
+    for (const planned of layout.calendars) {
+      const done = await makeOne(planned);
+      if (done.ok) continue;
+      await discardNowOrLater(owner, made.map((m) => m.id));
+      return layout.calendars.length > 1 ? fail(`“${collapseDisplayText(planned.input.name)}”: ${done.error}`) : done;
     }
     return ok({
       calendarIds: made.map((m) => m.id),
-      parts: made.map(({ id, part }) => ({ label: part.label, resourceIds: [id] })),
-      copies: made.map(({ id, part }) => ({ calendarId: id, targets: [target(id, part.entries)] })),
+      parts: made.flatMap((m) => m.parts.map(({ label, target }) => ({ label, resourceIds: [target.resourceId] }))),
+      copies: made.map((m) => ({ calendarId: m.id, targets: m.parts.map((p) => p.target) })),
     });
   }
 
@@ -542,6 +551,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       zones: input.choices.zones,
       together: input.choices.together,
       notInTable: input.choices.notInTable,
+      ours: summary.kind === "ours",
       link,
       fingerprint,
       until: layout.until,
@@ -566,6 +576,8 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (from === null) return nothingChanged ? ok({ from: "copy", reading: null }) : fail(NOTHING_NEWER);
     const read = await readFrom(from, windowUntil(until), record, null);
     if (!read.ok) return source === null && nothingChanged ? ok({ from: "copy", reading: null }) : read;
+    const isOurs = read.value.kind === "ours";
+    if (isOurs !== (record.ours ?? false)) return fail(isOurs ? NOT_FROM_OURS : NOT_OURS);
     if (read.value.kind === "table" && record.by !== null) {
       if (record.by !== "room") return fail("This was brought over from a calendar file, so it can only be compared with a newer export of that, or with its link.");
       if (read.value.entries.some((e) => e.labels.room === undefined)) return fail("That table doesn’t say which room each booking is for, and your bookings here are told apart by room. Fill in the column room.");
@@ -615,7 +627,8 @@ export function createImportService(deps: ImportDeps): ImportService {
         : freeLines(reading.free, chosen, record.zone, new Set(record.free.map((f) => f.id)));
     const taken = (reading?.entries ?? []).filter((e) => record.wholeDays === "close" || !e.wholeDay);
     const current = onlyUntil([...taken, ...closedDays(reading?.free ?? [], chosen)], until, record.zone).filter((e) => e.end > now());
-    const isTable = reading?.kind === "table";
+    // In a table and in our own export every room is one room by its form.
+    const isTable = reading !== null && reading.kind !== "calendar";
     const roomsBefore = record.parts.flatMap((p) => p.label ?? []);
     const answers = record.together ?? {};
     const told = isTable ? { entries: current, unclear: [] } : tellRooms(current, record.by ?? "room", { together: answers, known: roomsBefore });

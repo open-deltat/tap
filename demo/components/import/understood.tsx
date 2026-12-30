@@ -3,8 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { cn } from "@open-deltat/shared/utils";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
-import { DOW_LABEL, DOW_ORDER, type WeekHours } from "@open-deltat/examples/builder/schedule";
-import type { Choices, Listed, Summary } from "@open-deltat/examples/lib/import/understand";
+import type { Choices, GuessedSummary, Listed } from "@open-deltat/examples/lib/import/understand";
 import type { LabelKind } from "@open-deltat/examples/lib/import/source";
 import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
 import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
@@ -12,6 +11,7 @@ import { FirstWeeks } from "./first-weeks";
 import { FreeDays } from "./free-days";
 import { Lines } from "./lines";
 import { PickRoom } from "./pick-room";
+import { sayWeek } from "./say-week";
 import { UnsureEntries } from "./unsure-entries";
 import { ZoneSelect } from "./zone-select";
 
@@ -26,16 +26,7 @@ const SPLIT: Readonly<Record<LabelKind, string>> = {
 };
 const NAMED: Readonly<Record<LabelKind, string>> = { room: "room", calendar: "calendar", staff: "person", place: "place" };
 const WHOLE = "One calendar for everything";
-type Way = Summary["ways"][number];
-
-const sayWeek = (week: WeekHours): string => {
-  const days = DOW_ORDER.map((d) => ({ day: DOW_LABEL[d], hours: (week[d] ?? []).map((r) => `${r.start} to ${r.end}`).join(", ") })).filter((d) => d.hours !== "");
-  const runs = days.reduce<{ first: string; last: string; hours: string }[]>((all, d) => {
-    const run = all.at(-1);
-    return run?.hours === d.hours ? [...all.slice(0, -1), { ...run, last: d.day }] : [...all, { first: d.day, last: d.day, hours: d.hours }];
-  }, []);
-  return runs.length === 0 ? "Closed every day" : runs.map((r) => `${r.first === r.last ? r.first : `${r.first} to ${r.last}`}, ${r.hours}`).join("; ");
-};
+type Way = GuessedSummary["ways"][number];
 
 export function Understood({
   summary: s,
@@ -43,7 +34,7 @@ export function Understood({
   onChoose,
   onReread,
 }: {
-  summary: Summary;
+  summary: GuessedSummary;
   choices: Choices;
   onChoose: (choices: Choices) => void;
   onReread: (choices: Choices) => void;
@@ -225,7 +216,7 @@ function LeftOut({ list, says }: { list: Listed; says: string }) {
   );
 }
 
-function worthKnowing(s: Summary, toggleWholeDays: () => void, pickRoom: (id: string, room: string) => void): { key: string; says: ReactNode }[] {
+function worthKnowing(s: GuessedSummary, toggleWholeDays: () => void, pickRoom: (id: string, room: string) => void): { key: string; says: ReactNode }[] {
   const timedFree = s.free.filter((f) => !f.wholeDay);
   return [
     s.unsure.count > 0 && { key: "unsure", says: <UnsureEntries list={s.unsure} /> },

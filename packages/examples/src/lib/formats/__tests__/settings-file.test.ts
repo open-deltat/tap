@@ -1,0 +1,58 @@
+import { describe, expect, test } from "bun:test";
+import { isSettingsFile, noteOf, readSettings, settingsFile, type OwnBooking, type OwnCalendar } from "../settings-file";
+
+const AT = Date.parse("2027-01-04T09:00:00Z");
+const booking = (id: string, more: Partial<OwnBooking> = {}): OwnBooking => ({ id, start: "2027-01-05T09:00:00.000Z", end: "2027-01-05T10:00:00.000Z", name: "Ada", email: null, note: null, ...more });
+const calendar = (more: Partial<OwnCalendar> = {}): OwnCalendar => ({
+  id: "C1", name: "Court 1", timezone: "Europe/Berlin", week: { 1: [{ start: "09:00", end: "17:00" }] }, slotMinutes: 60, capacity: 1, bufferMinutes: 0, takesMeetingRequests: false,
+  requireLoginToBook: false, price: null, display: "appointments", listing: null, plan: null, closed: [], bookings: [booking("B1")], ...more,
+});
+const turn = async () => {};
+const written = (...calendars: OwnCalendar[]) => settingsFile({ exportedAt: AT, calendars });
+/** The file with something changed by hand. */
+const tampered = (change: (file: { version: unknown; calendars: Record<string, unknown>[] } & Record<string, unknown>) => void) => {
+  const file = JSON.parse(written(calendar()));
+  change(file);
+  return readSettings(JSON.stringify(file), turn);
+};
+
+describe("the settings file", () => {
+  test("gives back what was written, odd names and all", async () => {
+    const calendars = [
+      calendar({ bookings: [booking("B1", { name: '=1+1, "Zoë" 👩‍👩‍👧\nO’Brien', note: "a;b\\c", paid: { cents: 2_000, currency: "EUR" } }), booking("B2", { name: null, wholeDay: true }), booking("B3", { places: 3 })] }),
+      calendar({ id: "C2", price: { cents: 0, currency: "CHF" }, week: {}, closed: [{ start: "2027-01-06T00:00:00.000Z", end: "2027-01-07T00:00:00.000Z" }], listing: { kind: "sport/tennis-court", place: "Essen", lat: 51.4, lon: 7 } }),
+    ];
+    const text = written(...calendars);
+    expect(isSettingsFile(text)).toBe(true);
+    expect(await readSettings(text, turn)).toEqual({ ok: true, value: { exportedAt: AT, calendars } });
+  });
+
+  test("is refused from a newer version, with what to do about it", async () => {
+    expect(await tampered((f) => { f.version = 2; })).toMatchObject({ ok: false, error: expect.stringContaining("newer version") });
+  });
+
+  test("claims nothing it has no word for", async () => {
+    for (const claim of ["owner", "createdAt", "notOpenYet", "partOf"]) {
+      expect(await tampered((f) => { Object.assign(f.calendars[0] ?? {}, { [claim]: "somebody" }); })).toMatchObject({ ok: false, error: expect.stringContaining("changed by hand") });
+    }
+    expect(await tampered((f) => { Object.assign((f.calendars[0]?.bookings as object[])[0] ?? {}, { account: "iss#sub" }); })).toMatchObject({ ok: false, error: expect.stringContaining("calendars, 0, bookings, 0") });
+  });
+
+  test("is refused with a value nothing here can be", async () => {
+    const values: readonly (readonly [string, unknown])[] = [["price", { cents: -1, currency: "EUR" }], ["price", { cents: 1.5, currency: "EUR" }], ["capacity", 1e400], ["slotMinutes", "60"], ["week", { 9: [] }], ["bookings", null], ["closed", [{ start: "soon", end: "later" }]]];
+    for (const [field, value] of values) expect(await tampered((f) => { Object.assign(f.calendars[0] ?? {}, { [field]: value }); })).toMatchObject({ ok: false });
+  });
+
+  test("is refused where it is no such file, cut off or empty", async () => {
+    for (const text of ["", "{", "[]", "null", '{"format":"deltat-calendars"}', written(calendar()).slice(0, -5)]) expect(await readSettings(text, turn)).toMatchObject({ ok: false });
+    expect(isSettingsFile("start,end,name")).toBe(false);
+  });
+
+  test("nesting a stranger made endless stops nothing else", async () => {
+    expect(await readSettings(`{"format":"deltat-calendars","version":1,"calendars":${"[".repeat(200_000)}`, turn)).toMatchObject({ ok: false });
+  });
+});
+
+test("a payment comes first in the note, so that nothing longer cuts it off", () => {
+  expect([noteOf({ note: "By phone", paid: { cents: 2_050, currency: "EUR" } }), noteOf({ note: null }), noteOf({ note: "By phone" })]).toEqual(["paid by card: €20.50, By phone", null, "By phone"]);
+});

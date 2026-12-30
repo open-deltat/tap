@@ -10,6 +10,7 @@ import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-
 import { BringOver } from "@/components/dashboard/bring-over";
 import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
 import { ConnectAgent } from "@/components/connect-agent";
+import { TakeOut } from "@/components/export/take-out";
 import { AmbientBackground } from "@/components/ambient-background";
 
 // The signed-in home: your calendars, bringing one over from elsewhere, and how to have your agent
@@ -72,6 +73,14 @@ export default async function DashboardPage({
         </>
       ) : null}
       {person && maySetUpCalendars(person.principalId) ? <BringOver /> : null}
+      {calendars.length > 0 ? (
+        <section className="flex flex-col gap-2" aria-labelledby="take-out">
+          <h2 id="take-out" className="text-[15px] font-semibold text-dt-ink">
+            Take your calendars with you
+          </h2>
+          <TakeOut>{calendars.length === 1 ? "Download my calendar" : `Download all ${calendars.length} calendars`}</TakeOut>
+        </section>
+      ) : null}
       <ConnectAgent />
     </main>
   );

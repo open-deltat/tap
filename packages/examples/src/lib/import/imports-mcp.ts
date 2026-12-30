@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ALLOWED_SLOT_MINUTES } from "../bookable-service";
 import { WeeklyHours, fromWeek, toWeek } from "../calendars-mcp";
+import { SETTINGS_FILE, isSettingsFile } from "../formats/settings-file";
 import { MAX_CAPACITY } from "../my-calendars";
 import type { MeetingsCaller } from "../meetings-mcp";
 import type { Difference, GoneLine, ImportService, ImportView, Source } from "./import-service";
@@ -9,7 +10,7 @@ import type { FirstWeeks } from "./first-weeks";
 import { isCalendarFile } from "./read-source";
 import { LABEL_KINDS, type OldRows } from "./source";
 import { TIME_EXAMPLE } from "./table-form";
-import { ChoicesSchema, type Ask, type Choices, type Line, type Listed, type RoomlessLine, type Summary } from "./understand";
+import { ChoicesSchema, type Ask, type Choices, type GuessedSummary, type Line, type Listed, type OwnSummary, type RoomlessLine, type Summary } from "./understand";
 import { grouped, notBlocked, sayOldRows, type FreeLine, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over, for an assistant: the same service the page at /dashboard/import
@@ -109,15 +110,38 @@ const describeOldRows = (rows: OldRows | null) =>
 
 const listsOf = (s: Summary): Lists => ({
   ...freeLists(s.free),
-  ...checksIn(s.firstWeeks),
   not_surely_understood: s.unsure,
   more_at_once_than_fit: s.overlaps,
-  without_a_room_so_got_a_free_one: s.withoutPart,
-  cancelled_so_left_out: s.cancelled,
+  ...(s.kind !== "ours" && { ...checksIn(s.firstWeeks), without_a_room_so_got_a_free_one: s.withoutPart, cancelled_so_left_out: s.cancelled }),
   over_already_so_left_out: s.over,
 });
 
-const describeSummary = (s: Summary) => ({
+const describeSummary = (s: Summary) => (s.kind === "ours" ? describeOwn(s) : describeGuessed(s));
+
+const describeOwn = (s: OwnSummary) => ({
+  what_it_is: "An export from Δt. It says everything itself, so nothing is guessed and no other argument is taken.",
+  calendars: s.calendars.map((c) => ({
+    name: c.name,
+    timezone: c.zone,
+    weekly_hours: fromWeek(c.week),
+    slot_minutes: c.slotMinutes,
+    capacity: c.capacity,
+    turnover_minutes: c.bufferMinutes,
+    tables: c.tables,
+    price: c.price,
+    takes_meeting_requests: c.takesMeetingRequests,
+    in_search: c.isInSearch,
+    times_closed_for_once: c.closed,
+    bookings: c.bookings,
+  })),
+  bookings: s.bookings,
+  first: s.first,
+  last: s.last,
+  not_copied_so_can_be_booked_here: notBlocked(s.unsure.lines, s.free),
+  ...describeLists(listsOf(s)),
+});
+
+const describeGuessed = (s: GuessedSummary) => ({
   name: s.name,
   timezone: s.zone,
   timezone_from: s.zoneFrom === "this browser" ? "a guess" : s.zoneFrom,
@@ -188,7 +212,7 @@ const Time = z.string().max(40);
 /** The three ways to hand over an old calendar, the same for the copy and for a newer export. */
 const SOURCE = {
   link: z.string().max(2_000).optional(),
-  text: z.string().max(MAX_TEXT).optional().describe("The whole content of an .ics file. Never a table: pass that as rows"),
+  text: z.string().max(MAX_TEXT).optional().describe(`The whole content of an .ics file, or of ${SETTINGS_FILE} from an export of this service. Never a table: pass that as rows`),
   rows: z
     .array(
       z.strictObject({
@@ -225,7 +249,7 @@ function sourceOf({ link, text, rows, not_copied: notCopied = [], rows_in_old_ta
   if ([link, text, rows].filter((s) => s !== undefined).length > 1) return { refused: "Pass only one of link, text and rows." };
   if (rows === undefined && (notCopied.length > 0 || total !== undefined)) return { refused: "not_copied and rows_in_old_table go with rows." };
   if (link !== undefined) return { kind: "link", url: link };
-  if (text !== undefined) return isCalendarFile(text) ? { kind: "file", bytes: new TextEncoder().encode(text) } : { refused: "That is no .ics file. Read the table yourself and pass its bookings as rows, with not_copied and rows_in_old_table." };
+  if (text !== undefined) return isCalendarFile(text) || isSettingsFile(text) ? { kind: "file", bytes: new TextEncoder().encode(text) } : { refused: "That is no .ics file. Read the table yourself and pass its bookings as rows, with not_copied and rows_in_old_table." };
   if (rows === undefined) return null;
   if (total === undefined) return { refused: "Say with rows_in_old_table how many rows the old table has, so that none is lost." };
   return {

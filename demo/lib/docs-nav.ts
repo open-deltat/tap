@@ -24,6 +24,7 @@ export const DOCS_SECTIONS: DocsSection[] = [
       { href: "/docs", label: "What is Δt", demo: "availability" },
       { href: "/docs/quickstart", label: "Agent quickstart", demo: "availability" },
       { href: "/docs/guides/bring-your-calendar", label: "Bring your calendar over", demo: "availability" },
+      { href: "/docs/guides/take-your-calendar", label: "Take your calendars with you", demo: "availability" },
     ],
   },
   {

@@ -38,6 +38,8 @@ const ImportRecord = z.object({
   zones: ChoicesSchema.shape.zones,
   together: ChoicesSchema.shape.together,
   notInTable: ChoicesSchema.shape.notInTable,
+  /** Whether it came from an export from Δt (lib/export), which is only compared with a newer one of those. */
+  ours: z.boolean().optional(),
   link: z.string().nullable(),
   /** The same for the same source and choices, so that asking twice makes it once. */
   fingerprint: z.string(),

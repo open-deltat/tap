@@ -23,6 +23,7 @@ import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
+import { TakeOut } from "@/components/export/take-out";
 import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
@@ -165,6 +166,10 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
             browser at creation.
           </p>
+          <div className="flex flex-col gap-2 border-t pt-6">
+            <h3 className="text-sm font-medium">Take this calendar with you</h3>
+            <TakeOut calendarId={id}>Download this calendar</TakeOut>
+          </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
             <p className="text-muted-foreground text-xs">

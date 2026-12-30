@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { unzipSync } from "fflate";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
@@ -34,6 +35,7 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsUp = fal
     passes: meetings.passes,
     calendars: meetings.calendars,
     imports: meetings.imports,
+    exports: meetings.exports,
     calendarOf: (id) => meetings.registry.get(id),
     searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
     direct: createDirectBookings({
@@ -354,6 +356,26 @@ describe("bringing an old calendar over through MCP", () => {
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
   });
 
+  test("a calendar goes out as one .zip, to its owner only, and its settings file comes in again", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const said = await call(owner, "export_calendars", {});
+    expect(said.body).toMatchObject({ file: expect.stringContaining(".zip"), calendars: [{ bookings: 0 }], download_page: "https://delt.at/dashboard" });
+    const { content } = (await owner.callTool({ name: "export_calendars", arguments: { calendar_id: "cal1" } })) as { content: { type: string; resource?: { blob: string } }[] };
+    const files = unzipSync(Buffer.from(content.find((c) => c.type === "resource")?.resource?.blob ?? "", "base64"));
+    expect(Object.keys(files)).toHaveLength(3);
+
+    const stranger = await connect(deps, "stranger");
+    const nothing = [await call(stranger, "export_calendars", { calendar_id: "cal1" }), await call(stranger, "export_calendars", { calendar_id: "no-such" })];
+    expect(nothing.map((n) => n.body)).toEqual(nothing.map(() => ({ error: "REFUSED", message: "You have no calendar like that." })));
+
+    const text = new TextDecoder().decode(files["settings-for-deltat.json"]);
+    const seen = await call(stranger, "import_calendar", { text });
+    expect(seen.body).toMatchObject({ created: false, understood: { calendars: [{ bookings: 0 }] } });
+    expect((await call(stranger, "import_calendar", { text, capacity: 3 })).body).toMatchObject({ error: "REFUSED" });
+    expect((await call(stranger, "import_calendar", { text, create: true })).body).toMatchObject({ created: true, import: { open: false } });
+  });
+
   test("every row the assistant left out is in the answer with its number and why", async () => {
     const client = await connect(endpoint().deps, "stranger");
     const seen = await call(client, "import_calendar", { rows, not_copied: [{ row: 11, text: "Broken Row, 16:00, 2", why: "has a length without a unit" }], rows_in_old_table: 11, timezone: "Europe/Berlin" });
@@ -479,6 +501,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "create_calendar",
       "decline_meeting_request",
       "delete_calendar",
+      "export_calendars",
       "find_free_times",
       "find_meeting_times",
       "find_times_with_pass",

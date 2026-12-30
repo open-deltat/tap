@@ -45,6 +45,9 @@ type WeekRanges = readonly { dow: number; startTime: string; endTime: string }[]
 
 const hasHours = (week: WeekHours): boolean => Object.values(week).some((r) => r && r.length > 0);
 
+/** The gate the create path uses too: bounded range count, HH:MM times. No hours at all is legal and means "no availability yet". */
+const rangesOf = (week: WeekHours): Outcome<WeekRanges> => (hasHours(week) ? validateWeek(week) : { ok: true, value: [] });
+
 /**
  * The open-hour rules a weekly pattern means, from the calendar's today through HORIZON_DAYS ahead.
  * The one expansion both a save and the daily roll-forward use, so they cannot disagree on what a
@@ -211,9 +214,7 @@ export async function saveAvailability(
   const problem = weekProblem(input.week);
   if (problem !== null) return { ok: false, error: problem };
 
-  // Same guarded gate the create path uses: bounded range count, HH:MM times. Empty hours is legal
-  // (it means "no availability yet"): an empty week skips validation and clears the rules.
-  const ranges = hasHours(input.week) ? validateWeek(input.week) : ({ ok: true, value: [] } as const);
+  const ranges = rangesOf(input.week);
   if (!ranges.ok) return ranges;
 
   return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
@@ -294,7 +295,7 @@ async function writeHours(
   deps: OwnedDeps & { now: () => number },
   { id, week, timezone }: BookableRecord
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const ranges = validateWeek(week);
+  const ranges = rangesOf(week);
   if (!ranges.ok) return ranges;
   const segments = expandOrFail(ranges.value, timezone, deps.now());
   if (!segments.ok) return segments;

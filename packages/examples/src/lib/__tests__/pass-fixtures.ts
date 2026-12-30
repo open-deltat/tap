@@ -3,6 +3,7 @@ import { createBookingPassService } from "../booking-pass-service";
 import { createRateLimiter } from "../rate-limit";
 import type { Notifier } from "../notify";
 import { createMyCalendars } from "../my-calendars";
+import { createExportService } from "../export/export-service";
 import { createImportService } from "../import/import-service";
 import { openImports } from "../import/imports";
 import { openUnderway } from "../import/underway";
@@ -72,5 +73,13 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => meetings.clock.now,
   });
-  return { ...meetings, passes, calendars, imports, store, storePath, mint };
+  const exports = createExportService({
+    dt: meetings.dt,
+    registry: meetings.registry,
+    details: meetings.details,
+    payments: meetings.payments,
+    limiter: createRateLimiter({ limit: 1_000, windowMs: 3_600_000 }),
+    now: () => meetings.clock.now,
+  });
+  return { ...meetings, passes, calendars, imports, exports, store, storePath, mint };
 }

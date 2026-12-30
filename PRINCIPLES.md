@@ -83,16 +83,14 @@ round trip rather than three and a model turn rather than several.
 Every previous attempt at a new calendar died solving interop with the old ones first. That
 assumption is the trap, not the migration.
 
-You either start fresh on deltat, or you keep a system that cannot do real time. We do not build
-two-way sync with Google or Outlook, and we do not let their model leak into ours. Two facts make
-this affordable rather than arrogant: **bookings are future-only**, so nobody needs last year's
-calendar imported, and the data is trivially exportable, so anyone who genuinely wants their history
-can move it themselves.
+You take bookings on deltat, or in a system that cannot do real time, never in both. Moving in and
+moving out are one step each, whenever the owner wants. We do not build two-way sync with Google or
+Outlook, and we do not let their model leak into ours: import turns their calendar into ours once,
+and export writes theirs from it. **Bookings are future-only**, so nobody needs last year's calendar
+imported.
 
-The bet underneath it is that standing up a calendar on this becomes so cheap that importing the old
-one stops being worth anyone's time. If that bet is wrong, compatibility is a retreat we can always
-make later. If we build it up front, we inherit the constraints of the thing we were trying to
-replace, and the reason for doing any of this disappears.
+If we built sync, we would inherit the constraints of the thing we were trying to replace, and the
+reason for doing any of this disappears.
 
 ## 6. Ambiguity degrades to information, never to commitment
 

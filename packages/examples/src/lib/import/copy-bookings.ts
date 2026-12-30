@@ -37,7 +37,8 @@ const timePart = ({ uid, start, end }: Pick<SourceEntry, "uid" | "start" | "end"
 export const entryIdOf = entryPart;
 export const keyOf = (entry: SourceEntry): string => `${entryPart(entry)}${timePart(entry)}`;
 const KEY_LENGTH = 1 + ENTRY_LETTERS + TIME_LETTERS;
-const keyIn = (id: string): string => id.slice(0, KEY_LENGTH);
+/** Of a copied booking or what is remembered of one: the same for all that stand for one entry. */
+export const keyIn = (id: string): string => id.slice(0, KEY_LENGTH);
 export const entryIn = (key: string): string => key.slice(0, 1 + ENTRY_LETTERS);
 /** Of a booking for the entry that `key` stands for. */
 export const pieceIdOf = (key: string, resourceId: string, { copy, start, end }: Span & { readonly copy: number }): string => `${keyIn(key)}${digest([resourceId, copy, start, end], 26 - KEY_LENGTH)}`;
@@ -268,7 +269,7 @@ const isSame = (a: Said, b: Said): boolean => a.name === b.name && a.email === b
 export async function planChange(present: Present, { entries, keep }: Target, by: LabelKind | null): Promise<Change> {
   const { resourceId, capacity, turnover, imported, remembered, own } = present;
   const kept = imported.filter((b) => keep.has(b.id));
-  const placed = await placeEntries(entries, { capacity, turnover, taken: own, kept, ...(by === null && { placesOf }) });
+  const placed = await placeEntries(entries, { capacity, turnover, taken: own, kept, placesOf: placesOf(by) });
 
   const labels = new Map([...imported.map((b) => [keyIn(b.id), b.label] as const), ...remembered.map((r) => [keyIn(r.id), r.oldEntry.label] as const)]);
   const labelOf = (key: string): string => {
@@ -308,8 +309,11 @@ export async function planChange(present: Present, { entries, keep }: Target, by
   };
 }
 
-/** In one calendar where several fit, a booking takes as many places as it has rooms. */
-export const placesOf = (entry: SourceEntry): number => entry.labels.room?.length ?? 1;
+/** In one calendar where several fit, a booking takes as many places as it has rooms. Told apart by something, it takes one of each. */
+export const placesOf =
+  (by: LabelKind | null) =>
+  (entry: SourceEntry): number =>
+    entry.places ?? (by === null ? (entry.labels.room?.length ?? 1) : 1);
 
 const MAX_NOTE_LENGTH = 500;
 
@@ -322,6 +326,7 @@ function saidOf(entry: SourceEntry, by: LabelKind | null): Said {
     // What the calendars are told apart by is the calendar it is on. The rest has no other place here.
     ...(["room", "staff", "place"] as const).flatMap((kind) => (kind === by ? [] : [entry.labels[kind]?.join(" and ") ?? null])),
     entry.unconfirmed ? "not confirmed in your old calendar" : null,
+    entry.note ?? null,
   ].filter((part) => part !== null);
   return { name, email: entry.email, note: note.length > 0 ? note.join(", ").slice(0, MAX_NOTE_LENGTH) : null };
 }

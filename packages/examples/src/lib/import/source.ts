@@ -37,6 +37,10 @@ export interface SourceEntry extends When {
   readonly email: string | null;
   readonly phone: string | null;
   readonly people: number | null;
+  /** What its owner saw beside it here before. Only in our own export (own-export.ts). */
+  readonly note?: string | null;
+  /** How many places it takes, where the file says so. */
+  readonly places?: number;
   /** Several where one booking takes several: two courts for one match. */
   readonly labels: Readonly<Partial<Record<LabelKind, readonly string[]>>>;
 }
