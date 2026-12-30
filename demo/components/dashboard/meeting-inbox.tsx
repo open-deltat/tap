@@ -95,22 +95,22 @@ export function MeetingInbox({
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="Reason (optional, they will see it)"
                   maxLength={200}
-                  className="h-8 flex-1"
+                  className="h-11 flex-1 sm:h-8"
                   autoFocus
                 />
-                <Button size="sm" variant="destructive" onClick={() => decline(r.id)} disabled={pending}>
+                <Button size="sm" className="max-sm:h-11" variant="destructive" onClick={() => decline(r.id)} disabled={pending}>
                   Decline
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setDeclining(null)} disabled={pending}>
+                <Button size="sm" className="max-sm:h-11" variant="ghost" onClick={() => setDeclining(null)} disabled={pending}>
                   Back
                 </Button>
               </div>
             ) : (
               <div className="flex gap-2">
-                <Button size="sm" onClick={() => approve(r.id)} disabled={pending}>
+                <Button size="sm" className="max-sm:h-11 max-sm:flex-1" onClick={() => approve(r.id)} disabled={pending}>
                   {pending ? <Loader2 className="animate-spin" /> : <Check />} Approve
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setDeclining(r.id)} disabled={pending}>
+                <Button size="sm" className="max-sm:h-11 max-sm:flex-1" variant="outline" onClick={() => setDeclining(r.id)} disabled={pending}>
                   <X /> Decline
                 </Button>
               </div>

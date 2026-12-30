@@ -40,10 +40,10 @@ export default async function ManageCalendarPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ new?: string; tab?: string; at?: string }>;
+  searchParams: Promise<{ new?: string; tab?: string; at?: string; table?: string }>;
 }) {
   const { id } = await params;
-  const { new: justMade, tab, at } = await searchParams;
+  const { new: justMade, tab, at, table } = await searchParams;
   const time = Date.parse(String(at));
   const result = await getCalendar(id);
   if (!result.ok) notFound();
@@ -150,6 +150,7 @@ export default async function ManageCalendarPage({
               initialHolds={holds}
               initialClosed={closed}
               initialTime={Number.isNaN(time) ? null : time}
+              initialTable={table}
               mailOn={guestMail.on}
             />
           ) : (

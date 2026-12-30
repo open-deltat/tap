@@ -117,6 +117,8 @@ export default async function RootLayout({
               defer
               src="https://analytics.sorzel.com/script.js"
               data-website-id="5a86f917-86a6-415d-a1d8-04a0fc5ec458"
+              // A build started on somebody's own computer is no visit.
+              data-domains="delt.at"
               data-before-send={ANALYTICS_FILTER}
             />
           </>

@@ -86,13 +86,26 @@ function zoneFormatter(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
+/**
+ * Formatting a date is slow, and calendars in one zone ask for the same midnights and opening hours
+ * again and again: remembering them made a search several times faster.
+ */
+const knownOffsets = new Map<string, number>();
+const MAX_KNOWN_OFFSETS = 20_000;
+
 /** UTC offset of `timeZone` at the instant `utcMs`, in ms (positive east of UTC). */
 function zoneOffsetMs(timeZone: string, utcMs: number): number {
+  const key = `${timeZone} ${utcMs}`;
+  const known = knownOffsets.get(key);
+  if (known !== undefined) return known;
   const fields: Record<string, number> = {};
   for (const part of zoneFormatter(timeZone).formatToParts(new Date(utcMs))) {
     if (part.type !== "literal") fields[part.type] = Number(part.value);
   }
-  return Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour, fields.minute) - utcMs;
+  const offset = Date.UTC(fields.year, fields.month - 1, fields.day, fields.hour, fields.minute) - utcMs;
+  if (knownOffsets.size >= MAX_KNOWN_OFFSETS) knownOffsets.clear();
+  knownOffsets.set(key, offset);
+  return offset;
 }
 
 /**

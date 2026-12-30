@@ -31,7 +31,7 @@ A note on how this connects: Δt speaks the PostgreSQL wire protocol, so under t
 
 ## Create a resource
 
-A resource is anything bookable. Resources form a parent and child tree, and only the leaves carry a timeline. So Seat 12 is where the bookable time lives; Stadium and Section A are just structure above it.
+A resource is anything bookable. Resources form a parent and child tree. Here people book Seat 12; Stadium and Section A sit above it and pass their opening hours down. [Nested resources](/docs/guides/nested-resources) shows the same tree as a practice, a hotel or a cinema.
 
 ```ts
 const stadium = await db.resources.create({ name: "Stadium" });
@@ -51,13 +51,15 @@ Each call returns one resource with a generated id. `capacity` defaults to 1, wh
 
 Nothing is bookable until you say when it is on sale. You do that with rules. A plain rule opens time; a rule with `blocking: true` closes it (a blackout). Open hours and blackouts are the two layers that shape a resource's timeline.
 
-Here we open Seat 12 for a single match window:
+Here we open the stadium for a single match window, and every seat in it is open then:
 
 ```ts
 await db.rules.create([
-  { resourceId: seat.id, start: 1719223200000, end: 1719237600000 },
+  { resourceId: stadium.id, start: 1719223200000, end: 1719237600000 },
 ]);
 ```
+
+A seat can have hours of its own, inside the stadium's. Without open hours above it they are refused.
 
 Times are integer Unix milliseconds throughout. If you are reworking a resource's whole schedule (the "save my weekly hours" move), use `rules.replaceOpenHours`. It creates the new open-hours rules first and then deletes the stale ones, so a failure halfway through never leaves you with an empty schedule. It leaves blackouts and bookings alone.
 
@@ -111,7 +113,7 @@ await db.close();
 
 ## The whole flow
 
-Here it is end to end: open the seat, find a slot, hold it, book it, close.
+Here it is end to end: open the stadium, find a slot, hold it, book it, close.
 
 ```ts
 import { DeltaT } from "@open-deltat/client";
@@ -123,7 +125,7 @@ const section = await db.resources.create({ parentId: stadium.id, name: "Section
 const seat = await db.resources.create({ parentId: section.id, name: "Seat 12" });
 
 await db.rules.create([
-  { resourceId: seat.id, start: 1719223200000, end: 1719237600000 },
+  { resourceId: stadium.id, start: 1719223200000, end: 1719237600000 },
 ]);
 
 const slots = await db.availability.get({

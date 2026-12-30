@@ -31,10 +31,10 @@ The leaf is where the timeline lives. Seat 12 is the thing that gets opened, blo
 
 Inheritance has one rule worth knowing up front, because it is not symmetric:
 
-- **Open hours flow down by override.** A seat uses the nearest ancestor that declares open hours. If Section A says "open 7pm to 11pm," every seat under it inherits that, until a seat sets its own hours and takes over.
+- **Open hours flow down by override.** A seat uses the nearest ancestor that declares open hours. If Section A says "open 7pm to 11pm," every seat under it inherits that, until a seat sets its own hours and takes over. Its own hours must lie inside what is open above it, so open the parent first.
 - **Blackouts flow down by accumulation.** Every blackout on the seat and on each ancestor above it applies. Close the whole Stadium for maintenance and every seat under it is closed too, on top of whatever each seat already had.
 
-So a slot is open when something at or above it says open, and nothing at or above it blocks it.
+So a slot is open when something at or above it says open, and nothing at or above it blocks it. Bookings pass neither up nor down. [Nested resources](/docs/guides/nested-resources) shows how a practice, a hotel or a cinema fits into such a tree.
 
 Creating that tree is a few calls. `resources.create` makes one resource and returns it with a generated id. Pass `parentId` to hang it under another:
 
@@ -63,12 +63,12 @@ Three kinds of thing land on a leaf's timeline:
 Open hours and blackouts are both "rules," and you write them with the same verb. The only difference is the `blocking` flag: leave it off for open hours, set it to `true` for a blackout.
 
 ```ts
-// Open Seat 12 for tonight's window
+// Open the stadium, and every seat in it, for tonight's window
 await db.rules.create([
-  { resourceId: seat12.id, start: 1_700_000_000_000, end: 1_700_014_400_000 },
+  { resourceId: stadium.id, start: 1_700_000_000_000, end: 1_700_014_400_000 },
 ]);
 
-// Black out a slice of it
+// Black out a slice of it for Seat 12
 await db.rules.create([
   { resourceId: seat12.id, start: 1_700_003_600_000, end: 1_700_007_200_000, blocking: true },
 ]);

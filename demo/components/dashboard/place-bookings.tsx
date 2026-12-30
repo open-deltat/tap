@@ -43,11 +43,14 @@ export function PlaceBookings({
   initialHolds,
   initialClosed,
   initialTime,
+  initialTable,
   mailOn,
 }: {
   place: Place;
   /** When the time to show first begins. Null shows what is on now. */
   initialTime: number | null;
+  /** The name of the table that is open from the start. */
+  initialTable: string | undefined;
   initialBookings: LiveBooking[];
   initialHolds: HeldItem[];
   initialClosed: ClosedTime[];
@@ -61,7 +64,7 @@ export function PlaceBookings({
   const [dayOffset, setDayOffset] = useState(() => (initialTime === null ? 0 : offsetFromToday(Date.now(), timezone, dayKeyIn(initialTime, timezone))));
   const [mode, setMode] = useState<ViewMode>("day");
   const [chosen, setChosen] = useState(initialTime);
-  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [openItem, setOpenItem] = useState<string | null>(() => floor.items.find((i) => i.name === initialTable)?.id ?? null);
   const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {

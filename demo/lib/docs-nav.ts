@@ -62,6 +62,7 @@ export const DOCS_SECTIONS: DocsSection[] = [
   {
     title: "Guides",
     links: [
+      { href: "/docs/guides/nested-resources", label: "Nested resources", demo: "stadium" },
       { href: "/docs/guides/prevent-double-booking", label: "Double bookings", demo: "live" },
       { href: "/docs/guides/booking-holds", label: "Booking holds", demo: "live" },
       { href: "/docs/guides/capacity", label: "Capacity and pools", demo: "parking" },

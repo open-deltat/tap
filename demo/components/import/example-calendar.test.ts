@@ -15,5 +15,6 @@ test.each(Array.from({ length: 7 }, (_, i) => new Date(2027, 2, 8 + i, 15, 30)))
   const { summary } = seen.value;
   expect(summary.parts.map((p) => p.name)).toEqual(["Chair 1", "Chair 2"]);
   expect(summary.bookings).toBeGreaterThan(50);
+  expect(summary.parts.reduce((n, p) => n + p.bookings, 0)).toBe(summary.bookings);
   expect(read.value.unsure).toEqual([]);
 });
