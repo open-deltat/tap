@@ -9,7 +9,9 @@ import type { Outcome } from "./bookable-service";
 import type { BookingPassService } from "./booking-pass-service";
 import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-passes-mcp";
 import type { MyCalendarsService } from "./my-calendars";
+import type { AccountNames } from "./account-names";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
+import { registerNameTools } from "./names-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
@@ -93,7 +95,8 @@ export function createMeetingsMcpServer(
   search: CalendarSearch,
   direct: DirectBookings,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
-  bookingBase: string | null
+  bookingBase: string | null,
+  names?: AccountNames
 ): McpServer {
   const zoneOf = (calendarId: string) => calendarOf(calendarId)?.timezone ?? "UTC";
   const server = new McpServer(
@@ -113,6 +116,7 @@ export function createMeetingsMcpServer(
   registerSearchTool(server, search, bookingBase);
   registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
+  if (names?.on()) registerNameTools(server, names, caller.principalId);
 
   server.registerTool(
     "find_meeting_times",

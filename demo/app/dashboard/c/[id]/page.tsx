@@ -6,7 +6,9 @@ import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-r
 import { mySellerState } from "@open-deltat/examples/actions/payments";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
+import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
 import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
 import { CardPayments } from "@/components/dashboard/card-payments";
@@ -22,6 +24,7 @@ import { BookingAccess } from "@/components/dashboard/booking-access";
 import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
+import { UnderNameChoice } from "@/components/names/under-name-choice";
 import { AmbientBackground } from "@/components/ambient-background";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
@@ -40,6 +43,9 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
+  const [person, own] = [await getSessionPrincipal(), ownName()];
+  /** Where the owner's calendars are together, when they have such an address. */
+  const address = (own?.kind === "open" ? own.address : person && accountNames.mine(person.principalId)?.address)?.split("://")[1];
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -143,6 +149,12 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
             <h3 className="text-sm font-medium">Search</h3>
             <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} />
           </div>
+          {address ? (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Your short address</h3>
+              <UnderNameChoice id={id} initial={record.underName} inSearch={record.listing !== null} address={address} />
+            </div>
+          ) : null}
           {seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>

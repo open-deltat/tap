@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createAccountNames } from "../account-names";
+import { NOTHING_OFFLINE, openNameRegistry } from "../name-registry";
+import { NAME_IS_LENT } from "../name-rules";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
@@ -363,6 +369,30 @@ describe("asking for and answering a meeting through MCP", () => {
       expect(tool.description?.startsWith("Use this")).toBe(true);
       expect(tool.description?.length ?? 0).toBeGreaterThan(80);
     }
+  });
+
+  test("where names are given out, an owner takes one and chooses what it shows, and only for their own calendars", async () => {
+    const { deps, meetings } = endpoint();
+    const registry = openNameRegistry({ path: join(mkdtempSync(join(tmpdir(), "names-mcp-")), "names.json"), offline: () => NOTHING_OFFLINE });
+    const names = createAccountNames({ given: () => ({ names: registry, addressOf: (name) => `https://delt.at/at/${name}` }), registry: meetings.registry });
+    const owner = await connect({ ...deps, names }, "owner");
+    const stranger = await connect({ ...deps, names }, "stranger");
+    expect((await call(owner, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: false }] });
+    expect((await call(owner, "set_my_short_name", { name: "simon" })).body).toMatchObject({ short_name: { name: "simon", address: "https://delt.at/at/simon", cannot_be_used: null } });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(stranger, "set_my_short_name", { name: "simon" })).isError).toBe(true);
+    expect((await call(stranger, "show_under_short_name", { calendar_id: "cal1", shown: true })).isError).toBe(true);
+    expect((await call(stranger, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [] });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(owner, "show_under_short_name", { calendar_id: "cal1", shown: true })).body).toEqual({ calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: true }] });
+    expect(names.places(OWNER)).toHaveLength(1);
+
+    // Whoever asks has to say it to the person before the name is theirs.
+    const { tools } = await owner.listTools();
+    expect(tools.find((t) => t.name === "set_my_short_name")?.description).toContain(NAME_IS_LENT);
+    for (const { name, inputSchema } of tools) expect({ name, more: inputSchema.additionalProperties }).toEqual({ name, more: false });
   });
 
   test("every tool refuses a field it does not know, says which, and tells the agent beforehand", async () => {

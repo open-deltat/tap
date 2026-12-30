@@ -1,13 +1,15 @@
 import { notFound, redirect } from "next/navigation";
 import { callerIp } from "@open-deltat/examples/lib/caller";
-import { farBookings } from "@open-deltat/examples/lib/names-live";
+import { accountNames, farBookings } from "@open-deltat/examples/lib/names-live";
 import { AmbientBackground } from "@/components/ambient-background";
 import { NotNow } from "@/components/names/not-now";
 import { PlaceList } from "@/components/place-list";
 
 export default async function NamePage({ params }: { params: Promise<{ name: string }> }) {
   const { name } = await params;
-  const found = await farBookings.home(name, await callerIp());
+  const account = accountNames.accountOf(name);
+  // An account's own name is known to us and shown to nobody, so the short name stands on top.
+  const found = account ? ({ ok: true, value: { site: name, places: accountNames.places(account) } } as const) : await farBookings.home(name, await callerIp());
   if (!found.ok) {
     if (found.why === "unavailable") notFound();
     return <NotNow name={name} why={found.why} href={`/at/${name}`} />;

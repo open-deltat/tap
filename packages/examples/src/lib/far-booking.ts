@@ -49,6 +49,7 @@ const recordAt = (name: string, { id, floor, name: called, slotMinutes, timezone
   bookingMode: "instant",
   display: DEFAULT_DISPLAY,
   listing: null,
+  underName: false,
   partOf: null,
 });
 

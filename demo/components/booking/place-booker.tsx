@@ -36,6 +36,7 @@ export function PlaceBooker({
   signedIn,
   autoPayCard,
   mailOn,
+  under,
 }: {
   place: Place;
   /** The table or seat the link was for. */
@@ -46,6 +47,8 @@ export function PlaceBooker({
   signedIn: boolean;
   autoPayCard: string | null;
   mailOn: boolean;
+  /** The short name whose page this is on. */
+  under?: string;
 }) {
   const { floor, timezone: tz } = place;
   const params = useSearchParams();
@@ -340,7 +343,7 @@ export function PlaceBooker({
                 <p className="text-sm text-dt-ink-2">{SIGN_IN_TO_BOOK}</p>
                 <div className="flex gap-2">
                   <Button asChild className="h-11 flex-1 sm:h-9">
-                    <a href={signInHref(signInFor.ids[0], { at: signInFor.start, more: signInFor.ids.slice(1) })}>Sign in</a>
+                    <a href={signInHref(signInFor.ids[0], { at: signInFor.start, more: signInFor.ids.slice(1) }, under)}>Sign in</a>
                   </Button>
                   <Button variant="ghost" className="h-11 sm:h-9" onClick={hold.letGo}>
                     Back

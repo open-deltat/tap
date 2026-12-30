@@ -34,7 +34,7 @@ How it works:
 - **When your computer is off**, or has no internet, the page says that you cannot be reached, and nobody can book. It connects again by itself.
 - **Guests sign in at delt.at.** Your server learns the name they type, their email if they type one, and an id that we make for your server alone. The limits of your calendars apply to them as to everybody else.
 - **You open your own site** at `http://localhost:3000` on that computer. From another one: `ssh -L 3000:localhost:3000 you@your-server`, then the same address.
-- **The page lists what you put in search.** Any other calendar opens for whoever has its link, which the dashboard shows.
+- **The page lists the calendars you put in search**, and any other you choose under its settings. The rest open for whoever has their link, which the dashboard shows.
 
 What does not work through a name: calendars that take payment by card, and calendars where you confirm each request. The page tells guests to ask you directly. Guests get no email from it either.
 

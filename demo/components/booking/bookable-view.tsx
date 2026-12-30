@@ -1,0 +1,28 @@
+import type { ReactNode } from "react";
+import { getPublicBookable } from "@open-deltat/examples/actions/public-bookables";
+import type { Display } from "@open-deltat/examples/lib/calendar-displays";
+import { isPlace } from "@open-deltat/examples/lib/place-times";
+import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
+import { AppointmentsView } from "@/components/booking/appointments-view";
+import { PlaceView } from "@/components/booking/place-view";
+import { SeenElsewhere } from "@/components/booking/seen-elsewhere";
+
+// One renderer per view on the list in calendar-displays.ts. Typed over that list, so a view added
+// there without a renderer here does not compile.
+const VIEWS: Record<Display, (props: { record: BookableRecord; under?: string }) => Promise<ReactNode>> = {
+  appointments: AppointmentsView,
+};
+
+/** The booking page of a calendar, table or seat of this site, by its own link or on the page of its owner's short name (`under`). */
+export async function BookableView({ record, seen, under }: { record: BookableRecord; seen?: string; under?: string }) {
+  // The link of one table or seat opens the whole place, with that one picked out.
+  const place = record.partOf === null ? record : await getPublicBookable(record.partOf);
+  if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} under={under} />;
+  const View = VIEWS[record.display];
+  return (
+    <>
+      <SeenElsewhere seen={seen} priceCents={record.priceCents} currency={record.currency} />
+      <View record={record} under={under} />
+    </>
+  );
+}

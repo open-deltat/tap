@@ -7,6 +7,8 @@ import { cancelling } from "../lib/cancelling-live";
 import { OWNER_MAIL, type OwnerMail, type OwnerSetting } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
 import { meetings } from "../lib/meetings";
+import type { MyName } from "../lib/account-names";
+import { accountNames } from "../lib/names-live";
 import { payments } from "../lib/payments-live";
 import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
@@ -124,6 +126,21 @@ export async function removeCalendarFromSearch(id: string): Promise<Outcome<Book
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
   return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: null });
+}
+
+/** Put the calendar on the page of its owner's short name, or take it off again. */
+export async function showUnderName(id: string, shown: boolean): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  return accountNames.show(o, id, shown);
+}
+
+/** Take a short name for the signed-in account, or another one in place of the one it has. */
+export async function takeName(name: string): Promise<Outcome<MyName>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to choose a name." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of tries. Try again in a while." };
+  return accountNames.take(o, name);
 }
 
 export async function renameCalendar(id: string, name: string): Promise<Outcome<BookableRecord>> {

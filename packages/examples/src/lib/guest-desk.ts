@@ -9,6 +9,7 @@ import { readPlaceDay } from "./place-service";
 import { isPlace } from "./place-times";
 import { nameTogether, type BookableRecord } from "./public-bookables";
 import { slotReadStart } from "./slots";
+import { placeOf, showsUnderName } from "./under-name";
 import { MAX_MY_BOOKINGS, MAX_PLACES, MAX_SITE_NAME_LENGTH, type AnswerTo, type AnyAnswer, type Ask, type THROUGH } from "./name-wire";
 
 // Answers what delt.at asks for guests who come through this server's name. Everything is decided here,
@@ -112,11 +113,7 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
         case "home":
           return {
             site: deps.siteName().slice(0, MAX_SITE_NAME_LENGTH),
-            places: registry
-              .list()
-              .filter((r) => r.listing !== null)
-              .slice(0, MAX_PLACES)
-              .map(({ id, name, slotMinutes, priceCents, currency, listing }) => ({ id, name, slotMinutes, priceCents, currency, place: listing?.place ?? null, kind: listing?.kind ?? null })),
+            places: registry.list().filter(showsUnderName).slice(0, MAX_PLACES).map(placeOf),
           } satisfies AnswerTo<"home">;
         case "calendar":
           return calendar(ask.id);

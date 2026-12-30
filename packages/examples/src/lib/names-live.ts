@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { createAccountNames } from "./account-names";
 import { authConfig, canonicalPrincipalId } from "./auth-config";
 import { bookingDetails } from "./booking-details-live";
 import { cancelling } from "./cancelling-live";
@@ -61,6 +62,8 @@ export const farBookings: FarBookings = (shared.__deltatFarBookings ??= createFa
   budget: holdBudget,
   reads: createRateLimiter({ limit: 300, windowMs: 60_000 }),
 }));
+
+export const accountNames = createAccountNames({ given: nameHub, registry: publicRegistry });
 
 /** Called once by server.ts. Without DELTAT_NAME this site has no name and calls nobody. */
 export async function startName(): Promise<void> {

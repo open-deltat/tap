@@ -4,7 +4,10 @@ import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-r
 import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
 import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
+import { nameAddress } from "@open-deltat/examples/lib/name-address";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
 import { ownName } from "@open-deltat/examples/lib/own-name";
+import { AccountName } from "@/components/names/account-name";
 import { OwnName } from "@/components/names/own-name";
 import { DashboardHeader }from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
@@ -45,6 +48,7 @@ export default async function DashboardPage({
 
   const person = await getSessionPrincipal();
   const name = person && maySetUpCalendars(person.principalId) ? ownName() : null;
+  const [before = "", after = ""] = (nameAddress("NAME").split("://")[1] ?? "").split("NAME");
   const mail = await myOwnerMail();
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
@@ -72,6 +76,7 @@ export default async function DashboardPage({
       {calendars.length > 0 ? (
         <>
           <CalendarList calendars={calendars} />
+          {person && accountNames.on() ? <AccountName mine={accountNames.mine(person.principalId)} before={before} after={after} /> : null}
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}

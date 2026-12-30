@@ -48,6 +48,8 @@ export interface BookableRecord {
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
   readonly listing: Listing | null;
+  /** Its owner put it on the page of their short name, where anybody can see it (under-name.ts). One in search is there anyway. */
+  readonly underName: boolean;
   /** The tables or seats people pick from, as they stand in the room. null: the calendar itself is what they book. */
   readonly floor: FloorPlan | null;
   /**
@@ -82,7 +84,7 @@ export const isBookingMode = (value: unknown): value is BookingMode =>
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "underName" | "floor" | "partOf"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -103,6 +105,7 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  readonly underName?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
   /**
@@ -164,6 +167,7 @@ export interface BookableRegistry {
       display?: Display;
       /** null takes the calendar out of search and deletes its place. */
       listing?: Listing | null;
+      underName?: boolean;
       /** null goes back to booking the calendar itself. */
       floor?: FloorPlan | null;
     }
@@ -238,6 +242,7 @@ function toPublic({
   bookingMode,
   display,
   listing,
+  underName,
   floor,
   ...record
 }: StoredRecord): BookableRecord {
@@ -251,6 +256,7 @@ function toPublic({
     bookingMode: bookingMode ?? "instant",
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     listing: isListing(listing) ? listing : null,
+    underName: underName === true,
     floor: floor ?? null,
     partOf: null,
   };
@@ -403,6 +409,7 @@ export function openBookableRegistry(
         ...(patch.bookingMode !== undefined && { bookingMode: patch.bookingMode }),
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
+        ...(patch.underName !== undefined && { underName: patch.underName }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
         ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };

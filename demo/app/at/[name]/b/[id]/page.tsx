@@ -1,10 +1,11 @@
 import { notFound } from "next/navigation";
 import { callerIp } from "@open-deltat/examples/lib/caller";
 import { farId, readFarId } from "@open-deltat/examples/lib/far-id";
-import { farBookings } from "@open-deltat/examples/lib/names-live";
+import { accountNames, farBookings } from "@open-deltat/examples/lib/names-live";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
 import { AmbientBackground } from "@/components/ambient-background";
 import { AppointmentsView } from "@/components/booking/appointments-view";
+import { BookableView } from "@/components/booking/bookable-view";
 import { PlaceView } from "@/components/booking/place-view";
 import { NotNow } from "@/components/names/not-now";
 
@@ -14,9 +15,16 @@ const NOT_THROUGH_HERE = {
   requests: "Here you ask for a time and they confirm it, and that does not work through this address yet. Ask them directly.",
 } as const;
 
-// The same booking page as /b/<id>, for a calendar on somebody's own server.
+// The same booking page as /b/<id>, for a calendar on somebody's own server, or on this site when the
+// name is an account's.
 export default async function NameBookingPage({ params }: { params: Promise<{ name: string; id: string }> }) {
   const { name, id } = await params;
+  const account = accountNames.accountOf(name);
+  if (account) {
+    const ours = accountNames.calendar(account, id);
+    if (!ours) notFound();
+    return <BookableView record={ours} under={name} />;
+  }
   const far = readFarId(farId(name, id));
   if (!far) notFound();
   const found = await farBookings.calendar(far, await callerIp());

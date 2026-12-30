@@ -40,9 +40,15 @@ describe("signing in comes back to the same page and day", () => {
   test("on somebody's own server it comes back under their name, with every table picked", () => {
     const [one, two] = ["01KDQ0000000000000000000AB", "01KDQ0000000000000000000AC"];
     const url = new URL(signInHref(`club~${one}`, { at: 2083226400000, more: [`club~${two}`] }), "https://delt.at");
-    expect(url.searchParams.get("returnTo")).toBe(`/at/club/b/${one}?at=2083226400000&more=${two}`);
+    // The page knows its tables with the name in front, so that is how the link has to name them.
+    expect(url.searchParams.get("returnTo")).toBe(`/at/club/b/${one}?at=2083226400000&more=club~${two}`);
     expect(bookingsHref(`club~${one}`)).toBe("/at/club/bookings");
     expect(bookingsHref(one)).toBe("/dashboard/bookings");
+  });
+
+  test("on the page of an account's short name it comes back there", () => {
+    const url = new URL(signInHref("01CAL", { day: "2036-01-07" }, "studio"), "https://delt.at");
+    expect(url.searchParams.get("returnTo")).toBe("/at/studio/b/01CAL?day=2036-01-07");
   });
 
   test("the page reopens on that day when it is still open, else on the first open day", () => {
