@@ -41,6 +41,8 @@ export interface StoredRows<V> {
   all(): V[];
   /** The rows whose `field` is one of `values`. */
   where(field: string, values: readonly string[]): V[];
+  /** What is stored in `field`, each once, as it was written and not as `read` makes it. */
+  valuesOf(field: string): string[];
   count(): number;
   change(put: readonly (readonly [string, V])[], remove?: readonly string[]): number;
 }
@@ -53,6 +55,7 @@ export function storedRows<V>(path: string, file: StoreFile, read: (row: unknown
     get: (id) => read(table.ask((database, name) => database.get(name, id), undefined)) ?? undefined,
     all: () => readable(table.ask((database, name) => database.all(name), [])),
     where: (field, values) => readable(table.ask((database, name) => database.where(name, field, values), [])),
+    valuesOf: (field) => table.ask((database, name) => database.valuesOf(name, field), []),
     count: () => table.ask((database, name) => database.count(name), 0),
     change: table.change,
   };

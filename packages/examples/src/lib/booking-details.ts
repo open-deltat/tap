@@ -225,9 +225,17 @@ export const bookingDetailsFile = listFile("rows", "bookingId", { by: ["calendar
 
 const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.trim().toLowerCase();
 
-export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
+export function openBookingDetailsStore(
+  path: string,
+  opts?: {
+    now?: () => number;
+    /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
+    canonicalAccount?: (account: string) => string;
+  }
+): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ?? null } : null));
+  const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
+  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ? canonicalAccount(row.account) : null } : null));
 
   return {
     async put(...details) {
@@ -249,7 +257,8 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       return rows.all().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      return rows.where("account", [account]);
+      // The rows are looked up by the id they were written with, which can be one the person had before.
+      return rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
     },
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());

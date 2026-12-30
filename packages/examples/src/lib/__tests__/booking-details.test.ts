@@ -39,6 +39,17 @@ describe("the booking-details store", () => {
     expect(await openBookingDetailsStore(path, { now: () => NOW }).get("b1")).toEqual(row({ account: null }));
   });
 
+  test("after the sign-in address has changed, somebody still finds what they booked before, and nobody else does", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const [before, after] = ["https://old.test#anna", "https://new.test#anna"];
+    await openBookingDetailsStore(path, { now: () => NOW }).put(row({ account: before }), row({ bookingId: "b2", account: "https://old.test#ben" }));
+    const store = openBookingDetailsStore(path, { now: () => NOW, canonicalAccount: (account) => account.replace("https://old.test", "https://new.test") });
+    await store.put(row({ bookingId: "b3", account: after }));
+    expect((await store.forAccount(after)).map((d) => [d.bookingId, d.account])).toEqual([["b1", after], ["b3", after]]);
+    expect(await store.get("b1")).toEqual(row({ account: after }));
+    expect(await store.forAccount(before)).toEqual([]);
+  });
+
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {
     const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });
     await store.put(row({ bookingId: "b1", email: "Anna@Example.com" }));

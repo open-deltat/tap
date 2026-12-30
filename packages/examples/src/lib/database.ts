@@ -31,6 +31,8 @@ export interface Database {
   get(store: string, id: string): unknown;
   /** The rows whose `field` is one of `values`. */
   where(store: string, field: string, values: readonly string[]): Entry[];
+  /** What the rows have in `field`, each once. Read from the index alone. */
+  valuesOf(store: string, field: string): string[];
   count(store: string): number;
   /** All of it or none. A row that is there is replaced and keeps its place. Returns how many were removed. */
   change(store: string, put: readonly Entry[], remove: readonly string[]): number;
@@ -108,6 +110,8 @@ function open(file: string): Database {
       return found ? JSON.parse(found.row) : undefined;
     },
     where: (store, name, values) => entries(`SELECT id, row FROM ${quoted(store)} WHERE ${field(name)} IN (SELECT value FROM json_each(?)) ORDER BY n`, JSON.stringify(values)),
+    valuesOf: (store, name) =>
+      sqlite.query<{ value: string }, []>(`SELECT DISTINCT ${field(name)} AS value FROM ${quoted(store)} WHERE ${field(name)} IS NOT NULL`).all().map(({ value }) => value),
     count: (store) => sqlite.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${quoted(store)}`).get()?.n ?? 0,
     change(store, put, remove) {
       const removing = sqlite.query(`DELETE FROM ${quoted(store)} WHERE id = ?`);
