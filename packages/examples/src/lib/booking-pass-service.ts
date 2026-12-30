@@ -305,6 +305,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     create(input) {
       const record = deps.registry.authorizeOwner(input.calendarId, input.owner);
       if (!record) return fail("You do not own this calendar.");
+      if (record.example) return fail("This calendar is an example that only you can see, so nobody else can book on it.");
       if (record.floor) return fail(NO_PASS_ON_PLAN);
       const at = now();
       const { from, to } = input;

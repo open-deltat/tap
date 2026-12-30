@@ -9,6 +9,7 @@ import { z } from "zod";
 import { dt, dtPublic } from "@open-deltat/examples/lib/deltat";
 import { trackBookings } from "@open-deltat/examples/lib/session-bookings";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
+import { isOwnersOnly } from "@open-deltat/examples/lib/public-bookables";
 import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
@@ -38,8 +39,9 @@ function clientFor(database: string | undefined) {
 // link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
   if (database !== "public") return ownSite() === null;
-  // A socket can't tell who it is, and one that is not open yet exists only for its owner.
-  return publicRegistry.get(resourceId)?.notOpenYet === null;
+  // A socket can't tell who it is, and what exists only for its owner is shown to nobody else.
+  const record = publicRegistry.get(resourceId);
+  return record !== undefined && !isOwnersOnly(record);
 }
 
 const dev = process.env.NODE_ENV !== "production";

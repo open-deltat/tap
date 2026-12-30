@@ -240,12 +240,13 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const registry = openBookableRegistry(tmpPath(`registry_${crypto.randomUUID()}`));
   registry.register({ id: "cal1", name: "Simon's week", slotMinutes: 30, timezone: "Europe/Berlin", owner: OWNER });
   registry.updateOwned("cal1", OWNER, { bookingMode: opts.mode ?? "request" });
-  const store = openMeetingRequestStore(tmpPath(`requests_${crypto.randomUUID()}`), { now: () => clock.now });
+  const paths = { requests: tmpPath(`requests_${crypto.randomUUID()}`), details: tmpPath(`details_${crypto.randomUUID()}`) };
+  const store = openMeetingRequestStore(paths.requests, { now: () => clock.now });
   const notices: OwnerNotice[] = [];
   const { dt, state } = fakeDeltaT();
   // The registry entry's kernel twin, so a read of the calendar's resource finds it.
   state.resources.set("cal1", { id: "cal1", parentId: null, name: "Simon's week", capacity: 1, bufferAfter: null });
-  const details = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => clock.now });
+  const details = openBookingDetailsStore(paths.details, { now: () => clock.now });
   const mailed: Mail[] = [];
   const mail = openGuestMail(tmpPath(`mail_${crypto.randomUUID()}`), {
     server: {
@@ -276,7 +277,7 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
   const stillTaken = createStillTaken({ dt, details, registry, now: () => clock.now });
   const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, details, stillTaken, now: () => clock.now });
-  return { registry, store, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, stillTaken, cancelling, payments: noPayments };
+  return { registry, store, paths, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, stillTaken, cancelling, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */

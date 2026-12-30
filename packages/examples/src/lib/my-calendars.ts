@@ -62,7 +62,7 @@ export interface MyCalendarsDeps {
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
-  meetings: Pick<MeetingService, "bookingCancelled">;
+  meetings: Pick<MeetingService, "bookingCancelled" | "forgetCalendar">;
   cancelling: Pick<Cancelling, "cancel">;
   stillTaken: Pick<StillTaken, "after">;
   details: BookingDetailsStore;
@@ -96,6 +96,8 @@ export interface MyCalendar {
   readonly bookingLink: string | null;
   /** Why nobody can book on it yet, or null. */
   readonly notOpenYet: NotOpenYet | null;
+  /** Part of the made-up business its owner looks around in. */
+  readonly example: boolean;
   readonly createdAt: number;
 }
 
@@ -115,7 +117,13 @@ export interface CreateCalendarInput {
   floor?: unknown;
   /** Only from lib/import: made, but closed to everybody until openOwnedCalendar. */
   notOpenYet?: NotOpenYet;
+  /** Only from example-service.ts, which has its own limits. */
+  example?: boolean;
 }
+
+/** How many more calendars this account can make. An example takes no place. */
+export const calendarsLeft = (registry: Pick<BookableRegistry, "listOwned">, owner: string): number =>
+  MAX_CALENDARS_PER_OWNER - registry.listOwned(owner).filter((r) => !r.example).length;
 
 /** A refusal that is about one field of what was sent says which, so a form can show it there. */
 type Checked<T> = { ok: true; value: T } | { ok: false; error: string; field?: keyof CreateCalendarInput };
@@ -279,6 +287,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     listing: record.listing,
     bookingLink: deps.bookingBase ? `${deps.bookingBase}/b/${record.id}` : null,
     notOpenYet: record.notOpenYet,
+    example: record.example,
     createdAt: record.createdAt,
   });
 
@@ -351,11 +360,12 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const checked = check(input);
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;
-      if (deps.registry.listOwned(owner).length + (creating.get(owner) ?? 0) >= MAX_CALENDARS_PER_OWNER) {
+      const counts = input.example ? 0 : 1;
+      if (counts > calendarsLeft(deps.registry, owner) - (creating.get(owner) ?? 0)) {
         return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one first.`);
       }
 
-      adjustCreating(owner, 1);
+      adjustCreating(owner, counts);
       try {
         const made = await createOwnedCalendar(deps, {
           name: input.name,
@@ -366,6 +376,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           bookingMode: input.takesMeetingRequests ? "request" : "instant",
           display,
           notOpenYet: input.notOpenYet,
+          example: input.example,
         });
         if (!made.ok) return made;
         const { id } = made.value;
@@ -385,7 +396,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
         if (deps.mail.on && contact) keepAddress(deps.mail, owner, await contact().catch(() => null));
         return ok(view(saved.value, { capacity, bufferAfter: bufferMinutes ? bufferMinutes * 60_000 : null }));
       } finally {
-        adjustCreating(owner, -1);
+        adjustCreating(owner, -counts);
       }
     },
 
@@ -468,7 +479,8 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     async delete(owner, calendarId) {
       const record = deps.registry.authorizeOwner(calendarId, owner);
       if (!record) return fail(NOT_YOURS);
-      const ahead = await futureBookings(record);
+      // Nobody is waiting for a booking that is made up.
+      const ahead = record.example ? 0 : await futureBookings(record);
       if (ahead === null) return fail(READ_FAILED);
       if (ahead > 0) {
         return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them first, with cancel_booking or on the dashboard.`);
@@ -478,7 +490,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!revoked.ok) return revoked;
       // deleteOwnedCalendar removes deltat's resource before the registry entry, so a failure leaves the
       // calendar in place and listed, which is what the answer then says.
-      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: true }).catch(() => null);
+      const removed = await deleteOwnedCalendar(deps, { id: calendarId, owner, onlyIfFree: !record.example }).catch(() => null);
       if (!removed?.ok) {
         const passes = revoked.value ? ` Its ${revoked.value} live booking pass${revoked.value === 1 ? " was" : "es were"} revoked.` : "";
         const reason = removed ? `${removed.error} So it was not deleted` : "The calendar could not be deleted just now, so it is still there";

@@ -47,6 +47,7 @@ const FIELD: Record<keyof CreateCalendarInput, CreateField | null> = {
   floor: "floor_plan",
   display: "display",
   notOpenYet: null,
+  example: null,
 };
 const isField = (key: PropertyKey | undefined): key is CreateField => Object.values(FIELD).some((f) => f === key);
 

@@ -28,7 +28,7 @@ export interface OwnerBooking {
 }
 
 export interface OwnerBookingsQuery {
-  /** Only this one. Left out: every calendar they own. */
+  /** Only this one. Left out: every calendar they own, except examples. */
   readonly calendarId?: string;
   /** YYYY-MM-DD, by the clock of each calendar. An evening past midnight belongs to the day it began. */
   readonly fromDay: string;
@@ -54,7 +54,8 @@ export async function listOwnerBookings(
   if (days > MAX_BOOKING_DAYS) return fail(`Ask for at most ${MAX_BOOKING_DAYS} days at a time.`);
   const owned = calendarId === undefined ? null : deps.registry.authorizeOwner(calendarId, owner);
   if (calendarId !== undefined && !owned) return fail("You do not own this calendar.");
-  const records = owned ? [owned] : deps.registry.listOwned(owner);
+  // An agent that asks who is coming this week must not hear of people who are made up.
+  const records = owned ? [owned] : deps.registry.listOwned(owner).filter((r) => !r.example);
 
   const inOne = async (record: BookableRecord) => {
     const [first, last] = [wholeDay(record, fromDay), wholeDay(record, toDay)];

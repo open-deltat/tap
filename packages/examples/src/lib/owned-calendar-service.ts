@@ -125,6 +125,7 @@ export async function createOwnedCalendar(
     bookingMode?: BookingMode;
     display?: Display;
     notOpenYet?: NotOpenYet;
+    example?: boolean;
   }
 ): Promise<Outcome<{ id: string }>> {
   const name = validateName(input.name);
@@ -153,6 +154,7 @@ export async function createOwnedCalendar(
       bookingMode: input.bookingMode,
       display: input.display,
       notOpenYet: input.notOpenYet,
+      example: input.example,
     });
   const failed = (err: unknown): Outcome<{ id: string }> => {
     console.error("createOwnedCalendar failed:", err);
@@ -408,10 +410,10 @@ export function setOwnedCalendarListing(
   deps: Pick<OwnedDeps, "registry">,
   input: { id: string; owner: string; listing: ListingInput | null }
 ): Outcome<BookableRecord> {
-  if (!deps.registry.authorizeOwner(input.id, input.owner)) {
-    return { ok: false, error: "You do not own this calendar." };
-  }
-  const listing = input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  if (!record) return { ok: false, error: "You do not own this calendar." };
+  if (record.example && input.listing) return { ok: false, error: "This calendar is an example that only you can see, so it cannot be in search." };
+  const listing =input.listing === null ? ({ ok: true, value: null } as const) : checkListing(input.listing);
   if (!listing.ok) return listing;
   const updated = deps.registry.updateOwned(input.id, input.owner, { listing: listing.value });
   return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
@@ -498,7 +500,12 @@ async function tellCancelled(
  * `onlyIfFree` it is refused instead while somebody holds or has booked a time that is not over.
  */
 export async function deleteOwnedCalendar(
-  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar" | "paidFor">; details: BookingDetailsStore; mail: GuestNotes },
+  deps: OwnedDeps & {
+    payments: Pick<Purchases, "refundCalendar" | "paidFor">;
+    details: BookingDetailsStore;
+    meetings: Pick<MeetingService, "forgetCalendar">;
+    mail: GuestNotes;
+  },
   input: { id: string; owner: string; onlyIfFree?: boolean }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so no table is added while its calendar goes.
@@ -524,10 +531,11 @@ export async function deleteOwnedCalendar(
         await deleteIfThere(deps.dt, input.id);
         // Again, for someone whose card went through while the calendar was being deleted.
         await refundAll();
+        if (record.example) deps.meetings.forgetCalendar(input.id);
         deps.registry.unregisterOwned(input.id, input.owner);
-        // Copied by the thousand, and for people who never came here, so they don't wait for the daily sweep.
-        const copied = (await deps.details.forCalendars(ids)).filter((d) => d.source === "import");
-        await deps.details.erase({ bookingId: copied.map((d) => d.bookingId) });
+        // Copied by the thousand, and for people who never came here, or made up: these don't wait for the daily sweep.
+        const gone = (await deps.details.forCalendars(ids)).filter((d) => record.example || d.source === "import");
+        await deps.details.erase({ bookingId: gone.map((d) => d.bookingId) });
         return { ok: true, value: null };
       } finally {
         messages.forEach((m) => m.done());

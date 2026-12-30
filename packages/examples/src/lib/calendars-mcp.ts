@@ -51,6 +51,8 @@ const describeCalendar = (c: MyCalendar) => ({
   booking_link: c.bookingLink,
   // Only on one brought over from elsewhere that nobody can book on yet; switch_import opens it.
   ...(c.notOpenYet && { open: false }),
+  // Made up, for its owner to look around in: nobody else can see it, and its bookings are nobody's.
+  ...(c.example && { example: true }),
   created_at: new Date(c.createdAt).toISOString(),
 });
 
