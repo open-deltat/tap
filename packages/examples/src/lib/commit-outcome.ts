@@ -38,6 +38,14 @@ export function isDefiniteRefusal(err: unknown): boolean {
   return code === "EXPIRED" || code === "NOT_FOUND";
 }
 
+/** Give a hold back. True once the kernel has answered that it is gone, false when nobody can tell. */
+export async function releaseForSure(dt: DeltaT, holdId: string): Promise<boolean> {
+  return dt.holds.release(holdId).then(
+    () => true,
+    (err: unknown) => isDefiniteRefusal(err)
+  );
+}
+
 /**
  * Release the hold FIRST, then read: any read taken before the release is answered is a snapshot a
  * late commit can overtake. Once the release is answered, a late commit was ordered before it (and
@@ -46,11 +54,7 @@ export function isDefiniteRefusal(err: unknown): boolean {
  * "that hold is gone" (which also leaves the bookings to decide), or a failed read, is unknown.
  */
 async function settleUnclearCommit(dt: DeltaT, target: CommitTarget): Promise<CommitOutcome> {
-  const released = await dt.holds.release(target.holdId).then(
-    () => true,
-    (err: unknown) => isDefiniteRefusal(err)
-  );
-  if (!released) return { kind: "unknown" };
+  if (!(await releaseForSure(dt, target.holdId))) return { kind: "unknown" };
   const bookings = await dt.bookings.get(target.resourceId, { start: target.start, end: target.end }).catch(() => null);
   if (!bookings) return { kind: "unknown" };
   const made = bookings.find((b) => b.start === target.start && b.end === target.end && b.label === target.label);

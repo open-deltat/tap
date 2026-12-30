@@ -278,6 +278,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           .put({
             bookingId: outcome.bookingId,
             calendarId: request.calendarId,
+            account: request.requester,
             name: request.contact.name,
             email: request.contact.email,
             note: request.note,

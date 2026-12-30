@@ -515,6 +515,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         .put({
           bookingId: outcome.bookingId,
           calendarId: pass.calendarId,
+          account: caller,
           name: name.value,
           email: null,
           note: forOwner.value,

@@ -1,8 +1,11 @@
+import { ulid } from "ulid";
 import { counterOffer, type AvailabilitySlot, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { commitAndConfirm, releaseForSure } from "./commit-outcome";
+import { MAX_OPEN_HOLDS, type OpenHolds } from "./open-holds";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
@@ -132,39 +135,77 @@ export async function listSlots(
 export const REQUESTS_ONLY = "This calendar takes meeting requests: ask for a time and the owner confirms it.";
 
 /**
+ * Whether holds and bookings here belong to an account: the owner asked for sign-in, or the time
+ * costs money. Something a person pays for has to be theirs, so a price needs no second switch.
+ */
+export function needsAccount(record: Pick<BookableRecord, "requireLoginToBook" | "priceCents">): boolean {
+  return record.requireLoginToBook || (record.priceCents ?? 0) > 0;
+}
+
+/**
  * Whether placing a hold here needs an account the caller does not have. Reading the schedule is
  * always public; booking can require sign-in. Every hold path asks this, including the /ws bridge,
  * which cannot see the site session and so always asks as signed out.
  */
-export function holdNeedsSignIn(record: Pick<BookableRecord, "requireLoginToBook"> | undefined, signedIn: boolean): boolean {
-  return record?.requireLoginToBook === true && !signedIn;
+export function holdNeedsSignIn(
+  record: Pick<BookableRecord, "requireLoginToBook" | "priceCents"> | undefined,
+  signedIn: boolean
+): boolean {
+  return record !== undefined && needsAccount(record) && !signedIn;
 }
 
+/** The code the booking page turns into a sign-in button (booker-refusal.ts). */
+export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
+
+export interface HoldDeps extends BookableDeps {
+  openHolds: OpenHolds;
+}
+
+/** Hold a time. `account` is the verified principal who asks, or null for someone signed out. */
 export async function holdSlot(
-  deps: BookableDeps,
+  deps: HoldDeps,
   id: string,
   start: number,
-  end: number
+  end: number,
+  account: string | null
 ): Promise<Outcome<{ holdId: string; expiresAt: number }>> {
   const record = deps.registry.get(id);
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
 
+  // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
+  const holdId = ulid();
+  const expiresAt = Date.now() + HOLD_TTL_MS;
+  const opened = deps.openHolds.open({
+    holdId,
+    calendarId: id,
+    start,
+    end,
+    expiresAt,
+    account: needsAccount(record) ? account : null,
+  });
+  if (!opened.ok) {
+    const minutes = Math.max(1, Math.ceil((opened.freeAt - Date.now()) / 60_000));
+    const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
+    return {
+      ok: false,
+      error: `You are already holding ${MAX_OPEN_HOLDS} times. Book one or go back from it, or try again in ${wait}.`,
+    };
+  }
+
   try {
-    // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen
-    // squat. deltat rejects the hold outright if the span is already taken, which is the real
+    // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard.
-    const hold = await deps.dt.holds.place({
-      resourceId: id,
-      start,
-      end,
-      expiresAt: Date.now() + HOLD_TTL_MS,
-    });
-    return { ok: true, value: { holdId: hold.id, expiresAt: hold.expiresAt } };
+    await deps.dt.holds.place({ id: holdId, resourceId: id, start, end, expiresAt });
+    return { ok: true, value: { holdId, expiresAt } };
   } catch (err) {
+    // The reply may have been lost after the hold was placed, so it stops counting only once deltat
+    // says it is gone.
+    if (await releaseForSure(deps.dt, holdId)) deps.openHolds.close(holdId);
     return { ok: false, error: holdRefusalText(err) };
   }
 }
@@ -200,22 +241,35 @@ export function bookerEmail(raw: string | null | undefined): Outcome<string | nu
   return shaped ? { ok: true, value } : { ok: false, error: "That email does not look right. Check it, or leave it empty." };
 }
 
+/** One answer for a hold that ran out, was never placed or is someone else's, so it reveals nothing. */
+const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again." } as const;
+
 /**
  * Book a held slot for the person who held it. The kernel gets an opaque label and nothing about the
- * person (NOT-02, GAP-02); their name and email go to booking-details, written after the kernel
- * booking so a refused commit leaves no row.
+ * person (NOT-02, GAP-02); their name, email and account go to booking-details, written after the
+ * kernel booking so a refused commit leaves no row.
+ *
+ * A hold placed by an account is booked by that account only. A visitor's hold has no account: its
+ * id, 80 random bits handed only to the browser that placed it, is all there is to check.
  */
 export async function commitHold(
-  deps: BookableDeps & { details: BookingDetailsStore },
+  deps: HoldDeps & { details: BookingDetailsStore },
   id: string,
   holdId: string,
   bookedBy: string,
-  email: string | null = null
+  email: string | null,
+  account: string | null
 ): Promise<Outcome<{ bookingId: string }>> {
   const record = deps.registry.get(id);
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   // A hold placed before the owner switched to requests must not become a booking either.
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
+  if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
+
+  const hold = deps.openHolds.get(holdId);
+  if (!hold || hold.calendarId !== id) return HOLD_GONE;
+  // The second half covers a visitor's hold from before the owner asked for sign-in or set a price.
+  if (hold.account !== account && (hold.account !== null || needsAccount(record))) return HOLD_GONE;
 
   // Sanitized under the same rule as every other display string: the owner reads it.
   const name = ((): Outcome<string> => {
@@ -229,19 +283,27 @@ export async function commitHold(
   const mail = bookerEmail(email);
   if (!mail.ok) return mail;
 
-  // The hold id is a bare ULID, which SEC-03 says must never authorize a commit on its own. Here it is
-  // 80 bits of randomness handed only to the browser that placed the hold, the app-tier version of
-  // that guarantee rather than the signed capability MCP-T1 specifies.
-  const committed = await deps.dt.holds.commit(holdId, { label: opaqueRef() }).then(
-    ({ bookingId }) => bookingId,
-    () => null
-  );
-  if (committed === null) return { ok: false, error: "That hold expired before it was confirmed. Pick the slot again." };
-  // A failed write loses the name on the owner's side, never the booking the person was told about.
+  const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start: hold.start, end: hold.end, label: opaqueRef() });
+  if (outcome.kind === "unknown") {
+    // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
+    return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
+  }
+  deps.openHolds.close(holdId);
+  if (outcome.kind === "not_booked") return HOLD_GONE;
+  // A failed write loses the person on the owner's side, never the booking they were told about.
   await deps.details
-    .put({ bookingId: committed, calendarId: id, name: name.value, email: mail.value, note: null, source: "web", createdAt: Date.now() })
+    .put({
+      bookingId: outcome.bookingId,
+      calendarId: id,
+      account: hold.account,
+      name: name.value,
+      email: mail.value,
+      note: null,
+      source: "web",
+      createdAt: Date.now(),
+    })
     .catch(() => {});
-  return { ok: true, value: { bookingId: committed } };
+  return { ok: true, value: { bookingId: outcome.bookingId } };
 }
 
 /**
@@ -250,10 +312,13 @@ export async function commitHold(
  * Not required for correctness: an abandoned hold expires on its own, which is the whole point of
  * modelling a negotiation as expiring state. This returns the slot in seconds instead of minutes
  * when someone changes their mind in front of us.
+ *
+ * It asks for no account: the page's last message as it closes may come after the session ran out,
+ * and refusing it would keep the time off sale for nobody.
  */
-export async function releaseHold(deps: BookableDeps, id: string, holdId: string): Promise<void> {
+export async function releaseHold(deps: HoldDeps, id: string, holdId: string): Promise<void> {
   if (!deps.registry.get(id)) return;
-  await deps.dt.holds.release(holdId).catch(() => {});
+  if (await releaseForSure(deps.dt, holdId)) deps.openHolds.close(holdId);
 }
 
 /** The owner's view of who booked. Gated on the manage key: the public page must never list this. */

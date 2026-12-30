@@ -3,12 +3,18 @@ import { holdNeedsSignIn } from "../bookable-service";
 
 // "Booking needs an account" is checked where a hold is placed, never only in the UI. The /ws bridge
 // cannot see the site session, so it asks the same question with signedIn = false and refuses: an
-// unauthenticated hold must never land where the owner asked for sign-in.
+// unauthenticated hold must never land where the owner asked for sign-in, or on a time that costs money.
 
-const record = (requireLoginToBook: boolean) => ({ requireLoginToBook });
+const record = (requireLoginToBook: boolean, priceCents: number | null = null) => ({ requireLoginToBook, priceCents });
 
 test("a calendar that needs sign-in refuses a hold from someone signed out", () => {
   expect(holdNeedsSignIn(record(true), false)).toBe(true);
+});
+
+test("a price asks for sign-in even where the owner switched it off", () => {
+  expect(holdNeedsSignIn(record(false, 4000), false)).toBe(true);
+  expect(holdNeedsSignIn(record(false, 4000), true)).toBe(false);
+  expect(holdNeedsSignIn(record(false, 0), false)).toBe(false);
 });
 
 test("it lets the signed-in through, and anyone through where sign-in is off", () => {

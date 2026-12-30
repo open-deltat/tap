@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 
 /**
- * Who booked: name, email and note, kept by the app against the kernel's booking id.
+ * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
  *
  * deltat is a timeline database and holds time only (NOT-02, GAP-02). A booking's kernel label is an
  * opaque reference (`opaqueRef`), never a person's name, so the WAL holds nothing to erase. These
@@ -26,12 +26,20 @@ export type BookingSource = "web" | "pass" | "meeting_request";
 export interface BookingDetails {
   readonly bookingId: string;
   readonly calendarId: string;
+  /**
+   * The account the booking belongs to (`iss#sub`), or null for a visitor without one. It decides whose
+   * booking it is; the name is only what someone typed. Never shown, not even to the calendar's owner.
+   */
+  readonly account: string | null;
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
   readonly source: BookingSource;
   readonly createdAt: number;
 }
+
+/** At rest: rows written before bookings had an account lack the field, and read as null. */
+type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
 
 export interface BookingDetailsStore {
   put(details: BookingDetails): Promise<void>;
@@ -104,12 +112,13 @@ export async function withWho(
 const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request"];
 const isNullableString = (v: unknown) => v === null || typeof v === "string";
 
-function isDetails(v: unknown): v is BookingDetails {
+function isDetails(v: unknown): v is StoredDetails {
   if (typeof v !== "object" || v === null) return false;
   const r: Record<string, unknown> = Object.fromEntries(Object.entries(v));
   return (
     typeof r.bookingId === "string" &&
     typeof r.calendarId === "string" &&
+    (r.account === undefined || isNullableString(r.account)) &&
     typeof r.name === "string" &&
     isNullableString(r.email) &&
     isNullableString(r.note) &&
@@ -123,7 +132,9 @@ function load(path: string): Map<string, BookingDetails> {
     if (!existsSync(path)) return new Map();
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows) ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, d])) : new Map();
+    return Array.isArray(rows)
+      ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }]))
+      : new Map();
   } catch {
     return new Map();
   }
