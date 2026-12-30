@@ -251,7 +251,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Close a day, some hours or a table for once",
       description:
-        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
+        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, counting one that somebody is just booking, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
       inputSchema: {
         calendar_id: CalendarId,
         day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),

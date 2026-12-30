@@ -52,6 +52,15 @@ describe("closing for once", () => {
     expect(await listed()).toEqual([]);
   });
 
+  test("counts who is just booking as well, and not a hold that ran out", async () => {
+    const { deps, close, clock } = setup();
+    const noon = Date.parse(day(2)) + 12 * 3_600_000;
+    for (const [i, expiresAt] of [clock.now + 60_000, clock.now - 1].entries()) {
+      await deps.dt.holds.place({ resourceId: "cal1", start: noon + i, end: noon + i + 1, expiresAt });
+    }
+    expect(await close(all)).toMatchObject({ ok: true, value: { stillBooked: 1 } });
+  });
+
   test("asked twice, it is closed once", async () => {
     const { close, listed } = setup();
     await Promise.all([close(all), close(all), close({ ...all, hours: { from: "12:00", to: "13:00" } })]);

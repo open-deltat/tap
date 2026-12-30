@@ -75,7 +75,7 @@ export async function closedTimes(dt: DeltaT, record: BookableRecord, now: numbe
     .sort((a, b) => a.start - b.start);
 }
 
-/** Close a calendar, or some of its tables, for once. Also says how many bookings still stand in that time. */
+/** Close a calendar, or some of its tables, for once. Also says how many are booked or being booked in that time. */
 export async function closeForOnce(
   deps: ClosedTimesDeps,
   input: { id: string; owner: string; close: unknown }
@@ -107,12 +107,16 @@ export async function closeForOnce(
     }
     await dt.rules.create(open.map((resourceId) => ({ resourceId, ...span, blocking: true })));
 
-    const booked = await dt.bookings.getMany(items ?? resourceIdsOf(record), span);
+    const within = items ?? resourceIdsOf(record);
+    // A guest who is about to confirm or is paying still gets the time. Holds first: one that is booked
+    // in between is then counted twice, not missed.
+    const held = Object.values(await dt.holds.getMany(within, span)).flat().filter((h) => h.expiresAt > now);
+    const booked = Object.values(await dt.bookings.getMany(within, span)).flat().filter((b) => b.end > now);
     return {
       ok: true,
       value: {
         closed: (await closedTimes(dt, record, now)).filter((c) => targets.includes(c.resourceId) && c.start <= span.start && c.end >= span.end),
-        stillBooked: Object.values(booked).flat().filter((b) => b.end > now).length,
+        stillBooked: held.length + booked.length,
       },
     };
   });
