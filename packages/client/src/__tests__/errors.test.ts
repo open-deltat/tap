@@ -41,6 +41,17 @@ describe("counterOffer", () => {
     ]);
   });
 
+  test("says whether a hold or a booking is in the way, and nothing when the server did not", () => {
+    expect(counterOffer(detailOf({ ...validBody, blocked_by: "hold" }))?.blockedBy).toBe("hold");
+    expect(counterOffer(detailOf({ ...validBody, blocked_by: "booking" }))?.blockedBy).toBe("booking");
+    // An older server, or a word this build does not know.
+    for (const body of [validBody, { ...validBody, blocked_by: "ghost" }]) {
+      const offer = counterOffer(detailOf(body));
+      expect(offer).not.toBeNull();
+      expect(offer).not.toHaveProperty("blockedBy");
+    }
+  });
+
   test("a schedule refusal says the same span is not worth retrying", () => {
     // Alternatives and retryability are different questions. A caller that conflated them would
     // hammer a span that will never open, because the calendar is simply shut then.

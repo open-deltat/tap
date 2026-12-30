@@ -10,9 +10,13 @@ export class Bookings {
    * Create one or more bookings in a single round-trip. All-or-nothing: if any item conflicts, the
    * whole batch is rejected and nothing persists, so a multi-seat purchase can't half-commit. Times
    * are Unix ms over `[start, end)`.
+   *
+   * An item may carry its own `id` (a ULID you have stored). If the answer never arrives, send the
+   * same call again: SQLSTATE 23505 means the first one made the bookings.
    */
   async create(
     items: {
+      id?: string;
       resourceId: string;
       start: number;
       end: number;
@@ -22,7 +26,7 @@ export class Bookings {
     if (items.length === 0) return [];
 
     const bookings: Booking[] = items.map((item) => ({
-      id: ulid(),
+      id: item.id ?? ulid(),
       resourceId: item.resourceId,
       start: item.start,
       end: item.end,
@@ -59,6 +63,15 @@ export class Bookings {
   /** Cancel (delete) a booking by id. */
   async cancel(id: string): Promise<void> {
     await this.sql`DELETE FROM bookings WHERE id = ${id}`;
+  }
+
+  /**
+   * One booking by its id, or null if there is none. Needs a deltat newer than 0.5.0; an older one
+   * refuses the read with SQLSTATE 42601.
+   */
+  async find(id: string): Promise<Booking | null> {
+    const [row] = await this.sql`SELECT * FROM bookings WHERE id = ${id}`;
+    return row ? mapBooking(row) : null;
   }
 
   /**

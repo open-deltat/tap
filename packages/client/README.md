@@ -67,6 +67,31 @@ for, so read the hold back with `holds.get` when you need the effective expiry (
 renewal logic). A hold that must outlive the cap has to be re-placed or renewed before it expires.
 `commit` rejects if the hold is unknown, already released, or expired; place a new hold and retry.
 
+### When the answer never arrives
+
+A connection can drop after the server booked and before you heard. Make the id yourself, store it, and
+send the same call again with the same id. Do not only look the booking up: the first call may still be
+on its way, so "not there" is no answer until the second call has been.
+
+```ts
+const bookingId = ulid(); // store this before the next line
+const commit = () => dt.holds.commit(hold.id, { bookingId });
+// A real answer from the server has a five-character SQLSTATE; a dropped connection does not.
+const answered = (err: unknown) => /^[0-9A-Z]{5}$/.test(sqlstateOf(err) ?? "");
+
+await commit().catch(async (err) => {
+  if (answered(err)) throw err; // the server said no
+  await commit().catch(async (again) => {
+    // Refused the second time: the hold is gone, because the first call booked it or it ran out.
+    if (!answered(again) || !(await dt.bookings.find(bookingId))) throw again;
+  });
+});
+```
+
+`holds.place`, `holds.placeMany`, `holds.commitMany` and `bookings.create` take ids too. Sending one of
+the placing or creating calls again is refused with SQLSTATE 23505 when the first one went through.
+`find` needs a deltat newer than 0.5.0.
+
 ## API
 
 - **`resources`**: hierarchical create/update/delete/get

@@ -19,6 +19,12 @@ may still carry breaking changes.
   to an empty or host-dependent schedule.
 
 ### Added
+- `holds.place`, `holds.placeMany`, `holds.commit`, `holds.commitMany` and `bookings.create` accept ids
+  made by the caller, so a call whose answer was lost can be sent again without booking twice, and
+  `holds.find(id)` and `bookings.find(id)` read one row back. The README shows the safe order. Ids left
+  out are made by the client, as before. `find` needs a deltat newer than 0.5.0.
+- `counterOffer(err).blockedBy` is `"hold"` or `"booking"`: a hold runs out, so waiting may help. Sent
+  by a deltat newer than 0.5.0, absent from older ones.
 - `holds.placeMany` and `holds.commitMany` hold several resources at once and book them, each all
   or none (a camera body, its lens and the crew). Each is one statement, deliberately never chunked,
   because the server makes a statement all-or-nothing and a sequence of them is not. Needs deltat
