@@ -1,108 +1,61 @@
-import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { temporaryName } from "./temporary-name";
+import type { z } from "zod";
+import type { Entry } from "./database";
+import type { StoreFile } from "./move-files";
+import { openTable } from "./stored-rows";
 
 /**
- * A store's rows, in a file that another process may write as well.
+ * A store's rows in memory, read again whenever another process has written to the database.
  *
- * A store loads its file once and then writes its own copy over it. That is right for the one process
- * there is, except in the seconds when a new container has started and the old one is still finishing:
- * without this, the first thing the new one writes takes back everything the old one did since.
+ * For the seconds when a new container has started and the old one is still finishing: without this, the
+ * one would not see what the other does.
  */
 export interface SharedRows<V> {
-  /** As they are now. The next call can have other rows: another process does not wait for this one. */
+  /** As they are now. Copy them before you go through them and change some. */
   now(): ReadonlyMap<string, V>;
-  /**
-   * Write `next`, a changed copy of `from`, the rows that `now()` gave. What another process wrote since
-   * then stays: only what differs between the two goes on top of it. A row that is only in `from` was
-   * deleted here, so `from` is what the copy was made of, not what `now()` says later.
-   */
-  write(from: ReadonlyMap<string, V>, next: ReadonlyMap<string, V>): void;
+  /** All of it or none, and on the disk when this returns. After a write that failed, both have what was there before. */
+  change(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
+  /** The same in memory only, for what still counts when the disk cannot be written to. */
+  remember(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
 }
 
-export interface SharedFile<V> {
-  /** Null for a file that cannot be read; the rows from before stay then. */
-  read(): ReadonlyMap<string, V> | null;
-  content(rows: ReadonlyMap<string, V>): unknown;
-  /** Who can read the file, where that is not everybody on the machine. */
-  readonly mode?: number;
+/** For a store that must not go on without one of its rows. */
+export function readStrictly<T>(path: string, schema: z.ZodType<T>, row: unknown): T {
+  const parsed = schema.safeParse(row);
+  if (!parsed.success) throw new Error(`What was in ${path} cannot be read from the database. Restore it from a backup.`);
+  return parsed.data;
 }
 
-export function sharedRows<V>(path: string, { read, content, mode }: SharedFile<V>): SharedRows<V> {
-  /** The same before and after a rename. */
-  const stamp = (of: string): string | null => {
-    const file = statSync(of, { bigint: true, throwIfNoEntry: false });
-    return file ? `${file.ino} ${file.mtimeNs} ${file.size}` : null;
+/**
+ * `read` gets every row. It leaves out what it cannot read, or throws where the store must not go on
+ * without it. `atRest` is how one is written down, where that is not the same.
+ */
+export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readonly Entry[]) => Map<string, V>, atRest: (row: V) => unknown = (row) => row): SharedRows<V> {
+  const table = openTable(path, file);
+  const last: { rows: Map<string, V>; stamp: number | null } = { rows: new Map(), stamp: null };
+  const current = () => {
+    const stamp = table.stamp();
+    if (stamp !== last.stamp) {
+      last.rows = read(table.ask((database, name) => database.all(name), []));
+      last.stamp = stamp;
+    }
+    return last.rows;
   };
-  const last: { rows: ReadonlyMap<string, V>; stamp: string | null } = { rows: new Map(), stamp: null };
+  const remember: SharedRows<V>["remember"] = (put, remove = []) => {
+    const rows = current();
+    remove.forEach((id) => rows.delete(id));
+    put.forEach(([id, row]) => rows.set(id, row));
+  };
   return {
-    now() {
-      const there = stamp(path);
-      // A file that is gone takes nothing with it: the next change writes it again.
-      if (there !== null && there !== last.stamp) {
-        last.rows = read() ?? last.rows;
-        last.stamp = there;
-      }
-      return last.rows;
-    },
-    // Sibling, then rename, so that a crash or a full disk leaves the old file. The rows change here only
-    // once they are on the disk: after a write that failed, both have what was there before.
-    write(from, next) {
-      mkdirSync(dirname(path), { recursive: true });
-      const tmp = temporaryName(path);
-      const mine = { rows: next, onTopOf: from === last.rows ? last.stamp : "older rows" };
-      for (;;) {
-        writeFileSync(tmp, JSON.stringify(content(mine.rows)), { mode });
-        const written = stamp(tmp);
-        const there = alone(path, () => {
-          const found = stamp(path);
-          const isAsRead = found === null || found === mine.onTopOf;
-          if (isAsRead) renameSync(tmp, path);
-          return isAsRead ? null : found;
-        });
-        if (there === null) {
-          last.rows = mine.rows;
-          last.stamp = written;
-          return;
-        }
-        const theirs = read();
-        mine.rows = theirs === null ? next : changedOnTop(theirs, from, next);
-        mine.onTopOf = there;
-      }
+    now: current,
+    remember,
+    change(put, remove = []) {
+      if (put.length + remove.length === 0) return;
+      current();
+      const alone = (last.stamp ?? 0) + 1;
+      table.change(put.map(([id, row]) => [id, atRest(row)]), remove);
+      // Nobody else changed anything meanwhile, so there is nothing to read again.
+      if (table.stamp() === alone) last.stamp = alone;
+      remember(put, remove);
     },
   };
-}
-
-const LOCK_MS = 1000;
-const never = new Int32Array(new SharedArrayBuffer(4));
-
-/** One process at a time. It takes well under a millisecond, so one that has it for a second died with it. */
-function alone<T>(path: string, work: () => T): T {
-  const lock = `${path}.lock`;
-  const until = Date.now() + LOCK_MS;
-  while (!isMade(lock) && Date.now() < until) Atomics.wait(never, 0, 0, 1);
-  try {
-    return work();
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-}
-
-/** Of two that make the same folder, one is told that it is there already. */
-function isMade(folder: string): boolean {
-  try {
-    mkdirSync(folder);
-    return true;
-  } catch (e) {
-    if (e instanceof Error && "code" in e && e.code === "EEXIST") return false;
-    throw e;
-  }
-}
-
-/** `theirs` with what was changed between `before` and `next`. A row that was not touched is the same object in both. */
-function changedOnTop<V>(theirs: ReadonlyMap<string, V>, before: ReadonlyMap<string, V>, next: ReadonlyMap<string, V>): ReadonlyMap<string, V> {
-  const rows = new Map(theirs);
-  for (const id of before.keys()) if (!next.has(id)) rows.delete(id);
-  for (const [id, row] of next) if (before.get(id) !== row) rows.set(id, row);
-  return rows;
 }

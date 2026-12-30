@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { readJsonFile } from "../json-file";
-import { sharedRows } from "../shared-rows";
+import { listFile } from "../move-files";
+import { readStrictly, sharedRows } from "../shared-rows";
 import { LABEL_KINDS } from "./source";
 import { ChoicesSchema } from "./understand";
 import type { UnsureLine } from "./unsure";
@@ -14,8 +14,6 @@ import type { UnsureLine } from "./unsure";
  * Whether a calendar is open is on the calendar (notOpenYet), not here. A link to an old calendar lets
  * anyone read it, and what is not copied has names in it, so all of that is kept only until the owner
  * switches over, and the link is never shown. What entries say goes after 30 days in any case.
- *
- * One file, one process, like the registry beside it.
  */
 const Line = z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() });
 const ImportRecord = z.object({
@@ -76,7 +74,7 @@ export interface Imports {
   erase(said: string): number;
 }
 
-const Stored = z.object({ rows: z.array(ImportRecord) });
+export const importsFile = listFile("rows", "id", { strict: ImportRecord });
 
 const DELETED = "Text deleted";
 const WHY_DELETED = "was left out by your assistant, and its reason is deleted";
@@ -109,29 +107,24 @@ export const forgetText = (record: ImportRecord): ImportRecord => ({ ...withoutT
 
 /** `canonicalOwner` maps a stored owner id to the one id its person has now, as in the registry: the two are compared. */
 export function openImports(path: string, { canonicalOwner = (owner) => owner }: { readonly canonicalOwner?: (owner: string) => string } = {}): Imports {
-  const shared = sharedRows<ImportRecord>(path, {
-    read: () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, { ...r, owner: canonicalOwner(r.owner) }])),
-    content: (rows) => ({ rows: [...rows.values()] }),
-    mode: 0o600,
-  });
+  const readRow = (row: unknown): ImportRecord => {
+    const record = readStrictly(path, ImportRecord, row);
+    return { ...record, owner: canonicalOwner(record.owner) };
+  };
+  const shared = sharedRows(path, importsFile, (rows) => new Map(rows.map(([id, row]) => [id, readRow(row)])));
   // One that cannot be read stops the server here, and not at somebody's switch.
   shared.now();
   return {
     list: () => [...shared.now().values()],
-    put(record) {
-      const rows = shared.now();
-      shared.write(rows, new Map([...rows, [record.id, record]]));
-    },
+    put: (record) => shared.change([[record.id, record]]),
     delete(id) {
-      const rows = shared.now();
-      if (rows.has(id)) shared.write(rows, new Map([...rows].filter(([other]) => other !== id)));
+      if (shared.now().has(id)) shared.change([], [id]);
     },
     erase(said) {
       const wanted = said.trim().toLowerCase();
       if (wanted === "") return 0;
-      const rows = shared.now();
-      const cleaned = [...rows.values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted))).filter((c) => c.deleted > 0);
-      if (cleaned.length > 0) shared.write(rows, new Map([...rows, ...cleaned.map(({ record }) => [record.id, record] as const)]));
+      const cleaned = [...shared.now().values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted))).filter((c) => c.deleted > 0);
+      shared.change(cleaned.map(({ record }) => [record.id, record]));
       return cleaned.reduce((n, c) => n + c.deleted, 0);
     },
   };

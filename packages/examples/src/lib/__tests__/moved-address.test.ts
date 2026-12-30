@@ -129,20 +129,23 @@ describe("where a person has one row, and used the site at the new address befor
     };
     const sent: Mail[] = [];
     const dt = { bookings: { getMany: async () => ({ court: [{ id: "b1", resourceId: "court", start: T, end: T + 60 * MIN, label }] }) } };
-    const mail = openGuestMail(stored("mail", { rows: [row], sent: [], accounts }), {
-      dt: dt as unknown as Parameters<typeof openGuestMail>[1]["dt"],
-      site: "https://new.example.org",
-      now: () => T,
-      canonicalAccount,
-      server: {
-        from: "bookings@example.org",
-        send: async (m) => {
-          sent.push(m);
-          return "sent";
+    const path = stored("mail", { rows: [row], sent: [], accounts });
+    /** As after a restart. */
+    const open = () =>
+      openGuestMail(path, {
+        dt: dt as unknown as Parameters<typeof openGuestMail>[1]["dt"],
+        site: "https://new.example.org",
+        now: () => T,
+        canonicalAccount,
+        server: {
+          from: "bookings@example.org",
+          send: async (m) => {
+            sent.push(m);
+            return "sent";
+          },
         },
-      },
-    });
-    return { mail, sent };
+      });
+    return { mail: open(), open, sent };
   }
 
   test("a message that waits still reaches the owner", async () => {
@@ -155,6 +158,12 @@ describe("where a person has one row, and used the site at the new address befor
   test("what the owner chose is not undone by the row that a sign-in at the new address made", () => {
     const { mail } = mailOf({ [was("olivia")]: { email: "olivia@example.org", when: "never" }, [is("olivia")]: { email: null, when: "each" } });
     expect(mail.owners.get(is("olivia"))).toMatchObject({ email: "olivia@example.org", when: "never" });
+  });
+
+  test("what the owner chooses at the new address stays after a restart, also what every account starts with", () => {
+    const { mail, open } = mailOf({ [was("olivia")]: { email: "olivia@example.org", when: "never" } });
+    mail.owners.choose(is("olivia"), "each");
+    expect(open().owners.get(is("olivia"))).toMatchObject({ email: "olivia@example.org", when: "each" });
   });
 });
 

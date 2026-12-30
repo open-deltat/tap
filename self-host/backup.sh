@@ -29,6 +29,11 @@ trap 'exit 1' INT TERM HUP
 running=$(docker compose ps site --status running --quiet)
 [ -n "$running" ] || echo "The site is not running. Copying its files as they are." >&2
 docker compose pause >/dev/null 2>&1 || true
+# A database that is copied while it is written to can be damaged in the copy.
+if [ -n "$(docker compose ps site deltat --status running --status restarting --quiet)" ]; then
+  echo "No backup was made, because the site could not be paused. What Docker says: docker compose pause" >&2
+  exit 1
+fi
 docker compose run --rm -T files tar -C /all -czf - .env data >"$file.part" </dev/null
 # Read back before it counts as a backup: a full disk leaves half a file.
 tar -tzf "$file.part" >/dev/null

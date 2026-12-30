@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 // Ownership without accounts: creating a bookable mints one secret, it is shown once, and only its
 // digest is kept. Anyone holding the secret is the owner; the server cannot impersonate them and a
-// leaked registry file hands over nothing replayable.
+// leaked registry hands over nothing replayable.
 
 /** 192 bits. Well past the 128-bit floor, and divisible by 3 so base64url needs no padding. */
 const KEY_BYTES = 24;

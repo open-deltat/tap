@@ -7,8 +7,8 @@ import { describeSpan } from "./meeting-request-service";
 import { hashManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { NOT_BOOKED_UNSAVED, NOT_HELD_UNSAVED, bookHeld, written } from "./book-held";
 import { takenAway } from "./closing";
-import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
@@ -238,8 +238,9 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     expiresAt: pass.expiresAt,
   });
 
+  /** A full disk loses the line in the log, and not the answer: a booking that stands is never reported as an error. */
   const audit = (pass: BookingPass, caller: string, action: PassAction, detail: string | null = null) =>
-    deps.store.recordUse(pass.id, { at: now(), action, principal: caller, detail });
+    void written("The use of a booking pass", () => deps.store.recordUse(pass.id, { at: now(), action, principal: caller, detail }));
 
   /** Refuse a use of a pass the caller does hold, and log why. */
   const refuse = <T>(pass: BookingPass, caller: string, message: string): Outcome<T> => {
@@ -297,7 +298,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     const at = now();
     for (const hold of liveHolds(pass, at)) {
       await deps.dt.holds.release(hold.holdId).catch(() => {});
-      deps.store.releaseHold(pass.id, hold.holdId, at);
+      written("The end of a hold with a pass", () => deps.store.releaseHold(pass.id, hold.holdId, at));
     }
   };
 
@@ -439,14 +440,15 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       // unclaimed pass cannot both get a hold: the loser finds it claimed, which reads as not valid.
       const claimerName = pass.claim || !name ? null : await name().catch(() => null);
       const claimedBefore = deps.store.get(pass.id)?.claim ?? null;
-      const current = pass.claim ? pass : deps.store.claim(pass.id, { principal: caller, name: claimerName });
+      const current = pass.claim ? pass : written("The claim on a pass", () => deps.store.claim(pass.id, { principal: caller, name: claimerName }));
+      if (current === "not_written") return NOT_HELD_UNSAVED;
       if (!current) return refuse(pass, caller, PASS_NOT_VALID);
       // Only a hold that lands keeps a claim this call took; otherwise one deliberately bad hold by
       // anyone holding the string would lock the intended agent out. Kept while another hold of the
       // claimer's is still on its way: that one may land, and it is theirs.
       const tookClaim = claimedBefore === null;
       const refuseAndGiveBack = (message: string) => {
-        if (tookClaim && placingFor(pass.id) === 1) deps.store.unclaim(pass.id, caller);
+        if (tookClaim && placingFor(pass.id) === 1) written("The end of a claim on a pass", () => deps.store.unclaim(pass.id, caller));
         return refuse<{ scope: PassScope; holdId: string; start: number; end: number; expiresAt: number }>(pass, caller, message);
       };
       if (liveHolds(current, at).length + placingFor(pass.id) >= MAX_LIVE_HOLDS_PER_PASS) {
@@ -466,7 +468,13 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
           await deps.dt.holds.release(placed.id).catch(() => {});
           return refuseAndGiveBack(CHANGED_BY_OWNER);
         }
-        const added = deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller });
+        const added = written("A hold with a pass", () =>
+          deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller })
+        );
+        if (added === "not_written") {
+          await deps.dt.holds.release(placed.id).catch(() => {});
+          return refuseAndGiveBack(NOT_HELD_UNSAVED.error);
+        }
         if (!added) {
           // Spent or revoked while the hold was being placed: give the time straight back.
           await deps.dt.holds.release(placed.id).catch(() => {});
@@ -487,7 +495,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const hold = pass.holds.find((h) => h.holdId === holdId && h.outcome.status === "live" && h.placedBy === caller);
       if (!hold) return refuse(pass, caller, NOT_THIS_PASS);
       if (hold.expiresAt <= now()) {
-        deps.store.releaseHold(pass.id, holdId, now());
+        written("The end of a hold with a pass", () => deps.store.releaseHold(pass.id, holdId, now()));
         return refuse(pass, caller, "That hold has expired. Hold the time again.");
       }
       const name = displayText(bookedBy, "name", MAX_NAME_LENGTH);
@@ -496,7 +504,9 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       if (!forOwner.ok) return refuse(pass, caller, forOwner.error);
 
       // The compare-and-set: from here until the commit answers, no other booking can start on it.
-      if (!deps.store.beginSpend(pass.id)) return refuse(pass, caller, BUSY);
+      const begun = written("The use of a booking pass", () => deps.store.beginSpend(pass.id));
+      if (begun === "not_written") return NOT_BOOKED_UNSAVED;
+      if (!begun) return refuse(pass, caller, BUSY);
       spendingHere.add(pass.id);
       const { calendarId } = pass;
       const { start, end } = hold;
@@ -507,43 +517,41 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name: name.value, email: null }),
       });
       // commit-outcome.ts decides what the commit did, lost replies included; `unknown` keeps the pass spending.
-      const outcome = await commitAndConfirm(deps.dt, { resourceId: calendarId, holdId, start, end, label }).finally(() => {
+      const who = { account: caller, name: name.value, email: null, note: forOwner.value, source: "pass", createdAt: now() } as const;
+      const outcome = await bookHeld(deps, { resourceId: calendarId, holdId, start, end, label }, who).finally(() => {
         spendingHere.delete(pass.id);
         message.done();
       });
+      if (outcome.kind === "not_written") {
+        // If this is not written either, the pass stays `spending`, and its owner can revoke it.
+        written("The end of a booking with a pass", () => deps.store.finishSpend(pass.id, { booked: false, holdId, at: now() }));
+        await deps.dt.holds.release(holdId).catch(() => {});
+        return refuse(pass, caller, NOT_BOOKED_UNSAVED.error);
+      }
       if (outcome.kind === "unknown") {
         // The safe direction: the pass stays `spending`, so it books nothing more; the owner can revoke it.
         return refuse(pass, caller, COULD_NOT_CONFIRM);
       }
       if (outcome.kind === "not_booked") {
         // No release here: the kernel refused because the hold is gone, or the unclear path released it.
-        deps.store.finishSpend(pass.id, { booked: false, holdId, at: now() });
+        written("The end of a booking with a pass", () => deps.store.finishSpend(pass.id, { booked: false, holdId, at: now() }));
         return refuse(pass, caller, NOT_BOOKED);
       }
-      const finished = deps.store.finishSpend(pass.id, {
-        booked: true,
-        holdId,
-        at: now(),
-        bookingId: outcome.bookingId,
-        // The name and note go to booking-details below, the one place a person is kept.
-        bookedBy: "",
-        note: null,
-      });
+      const saved = written("A booking with a pass", () =>
+        deps.store.finishSpend(pass.id, {
+          booked: true,
+          holdId,
+          at: now(),
+          bookingId: outcome.bookingId,
+          // The name and note are in booking-details, the one place a person is kept.
+          bookedBy: "",
+          note: null,
+        })
+      );
+      // Not written, the booking stands all the same, and the pass stays `spending`: it books nothing more.
+      const finished = saved === "not_written" ? { ...pass, state: { status: "spent", spentAt: now() } as const } : saved;
       // Only this function moves a pass out of `spending`, and revoke waits while it is in flight.
       if (!finished) throw new Error(`Booking pass ${pass.id} left the spending state during its own spend.`);
-      // After the kernel booking: a failed write loses the name on the owner's side, never the booking.
-      await deps.details
-        .put({
-          bookingId: outcome.bookingId,
-          calendarId: pass.calendarId,
-          account: caller,
-          name: name.value,
-          email: null,
-          note: forOwner.value,
-          source: "pass",
-          createdAt: now(),
-        })
-        .catch(() => {});
       if (finished.state.status === "spent") await releaseLive(finished);
       audit(pass, caller, "book", outcome.bookingId);
       // The guest's name and note are quoted (JSON-escaped), so an owner's agent reads them as data.

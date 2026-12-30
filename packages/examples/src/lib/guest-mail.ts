@@ -1,6 +1,4 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import type { DeltaT } from "@open-deltat/client";
 import { expandRecurrence } from "@open-deltat/client/recurrence";
 import { z } from "zod";
@@ -9,7 +7,9 @@ import { calendarUid, opaqueRef } from "./booking-details";
 import { renderBooking } from "./ics";
 import type { Mail, MailServer } from "./mail-server";
 import { dayAndTime, describeSpan } from "./meeting-request-service";
+import type { StoreFile } from "./move-files";
 import { nameTogether, type BookableRegistry } from "./public-bookables";
+import { sharedRows } from "./shared-rows";
 
 /**
  * Messages about a booking. The guest hears that it is booked, and that the owner cancelled it. The
@@ -225,20 +225,61 @@ type Stored = z.infer<typeof Stored>;
 /**
  * What is stored, with the ids its people have now. Two rows of one person become one, and what they
  * chose or confirmed wins over what every new account starts with. The daily counts in `used` keep the
- * old ids, so they start over once.
+ * old ids, so they start over once. What stays the same stays the same object, because `write` writes
+ * down only what does not.
  */
 function withAccounts(stored: Stored, canonicalAccount: (account: string) => string): Stored {
-  const one = (rows: readonly Account[]): Account => ({
-    email: rows.findLast((a) => a.email !== NEW_ACCOUNT.email)?.email ?? NEW_ACCOUNT.email,
-    when: rows.findLast((a) => a.when !== NEW_ACCOUNT.when)?.when ?? NEW_ACCOUNT.when,
-  });
+  const one = (rows: readonly Account[]): Account => {
+    const [only, ...others] = rows;
+    if (only && others.length === 0) return only;
+    return {
+      email: rows.findLast((a) => a.email !== NEW_ACCOUNT.email)?.email ?? NEW_ACCOUNT.email,
+      when: rows.findLast((a) => a.when !== NEW_ACCOUNT.when)?.when ?? NEW_ACCOUNT.when,
+    };
+  };
   const people = Map.groupBy(Object.entries(stored.accounts), ([account]) => canonicalAccount(account));
+  const ofOwner = (row: Row): Row => {
+    if (row.reader.who !== "owner") return row;
+    const owner = canonicalAccount(row.reader.owner);
+    return owner === row.reader.owner ? row : { ...row, reader: { ...row.reader, owner } };
+  };
   return {
     ...stored,
-    rows: stored.rows.map((r) => (r.reader.who === "owner" ? { ...r, reader: { ...r.reader, owner: canonicalAccount(r.reader.owner) } } : r)),
+    rows: stored.rows.map(ofOwner),
     accounts: Object.fromEntries([...people].map(([account, rows]) => [account, one(rows.map(([, a]) => a))])),
   };
 }
+
+/** The same in pieces, one row in the database each. */
+const Piece = z.discriminatedUnion("part", [
+  z.object({ part: z.literal("rows"), key: z.string(), value: Row }),
+  z.object({ part: z.literal("sent"), key: z.string(), value: Stored.shape.sent.element }),
+  z.object({ part: z.literal("accounts"), key: z.string(), value: Account }),
+  z.object({ part: z.literal("used"), key: z.string(), value: Stored.shape.used.unwrap().valueType }),
+]);
+type Piece = z.infer<typeof Piece>;
+
+const piecesOf = ({ rows = [], sent = [], accounts = {}, used = {} }: Partial<Stored>): Map<string, Piece> =>
+  new Map(
+    [
+      ...rows.map((value): Piece => ({ part: "rows", key: value.id, value })),
+      ...sent.map((value): Piece => ({ part: "sent", key: value.id, value })),
+      ...Object.entries(accounts).map(([key, value]): Piece => ({ part: "accounts", key, value })),
+      ...Object.entries(used).map(([key, value]): Piece => ({ part: "used", key, value })),
+    ].map((piece) => [`${piece.part} ${piece.key}`, piece])
+  );
+const fromPieces = (pieces: readonly Piece[]): Stored => ({
+  rows: pieces.flatMap((p) => (p.part === "rows" ? [p.value] : [])),
+  sent: pieces.flatMap((p) => (p.part === "sent" ? [p.value] : [])),
+  accounts: Object.fromEntries(pieces.flatMap((p) => (p.part === "accounts" ? [[p.key, p.value]] : []))),
+  used: Object.fromEntries(pieces.flatMap((p) => (p.part === "used" ? [[p.key, p.value]] : []))),
+});
+/** Messages that wait are no reason to stop everybody from booking, so the site starts without them if it must. */
+export const guestMailFile: StoreFile = {
+  rowsOf: (file) => [...piecesOf(Stored.parse(file))],
+  fileOf: (rows) => fromPieces(rows.map(([, row]) => Piece.parse(row))),
+  mayBeLost: true,
+};
 
 type Text = Pick<Mail, "subject" | "text" | "calendarFile">;
 const asText = (paragraphs: readonly (string | false)[]) => `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`;
@@ -371,19 +412,36 @@ export function openGuestMail(
 ): GuestMail {
   const { server, dt, site, typedAddressOf = () => null, canonicalAccount = (account) => account } = deps;
   const now = deps.now ?? Date.now;
-  const load = (): Stored => {
-    const empty = { rows: [], sent: [], accounts: {}, used: {} };
-    if (!existsSync(path)) return empty;
-    try {
-      return withAccounts(Stored.parse(JSON.parse(readFileSync(path, "utf-8"))), canonicalAccount);
-    } catch {
-      // Put aside, because a site that takes no bookings is worse than messages that wait for a person.
-      renameSync(path, `${path}.unreadable`);
-      console.error(`${path} could not be read. Its messages are in ${path}.unreadable and were not sent.`);
-      return empty;
-    }
+  const last: { stored: Stored } = { stored: fromPieces([]) };
+  const pieces = sharedRows(path, guestMailFile, (rows) => {
+    const read = new Map(rows.flatMap(([id, row]): [string, Piece][] => {
+      const { success, data } = Piece.safeParse(row);
+      if (!success) console.error(`${id} in the messages about bookings cannot be read, and is left out.`);
+      return success ? [[id, data]] : [];
+    }));
+    // Only here. The rows keep the ids they have on the disk, so that `write` takes the old ones away.
+    last.stored = withAccounts(fromPieces([...read.values()]), canonicalAccount);
+    return read;
+  });
+  const current = (): Stored => {
+    pieces.now();
+    return last.stored;
   };
-  const kept = load();
+  /** As it is now, also when another process has written to it. */
+  const kept: Stored = {
+    get rows() {
+      return current().rows;
+    },
+    get sent() {
+      return current().sent;
+    },
+    get accounts() {
+      return current().accounts;
+    },
+    get used() {
+      return current().used;
+    },
+  };
   /** When a used-up limit starts again, or null while it has room. */
   const fullUntil = ({ key, most }: Limit): number | null => {
     const used = kept.used[key];
@@ -399,19 +457,16 @@ export function openGuestMail(
   const underway = new Set<string>();
   const turn: { running: Promise<void> | null; again: boolean; serverRestsUntil: number } = { running: null, again: false, serverRestsUntil: 0 };
 
-  // On the disk before anything relies on it, and by rename, so a crash leaves the old file or the new one.
+  /** On the disk before anything relies on it. */
   const write = (change: Partial<Stored>): void => {
-    const next = { ...kept, ...change };
-    mkdirSync(dirname(path), { recursive: true });
-    const file = openSync(`${path}.tmp`, "w");
-    try {
-      writeFileSync(file, JSON.stringify(next));
-      fsyncSync(file);
-    } finally {
-      closeSync(file);
-    }
-    renameSync(`${path}.tmp`, path);
-    Object.assign(kept, next);
+    const stored = current();
+    const [before, after] = [pieces.now(), piecesOf(change)];
+    pieces.change(
+      [...after].filter(([id, { value }]) => before.get(id)?.value !== value),
+      [...before].filter(([id, { part }]) => change[part] && !after.has(id)).map(([id]) => id)
+    );
+    // Unless it was read again meanwhile, with this change in it.
+    if (last.stored === stored) last.stored = { ...stored, ...change };
   };
   /** Only those of `rows` that are still here: one can be erased while it is being sent. */
   const save = (rows: readonly Row[]) => {

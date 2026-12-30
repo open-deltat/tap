@@ -1,14 +1,12 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { z } from "zod";
+import { listFile } from "./move-files";
 import { HeldTogether } from "./open-holds";
+import { readStrictly, sharedRows } from "./shared-rows";
 
 /**
  * Every paid booking and how far it got. deltat never learns about money (PAY-05), so this is the only
  * record that connects a payment with a booking. purchase-service.ts writes a row before each step, so
  * after a crash the same purchase runs on from where it stopped.
- *
- * One file, one process, like the registry beside it.
  */
 
 const Purchase = z.object({
@@ -71,13 +69,10 @@ const KEEP_VOID_MS = 86_400_000;
 const FINISHED: readonly Purchase["state"]["kind"][] = ["paid", "refunded", "void"];
 
 /**
- * A file that cannot be read throws, and one row this version does not know is enough. Read as empty, it
- * would let people cancel without getting their money back.
+ * One row this version does not know is enough to stop. Without it, somebody could cancel and not get
+ * their money back.
  */
-function load(path: string): Purchase[] {
-  if (!existsSync(path)) return [];
-  return z.object({ rows: z.array(Purchase) }).parse(JSON.parse(readFileSync(path, "utf-8"))).rows;
-}
+export const purchasesFile = listFile("rows", "id", { strict: Purchase });
 
 export function openPurchaseStore(
   path: string,
@@ -89,25 +84,16 @@ export function openPurchaseStore(
 ): PurchaseStore {
   const now = opts?.now ?? Date.now;
   const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
-  const kept = { rows: new Map(load(path).map((p) => [p.id, { ...p, account: canonicalAccount(p.account) }])) };
-  const where = (matches: (p: Purchase) => boolean): Purchase[] => [...kept.rows.values()].filter(matches);
-
-  // On the disk before the next step runs, and by rename, so a crash leaves the old file or the new one.
-  const write = (rows: Purchase[]): void => {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    const file = openSync(tmp, "w");
-    try {
-      writeFileSync(file, JSON.stringify({ rows }));
-      fsyncSync(file);
-    } finally {
-      closeSync(file);
-    }
-    renameSync(tmp, path);
+  const read = (row: unknown): Purchase => {
+    const purchase = readStrictly(path, Purchase, row);
+    return { ...purchase, account: canonicalAccount(purchase.account) };
   };
+  const kept = sharedRows(path, purchasesFile, (rows) => new Map(rows.map(([id, row]) => [id, read(row)])));
+  const where = (matches: (p: Purchase) => boolean): Purchase[] => [...kept.now().values()].filter(matches);
+  kept.now();
 
   return {
-    get: (id) => kept.rows.get(id),
+    get: (id) => kept.now().get(id),
     forBooking: ({ id, label }) =>
       where(
         (p) =>
@@ -119,12 +105,7 @@ export function openPurchaseStore(
     unfinished: () => where((p) => !FINISHED.includes(p.state.kind)),
     refundedSince: (since) => where((p) => p.state.kind === "refunded" && p.createdAt >= since),
     save(purchase) {
-      const next = new Map(
-        where((p) => p.state.kind !== "void" || p.createdAt >= now() - KEEP_VOID_MS).map((p) => [p.id, p])
-      ).set(purchase.id, purchase);
-      // The disk first: a purchase that only memory knows would be charged, and forgotten by a restart.
-      write([...next.values()]);
-      kept.rows = next;
+      kept.change([[purchase.id, purchase]], where((p) => p.state.kind === "void" && p.createdAt < now() - KEEP_VOID_MS).map((p) => p.id));
       return purchase;
     },
   };

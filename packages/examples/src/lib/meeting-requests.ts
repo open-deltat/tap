@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { listFile } from "./move-files";
+import { sharedRows } from "./shared-rows";
 
 // Meeting requests: someone signed in asks for a time on a calendar whose owner confirms each
 // meeting. A request is deliberately NOT a deltat hold. A hold is sized to a conversation (minutes,
@@ -10,7 +10,6 @@ import { dirname } from "node:path";
 // Who asked is recorded as the verified principal (`iss#sub`), never as an email (NOT-02 keeps
 // identity out of the kernel). The contact the owner sees comes from the identity provider's
 // userinfo for that same subject, so "verified" means the provider said so, not the requester.
-// One file, one process, the same honest limit as the registry beside it.
 
 /** Ceiling on stored requests, so a caller who outlasts the rate limits still cannot fill the disk. */
 export const MAX_MEETING_REQUESTS = 20_000;
@@ -82,11 +81,6 @@ export interface MeetingRequestStore {
   count(): number;
 }
 
-interface StoreFile {
-  readonly version: 1;
-  readonly requests: readonly MeetingRequest[];
-}
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
@@ -128,21 +122,7 @@ function isMeetingRequest(value: unknown): value is MeetingRequest {
   );
 }
 
-function load(path: string, canonicalRequester: (id: string) => string): Map<string, MeetingRequest> {
-  try {
-    if (!existsSync(path)) return new Map();
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const requests = isRecord(parsed) ? parsed.requests : undefined;
-    if (!Array.isArray(requests)) return new Map();
-    // A request that fails its shape check is dropped rather than trusted, as in the registry. Its
-    // requester is read as the one id that person has now, as the registry reads owners.
-    return new Map(
-      requests.filter(isMeetingRequest).map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester) }])
-    );
-  } catch {
-    return new Map();
-  }
-}
+export const meetingRequestsFile = listFile("requests", "id");
 
 const newestFirst = (a: MeetingRequest, b: MeetingRequest) => b.createdAt - a.createdAt;
 
@@ -159,73 +139,61 @@ export function openMeetingRequestStore(
   const maxEntries = opts?.maxEntries ?? MAX_MEETING_REQUESTS;
   const now = opts?.now ?? Date.now;
   const newId = opts?.newId ?? (() => crypto.randomUUID());
-  const requests = load(path, opts?.canonicalRequester ?? ((id) => id));
-
-  // Sibling then rename, so a crash mid-write cannot truncate every request at once.
-  const flush = (): void => {
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    const file: StoreFile = { version: 1, requests: [...requests.values()] };
-    writeFileSync(tmp, JSON.stringify(file));
-    renameSync(tmp, path);
+  const canonicalRequester = opts?.canonicalRequester ?? ((id) => id);
+  // A request that fails its shape check is dropped rather than trusted, as in the registry. Its
+  // requester is read as the one id that person has now, as the registry reads owners.
+  const shared = sharedRows(
+    path,
+    meetingRequestsFile,
+    (rows) => new Map(rows.map(([, row]) => row).filter(isMeetingRequest).map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester) }]))
+  );
+  const all = () => [...shared.now().values()];
+  const save = (request: MeetingRequest): MeetingRequest => {
+    shared.change([[request.id, request]]);
+    return request;
   };
 
   return {
     create(input) {
-      if (requests.size >= maxEntries) {
+      if (shared.now().size >= maxEntries) {
         throw new Error("Too many meeting requests are stored right now; none can be added.");
       }
-      const request: MeetingRequest = {
+      return save({
         id: newId(),
         ...input,
         createdAt: now(),
         decision: { status: "pending" },
-      };
-      requests.set(request.id, request);
-      flush();
-      return request;
+      });
     },
 
     get(id) {
-      return requests.get(id);
+      return shared.now().get(id);
     },
 
     listForCalendar(calendarId) {
-      return [...requests.values()].filter((r) => r.calendarId === calendarId).sort(newestFirst);
+      return all().filter((r) => r.calendarId === calendarId).sort(newestFirst);
     },
 
     listForRequester(requester) {
-      return [...requests.values()].filter((r) => r.requester === requester).sort(newestFirst);
+      return all().filter((r) => r.requester === requester).sort(newestFirst);
     },
 
     decide(id, decision) {
-      const request = requests.get(id);
-      if (!request || request.decision.status !== "pending") return undefined;
-      const decided: MeetingRequest = { ...request, decision };
-      requests.set(id, decided);
-      flush();
-      return decided;
+      const request = shared.now().get(id);
+      return request?.decision.status === "pending" ? save({ ...request, decision }) : undefined;
     },
 
     bookingCancelled(bookingId) {
-      const request = [...requests.values()].find(
-        (r) => r.decision.status === "approved" && r.decision.bookingId === bookingId
-      );
-      if (!request) return;
-      requests.set(request.id, { ...request, decision: { status: "cancelled", decidedAt: now() } });
-      flush();
+      const request = all().find((r) => r.decision.status === "approved" && r.decision.bookingId === bookingId);
+      if (request) save({ ...request, decision: { status: "cancelled", decidedAt: now() } });
     },
 
     forgetCalendar(calendarId) {
-      const gone = [...requests.values()].filter((r) => r.calendarId === calendarId);
-      if (gone.length === 0) return;
-      gone.forEach((r) => requests.delete(r.id));
-      flush();
+      shared.change([], all().filter((r) => r.calendarId === calendarId).map((r) => r.id));
     },
 
     count() {
-      return requests.size;
+      return shared.now().size;
     },
   };
 }

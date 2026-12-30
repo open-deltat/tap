@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { openBookableRegistry } from "../public-bookables";
 import { openMeetingRequestStore } from "../meeting-requests";
 import { effectiveStatus, MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
 import { commitHold, holdSlot, REQUESTS_ONLY } from "../bookable-service";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, NOW, OWNER, T, annaContact, setupMeetings as setup, tmpPath } from "./meeting-fixtures";
 
 describe("the request store", () => {
@@ -140,10 +141,10 @@ describe("the owner's answer", () => {
     const asked = await ask();
     if (!asked.ok) throw new Error(asked.error);
     const approved = await service.approve({ requestId: asked.value.id, owner: OWNER });
-    expect(approved).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: "booking1" } } });
+    expect(approved).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: state.bookings[0]?.id } } });
     // The kernel booking holds time only; the requester's name is in booking-details.
-    expect(state.bookings.map((b) => b.id)).toEqual(["booking1"]);
-    expect(await details.get("booking1")).toMatchObject({ name: "Anna Example", source: "meeting_request" });
+    expect(state.bookings).toHaveLength(1);
+    expect(await details.get(state.bookings[0]?.id ?? "")).toMatchObject({ name: "Anna Example", source: "meeting_request" });
     expect((await service.approve({ requestId: asked.value.id, owner: OWNER })).ok).toBe(false);
   });
 
@@ -185,7 +186,7 @@ describe("the owner's answer", () => {
     const asked = await ask();
     if (!asked.ok) throw new Error(asked.error);
     state.commitReplyLost = true;
-    expect(await service.approve({ requestId: asked.value.id, owner: OWNER })).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: "booking1" } } });
+    expect(await service.approve({ requestId: asked.value.id, owner: OWNER })).toMatchObject({ ok: true, value: { decision: { status: "approved", bookingId: state.bookings[0]?.id } } });
     state.commitReplyLost = false;
     expect((await service.approve({ requestId: asked.value.id, owner: OWNER })).ok).toBe(false);
     expect(state.bookings).toHaveLength(1);
@@ -322,6 +323,7 @@ describe("a calendar that takes requests", () => {
       JSON.stringify({ version: 1, records: [{ id: "x", name: "Old", slotMinutes: 30, timezone: "UTC", createdAt: 1, keyHash: "h" }] })
     );
     expect(openBookableRegistry(path).get("x")?.bookingMode).toBe("instant");
-    expect(readFileSync(path, "utf-8")).not.toContain("bookingMode");
+    expect(textOnDisk(path)).toContain("Old");
+    expect(textOnDisk(path)).not.toContain("bookingMode");
   });
 });

@@ -1,16 +1,18 @@
-import { existsSync, readFileSync } from "node:fs";
 import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
+import type { Entry } from "./database";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
+import { listFile } from "./move-files";
 import { sharedRows } from "./shared-rows";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
-// settings around it. One file, one process. That is the honest limit of this tier today.
+// settings around it. All of it is in memory too, for the one process there is: that is the honest
+// limit of this tier today.
 
 export const MAX_BOOKABLE_NAME_LENGTH = 60;
 
@@ -141,11 +143,6 @@ interface StoredRecord
   readonly removedFloorRevision?: number;
 }
 
-interface RegistryFile {
-  readonly version: 1;
-  readonly records: readonly StoredRecord[];
-}
-
 export interface ListedNear {
   readonly record: BookableRecord;
   readonly listing: Listing;
@@ -236,7 +233,7 @@ function isStoredRecord(value: unknown): value is StoredRecord {
 }
 
 /**
- * In the file, the hours of one that is not open yet have another name. A version from before imports
+ * On the disk, the hours of one that is not open yet have another name. A version from before imports
  * ignores `notOpenYet`, and would write open hours for any calendar that has some: put back on such a
  * version, the site keeps these closed.
  */
@@ -248,31 +245,23 @@ const atRest = (record: StoredRecord): AtRest => {
 };
 const fromRest = ({ weekOnceOpen, ...record }: AtRest): StoredRecord => (weekOnceOpen ? { ...record, week: record.week ?? weekOnceOpen } : record);
 
-/** Null where there is nothing that can be read. */
-function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> | null {
-  try {
-    if (!existsSync(path)) return null;
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const records = (parsed as Partial<RegistryFile> | null)?.records;
-    if (!Array.isArray(records)) return null;
-    // A record that fails its shape check is dropped rather than trusted: the file is durable state
-    // an operator can hand-edit, and a half-typed entry must not become an unownable bookable.
-    // Owners written under another of the provider's issuers are read as the one id that person has
-    // now, so they keep their calendars; the next flush stores them that way.
-    return new Map(
-      records
-        .filter(isStoredRecord)
-        .map(fromRest)
-        .map((r) => {
-          const floor = readFloorPlan(r.floor) ?? undefined;
-          if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
-          return { ...r, floor };
-        })
-        .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
-    );
-  } catch {
-    return null;
-  }
+export const publicBookablesFile = listFile("records", "id");
+
+function readRecords(rows: readonly unknown[], canonicalOwner: (owner: string) => string): Map<string, StoredRecord> {
+  // A record that fails its shape check is dropped rather than trusted: a half-written one must not
+  // become an unownable bookable. Owners written under another of the provider's issuers are read as
+  // the one id that person has now, so they keep their calendars.
+  return new Map(
+    rows
+      .filter(isStoredRecord)
+      .map(fromRest)
+      .map((r) => {
+        const floor = readFloorPlan(r.floor) ?? undefined;
+        if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
+        return { ...r, floor };
+      })
+      .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
+  );
 }
 
 function toPublic({
@@ -335,13 +324,11 @@ export function openBookableRegistry(
   }
 ): BookableRegistry {
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
-  const shared = sharedRows<StoredRecord>(path, {
-    read() {
-      dropIndexes();
-      return loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
-    },
-    content: (rows): RegistryFile => ({ version: 1, records: [...rows.values()].map(atRest) }),
-  });
+  const read = (rows: readonly Entry[]) => {
+    dropIndexes();
+    return readRecords(rows.map(([, row]) => row), opts?.canonicalOwner ?? ((owner) => owner));
+  };
+  const shared = sharedRows(path, publicBookablesFile, read, atRest);
   const records = {
     get: (id: string) => shared.now().get(id),
     has: (id: string) => shared.now().has(id),
@@ -368,12 +355,9 @@ export function openBookableRegistry(
   };
 
   const write = (id: string, record: StoredRecord | null): void => {
-    const rows = shared.now();
-    const next = new Map(rows);
-    if (record) next.set(id, record);
-    else next.delete(id);
     dropIndexes();
-    shared.write(rows, next);
+    if (record) shared.change([[id, record]]);
+    else shared.change([], [id]);
   };
 
   // Not a secret: the id is in the public booking URL, so an early return on an unknown id leaks

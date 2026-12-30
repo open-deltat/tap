@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AutoPay } from "./auto-pay";
+import { written } from "./book-held";
 import { NOT_ONE_SLOT, bookableHold, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
 import { calendarUid, opaqueRef, type BookingDetailsStore } from "./booking-details";
 import { createCalendarWrites } from "./calendar-writes";
@@ -306,7 +307,7 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         // Nobody sees the price again after an auto-pay click, so it has to be the one they clicked on.
         const seenThisPrice = agreed?.amountCents === amountCents && agreed.currency === currency;
         const card = seenThisPrice && spentToday(account) + amountCents <= AUTO_PAY_A_DAY_CENTS ? autoPay.cardFor(account) : null;
-        purchases.save({
+        const purchase: Purchase = {
           id: holdId,
           calendarId,
           start: hold.start,
@@ -322,7 +323,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           page: { title: nameTogether(registry, records.map((r) => r.id)).slice(0, MAX_TITLE_LENGTH), when: describeSpan(hold.start, hold.end, record.timezone), returnUrl },
           createdAt: now(),
           state: card ? { kind: "reserving", customerId: card.customerId, cardId: card.cardId } : { kind: "paying", checkout: null },
-        });
+        };
+        if (written("A payment", () => purchases.save(purchase)) === "not_written") return fail(NOT_STARTED);
       }
       await advance(holdId).catch((err: unknown) => {
         console.error("A payment could not move on yet:", err instanceof Error ? err.message : "unknown error");
