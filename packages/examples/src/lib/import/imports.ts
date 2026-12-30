@@ -98,8 +98,9 @@ function withoutText(record: ImportRecord, isMeant: (text: string) => boolean): 
 
 export const forgetText = (record: ImportRecord): ImportRecord => ({ ...withoutText(record, () => true).record, textDeleted: true });
 
-export function openImports(path: string): Imports {
-  const shared = sharedRows(path, () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, r])));
+/** `canonicalOwner` maps a stored owner id to the one id its person has now, as in the registry: the two are compared. */
+export function openImports(path: string, { canonicalOwner = (owner) => owner }: { readonly canonicalOwner?: (owner: string) => string } = {}): Imports {
+  const shared = sharedRows(path, () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, { ...r, owner: canonicalOwner(r.owner) }])));
   const write = (rows: ReadonlyMap<string, ImportRecord>) => {
     writeJsonFile(path, { rows: [...rows.values()] });
     shared.wrote(rows);

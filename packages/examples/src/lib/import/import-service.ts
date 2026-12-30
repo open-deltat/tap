@@ -304,11 +304,15 @@ export function createImportService(deps: ImportDeps): ImportService {
     };
   }
 
-  /** The imports that still have a calendar. The others go, with the link in them. */
+  /**
+   * The imports that still have a calendar. Those whose calendars are all deleted go, with the link in
+   * them. One whose calendars are somebody else's by their ids is a mistake in the ids, so it stays for
+   * when that is put right: without it, they could never be opened.
+   */
   const alive = (): ImportRecord[] =>
     deps.imports.list().filter((record) => {
       if (calendarsOf(record).length > 0) return true;
-      deps.imports.delete(record.id);
+      if (!record.calendarIds.some((id) => deps.registry.get(id))) deps.imports.delete(record.id);
       return false;
     });
   /** Not one that is being taken back: for its owner that one is gone. */

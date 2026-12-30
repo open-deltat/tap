@@ -1,3 +1,4 @@
+import { canonicalPrincipalId } from "../auth-config";
 import { bookingDetails } from "../booking-details-live";
 import { dtPublic } from "../deltat";
 import { guestMail } from "../guest-mail-live";
@@ -24,7 +25,7 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   calendars: myCalendars,
   payments,
   mail: guestMail,
-  imports: openImports(path),
+  imports: openImports(path, { canonicalOwner: (owner) => canonicalPrincipalId(owner) }),
   underway: openUnderway(`${path}.underway`),
   // Reading a calendar can cost seconds of the one process there is. Correcting the guesses takes a few tries.
   limiter: createRateLimiter({ limit: 120, windowMs: 3_600_000 }),
