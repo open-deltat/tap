@@ -3,6 +3,9 @@
   "homepage": "https://delt.at",
   "workspaces": ["packages/*", "demo", "calendar"],
   "scripts": {
-    "dev": "cd demo && ./dev.sh"
+    "dev": "cd demo && ./dev.sh",
+    "observe": "docker compose -f observe/compose.yaml up -d --wait && cat observe/started.txt",
+    "observe:load": "bun demo/scripts/observe-load.ts",
+    "observe:stop": "docker compose -f observe/compose.yaml down"
   }
 }

@@ -1,4 +1,6 @@
+import { tracingChannel } from "node:diagnostics_channel";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { $ZodObject } from "zod/v4/core";
 import { parseInstant } from "@open-deltat/client";
@@ -83,6 +85,23 @@ function refuseUnknownFields(server: McpServer): void {
   };
 }
 
+const calls = tracingChannel<unknown, { tool: string }>("tap:tool");
+
+/** Says when each tool registered after this starts and ends, by its name alone. Nobody listens unless
+ *  the site is measured (demo/lib/observe.ts), and then this is a plain call. */
+function publishCalls(server: McpServer): void {
+  const register: McpServer["registerTool"] = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) => {
+    const tool = register(name, config, handler);
+    const run = tool.handler;
+    if (typeof run === "function") {
+      const called = run as (...args: unknown[]) => Promise<CallToolResult>;
+      tool.handler = (...args: unknown[]) => calls.tracePromise(called, { tool: name }, undefined, ...args);
+    }
+    return tool;
+  };
+}
+
 /** What the tools need to know about a calendar to phrase times and default a meeting's length. */
 export type CalendarLookup = (calendarId: string) => { timezone: string; slotMinutes: number } | undefined;
 
@@ -106,6 +125,7 @@ export function createMeetingsMcpServer(
     }
   );
   refuseUnknownFields(server);
+  publishCalls(server);
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {
     const memo: { value: Promise<RequestContact | null> | null } = { value: null };
     return () => (memo.value ??= caller.contact());
