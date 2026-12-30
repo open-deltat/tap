@@ -37,8 +37,14 @@ describe("checking hours and time zones, at create and at update", () => {
       "Two blocks overlap on Tuesday: 09:00-12:00 and 11:00-14:00.",
     ],
     ["a slot longer than every block", { week: { 1: [{ start: "09:00", end: "10:00" }] }, slotMinutes: 90 }, "No block is long enough for a 90-minute slot."],
-    ["a reversed block", { week: { 1: [{ start: "17:00", end: "09:00" }] } }, "Each block needs from before to, as HH:MM, e.g. 09:00 to 17:00."],
-    ["an unreadable block", { week: { 1: [{ start: "9am", end: "5pm" }] } }, "Each block needs from before to, as HH:MM, e.g. 09:00 to 17:00."],
+    [
+      "hours past midnight",
+      { week: { ...nineToFive, 6: [{ start: "22:00", end: "02:00" }] } },
+      "Saturday 22:00 to 02:00 runs past midnight. Enter 22:00 to 24:00 on Saturday and 00:00 to 02:00 on Sunday.",
+    ],
+    ["closing at 00:00", { week: { 5: [{ start: "18:00", end: "00:00" }] } }, "Friday 18:00 to 00:00 ends at midnight. Enter 18:00 to 24:00."],
+    ["closing when it opens", { week: { 1: [{ start: "09:00", end: "09:00" }] } }, "Monday opens and closes at 09:00. Pick a later closing time."],
+    ["an unreadable block", { week: { 1: [{ start: "9am", end: "5pm" }] } }, "Write opening hours as HH:MM, for example 09:00 to 17:00."],
   ];
   for (const [what, input, message] of cases) {
     test(`refuses ${what}, with a plain reason`, async () => {

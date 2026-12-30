@@ -25,7 +25,10 @@ const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", 
 
 const Block = z.object({
   from: z.string().max(5).describe("Opening time, HH:MM in the calendar's time zone, e.g. 09:00"),
-  to: z.string().max(5).describe("Closing time, HH:MM, after from, e.g. 17:00"),
+  to: z
+    .string()
+    .max(5)
+    .describe("Closing time, HH:MM, after from, e.g. 17:00. Hours past midnight are two blocks: to 24:00, then from 00:00 on the next day"),
 });
 const Day = z.array(Block).max(4).optional();
 const WeeklyHours = z

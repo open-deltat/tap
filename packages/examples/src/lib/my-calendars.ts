@@ -1,6 +1,6 @@
 import type { DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
-import type { WeekHours } from "../examples/builder/schedule";
+import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
   createOwnedCalendar,
@@ -32,12 +32,10 @@ export const DEFAULT_WEEK: WeekHours = { 1: NINE_TO_FIVE, 2: NINE_TO_FIVE, 3: NI
 /** The one answer for a calendar that is not the caller's, whether it exists or not. */
 export const NOT_YOURS = "You do not own this calendar.";
 const READ_FAILED = "That calendar could not be read just now. Try again.";
-const BLOCK_SHAPE = "Each block needs from before to, as HH:MM, e.g. 09:00 to 17:00.";
 const PLACE_BASED_ZONE = "Use a place-based zone such as Europe/Berlin.";
 
 /** IANA's place-based areas. Legacy names (CET, EST, US/Eastern, Etc/GMT+1) are refused: their rules are not a place's. */
 const ZONE_AREAS = ["Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Europe", "Indian", "Pacific"] as const;
-const DAY_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
 /** Far enough ahead that no booking lies beyond it. */
 const FAR_AHEAD_MS = 10 * 366 * 86_400_000;
 
@@ -122,33 +120,23 @@ function checkZone(zone: string): Outcome<string> {
   return placeBased && isKnownTimeZone(zone) ? ok(zone) : fail(PLACE_BASED_ZONE);
 }
 
-/** "09:30" as minutes after midnight; null for anything else. */
-function minutesOf(hhmm: string): number | null {
-  const parts = hhmm.split(":");
-  if (parts.length !== 2) return null;
-  const [h = "", m = ""] = parts;
-  const digits = (s: string) => s.length === 2 && [...s].every((c) => c >= "0" && c <= "9");
-  if (!digits(h) || !digits(m)) return null;
-  const hours = Number(h);
-  const minutes = Number(m);
-  return hours <= 23 && minutes <= 59 ? hours * 60 + minutes : null;
-}
-
 /**
  * The checks a person would make reading the hours back: every block readable and forwards, no two
  * blocks on a day overlapping, and at least one block long enough for one slot. Counts and the
  * empty week are left to validateWeek, the gate the dashboard shares.
  */
 function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
-  const days = DAY_LABELS.map((label, dow) => ({
+  const problem = weekProblem(week);
+  if (problem !== null) return fail(problem);
+
+  const parsed = DAY_NAMES.map((label, dow) => ({
     label,
-    blocks: (week[dow] ?? []).map((b) => ({ text: `${b.start}-${b.end}`, from: minutesOf(b.start), to: minutesOf(b.end) })),
+    blocks: (week[dow] ?? []).flatMap((b) => {
+      const from = minutesOf(b.start);
+      const to = minutesOf(b.end);
+      return from === null || to === null ? [] : [{ text: `${b.start}-${b.end}`, from, to }];
+    }),
   }));
-  const parsed = days.map((d) => ({
-    label: d.label,
-    blocks: d.blocks.flatMap((b) => (b.from !== null && b.to !== null && b.from < b.to ? [{ text: b.text, from: b.from, to: b.to }] : [])),
-  }));
-  if (parsed.some((d, i) => d.blocks.length !== days[i]?.blocks.length)) return fail(BLOCK_SHAPE);
 
   for (const day of parsed) {
     const sorted = [...day.blocks].sort((a, b) => a.from - b.from);

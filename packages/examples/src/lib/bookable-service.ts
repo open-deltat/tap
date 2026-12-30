@@ -2,7 +2,7 @@ import { ulid } from "ulid";
 import { counterOffer, type AvailabilitySlot, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
-import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
+import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_OPEN_HOLDS, type OpenHolds } from "./open-holds";
@@ -36,8 +36,6 @@ const MAX_WEEK_RANGES = 14;
 
 const MAX_BOOKER_NAME_LENGTH = 60;
 
-const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
-
 export function isKnownTimeZone(timezone: string): boolean {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: timezone });
@@ -63,7 +61,7 @@ export function validateWeek(
   if (ranges.length > MAX_WEEK_RANGES) {
     return { ok: false, error: `That is more than ${MAX_WEEK_RANGES} blocks of open hours in a week.` };
   }
-  if (!ranges.every((r) => TIME_OF_DAY.test(r.startTime) && TIME_OF_DAY.test(r.endTime))) {
+  if (ranges.some((r) => minutesOf(r.startTime) === null || minutesOf(r.endTime) === null)) {
     return { ok: false, error: "Those opening times are not readable as HH:MM." };
   }
   return { ok: true, value: ranges };

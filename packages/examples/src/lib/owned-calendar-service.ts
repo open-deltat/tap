@@ -4,7 +4,7 @@ import type { BookableRecord, BookableRegistry, BookingMode } from "./public-boo
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, normalizeBookableName } from "./public-bookables";
-import { dateRangeInZone, type WeekHours } from "../examples/builder/schedule";
+import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
 import { checkListing, type ListingInput } from "./listings";
 import {
@@ -151,6 +151,9 @@ export async function saveAvailability(
   if (!ALLOWED_CURRENCIES.includes(currency as (typeof ALLOWED_CURRENCIES)[number])) {
     return { ok: false, error: `Currency must be one of ${ALLOWED_CURRENCIES.join(", ")}.` };
   }
+
+  const problem = weekProblem(input.week);
+  if (problem !== null) return { ok: false, error: problem };
 
   // Same guarded gate the create path uses: bounded range count, HH:MM times. Empty hours is legal
   // (it means "no availability yet"): an empty week skips validation and clears the rules.

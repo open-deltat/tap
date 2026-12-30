@@ -6,8 +6,8 @@ import { dayBounds } from "./time.js";
 
 const zoneBefore = process.env.TZ;
 afterEach(() => {
-  if (zoneBefore === undefined) delete process.env.TZ;
-  else process.env.TZ = zoneBefore;
+  // Set, never deleted: after a delete, older Bun keeps this zone for every later test. UTC is bun test's own.
+  process.env.TZ = zoneBefore ?? "UTC";
 });
 
 test.each([
