@@ -1,39 +1,64 @@
 import { existsSync, readFileSync } from "node:fs";
+import { accountsFile } from "./accounts";
+import { bookingDetailsFile } from "./booking-details";
+import { bookingPassesFile } from "./booking-passes";
+import { cancellingFile } from "./cancelling";
+import { guestMailFile } from "./guest-mail";
+import { importsFile } from "./import/imports";
+import { meetingRequestsFile } from "./meeting-requests";
+import { isOldFile, type Store, type StoreFile } from "./move-files";
+import { signInsFile } from "./oidc-store";
+import { openHoldsFile } from "./open-holds";
+import { publicBookablesFile } from "./public-bookables";
+import { purchasesFile } from "./purchases";
 
-// Import this in server.ts before any store. Each store loads its file once and then writes its own
-// copy over it, and several of them start empty when the file cannot be read. After a crash in the
-// middle of a disk problem or a restore gone wrong, that would replace everybody's calendars with
-// nothing at the first change. So the server does not start on a file it cannot read.
-//
-// Only the files the stores read, by name: whatever else lies in the folder is not our business. A
-// new store adds its line here. Not guest-mail.json: that store puts a broken file aside by itself,
-// because messages that wait are no reason to stop everybody from booking.
+// What a site keeps on its disk, by the setting that moves it. Only the files the stores read:
+// whatever else lies in the folder is not our business. A new store adds its line here.
 
-/** Where a file is, and the setting that moves it. */
-const DATA_FILES = {
-  ACCOUNTS_PATH: "./data/accounts.json",
-  BOOKING_DETAILS_PATH: "./data/booking-details.json",
-  BOOKING_PASSES_PATH: "./data/booking-passes.json",
-  CANCELLING_PATH: "./data/cancelling.json",
+/** In the database beside them (database.ts). These are where an older version had them, in one file each. */
+const MOVED: Readonly<Record<string, { readonly usual: string; readonly file: StoreFile }>> = {
+  ACCOUNTS_PATH: { usual: "./data/accounts.json", file: accountsFile },
+  BOOKING_DETAILS_PATH: { usual: "./data/booking-details.json", file: bookingDetailsFile },
+  BOOKING_PASSES_PATH: { usual: "./data/booking-passes.json", file: bookingPassesFile },
+  CANCELLING_PATH: { usual: "./data/cancelling.json", file: cancellingFile },
+  GUEST_MAIL_PATH: { usual: "./data/guest-mail.json", file: guestMailFile },
+  IMPORTS_PATH: { usual: "./data/imports.json", file: importsFile },
+  MEETING_REQUESTS_PATH: { usual: "./data/meeting-requests.json", file: meetingRequestsFile },
+  OPEN_HOLDS_PATH: { usual: "./data/open-holds.json", file: openHoldsFile },
+  PUBLIC_BOOKABLES_PATH: { usual: "./data/public-bookables.json", file: publicBookablesFile },
+  PURCHASES_PATH: { usual: "./data/purchases.json", file: purchasesFile },
+  SIGN_INS_PATH: { usual: "./data/sign-ins.json", file: signInsFile },
+};
+
+/** Still files: keys and links that somebody copies or writes by hand, and what a few owners set once. */
+const FILES = {
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
-  IMPORTS_PATH: "./data/imports.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
-  MEETING_REQUESTS_PATH: "./data/meeting-requests.json",
-  OPEN_HOLDS_PATH: "./data/open-holds.json",
-  PUBLIC_BOOKABLES_PATH: "./data/public-bookables.json",
-  PURCHASES_PATH: "./data/purchases.json",
   SAVED_CARDS_PATH: "./data/saved-cards.json",
   SELLER_ACCOUNTS_PATH: "./data/seller-accounts.json",
-  SIGN_INS_PATH: "./data/sign-ins.json",
   SIGN_IN_KEYS_PATH: "./data/sign-in-keys.json",
 } as const;
 
-export const dataFiles = (env: Readonly<Record<string, string | undefined>>): string[] =>
-  Object.entries(DATA_FILES).map(([setting, usual]) => env[setting]?.trim() || usual);
+/** Every setting that says where one of these is. */
+export const dataSettings: readonly string[] = [...Object.keys(MOVED), ...Object.keys(FILES)];
+
+type Env =Readonly<Record<string, string | undefined>>;
+const pathOf = (env: Env, setting: string, usual: string): string => env[setting]?.trim() || usual;
+
+export const movedStores = (env: Env): Store[] => Object.entries(MOVED).map(([setting, { usual, file }]) => ({ path: pathOf(env, setting, usual), file }));
+
+/**
+ * The files a site does not start on when one of them cannot be read. Not the messages about bookings:
+ * messages that wait are no reason to stop everybody from booking, so a broken one is put aside.
+ */
+export const dataFiles = (env: Env): string[] => [
+  ...movedStores(env).filter(({ file }) => file !== guestMailFile).map(({ path }) => path),
+  ...Object.entries(FILES).map(([setting, usual]) => pathOf(env, setting, usual)),
+];
 
 export const unreadableFiles = (paths: readonly string[]): string[] =>
   paths.filter((path) => {
-    if (!existsSync(path)) return false;
+    if (!existsSync(path) || !isOldFile(path)) return false;
     try {
       JSON.parse(readFileSync(path, "utf-8"));
       return false;
@@ -41,8 +66,3 @@ export const unreadableFiles = (paths: readonly string[]): string[] =>
       return true;
     }
   });
-
-const broken = unreadableFiles(dataFiles(process.env));
-if (broken.length > 0) {
-  throw new Error(`Not starting, because these files cannot be read: ${broken.join(", ")}. Restore them from a backup, or move them away to start without what was in them.`);
-}

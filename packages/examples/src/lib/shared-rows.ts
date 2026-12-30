@@ -1,39 +1,58 @@
-import { statSync } from "node:fs";
+import type { z } from "zod";
+import type { Entry } from "./database";
+import type { StoreFile } from "./move-files";
+import { openTable } from "./stored-rows";
 
 /**
- * A store's rows, read again whenever another process has written its file.
+ * A store's rows in memory, read again whenever another process has written to the database.
  *
- * A store loads its file once and then writes its own copy over it. That is right for the one process
- * there is, except in the seconds when a new container has started and the old one is still finishing:
- * without this, the first thing the new one writes takes back everything the old one did since.
+ * For the seconds when a new container has started and the old one is still finishing: without this, the
+ * one would not see what the other does.
  */
 export interface SharedRows<V> {
-  /** As they are now. Whoever writes them changes a copy, and writes it before anything else can run. */
+  /** As they are now. Copy them before you go through them and change some. */
   now(): ReadonlyMap<string, V>;
-  /** The file has just been written with these. */
-  wrote(rows: ReadonlyMap<string, V>): void;
+  /** All of it or none, and on the disk when this returns. After a write that failed, both have what was there before. */
+  change(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
+  /** The same in memory only, for what still counts when the disk cannot be written to. */
+  remember(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
 }
 
-/** `read` answers null for a file that cannot be read; the rows from before stay then. */
-export function sharedRows<V>(path: string, read: () => ReadonlyMap<string, V> | null): SharedRows<V> {
-  const stamp = (): string | null => {
-    const file = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return file ? `${file.ino} ${file.mtimeNs} ${file.size}` : null;
+/** For a store that must not go on without one of its rows. */
+export function readStrictly<T>(path: string, schema: z.ZodType<T>, row: unknown): T {
+  const parsed = schema.safeParse(row);
+  if (!parsed.success) throw new Error(`What was in ${path} cannot be read from the database. Restore it from a backup.`);
+  return parsed.data;
+}
+
+/** `read` gets every row. It leaves out what it cannot read, or throws where the store must not go on without it. */
+export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readonly Entry[]) => Map<string, V>): SharedRows<V> {
+  const table = openTable(path, file);
+  const last: { rows: Map<string, V>; stamp: number | null } = { rows: new Map(), stamp: null };
+  const current = () => {
+    const stamp = table.stamp();
+    if (stamp !== last.stamp) {
+      last.rows = read(table.ask((database, name) => database.all(name), []));
+      last.stamp = stamp;
+    }
+    return last.rows;
   };
-  const last: { rows: ReadonlyMap<string, V>; stamp: string | null } = { rows: new Map(), stamp: null };
+  const remember: SharedRows<V>["remember"] = (put, remove = []) => {
+    const rows = current();
+    remove.forEach((id) => rows.delete(id));
+    put.forEach(([id, row]) => rows.set(id, row));
+  };
   return {
-    now() {
-      const there = stamp();
-      // A file that is gone takes nothing with it: the next change writes it again.
-      if (there !== null && there !== last.stamp) {
-        last.rows = read() ?? last.rows;
-        last.stamp = there;
-      }
-      return last.rows;
-    },
-    wrote(rows) {
-      last.rows = rows;
-      last.stamp = stamp();
+    now: current,
+    remember,
+    change(put, remove = []) {
+      if (put.length + remove.length === 0) return;
+      current();
+      const alone = (last.stamp ?? 0) + 1;
+      table.change(put, remove);
+      // Nobody else changed anything meanwhile, so there is nothing to read again.
+      if (table.stamp() === alone) last.stamp = alone;
+      remember(put, remove);
     },
   };
 }

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { tmpPath } from "../../__tests__/meeting-fixtures";
+import { databasePath } from "../../database";
 import { forgetText, openImports, type ImportRecord } from "../imports";
 
 const RECORD: ImportRecord = {
@@ -48,7 +50,7 @@ test("an import is there again after a restart, in a file only this user can rea
   const path = tmpPath(`imports_${crypto.randomUUID()}`);
   openImports(path).put(RECORD);
   expect(openImports(path).list()).toEqual([RECORD]);
-  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(statSync(databasePath(dirname(path))).mode & 0o777).toBe(0o600);
 });
 
 test("one that cannot be read is not left out: what the switch compares with would be gone", () => {

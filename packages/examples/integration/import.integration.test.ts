@@ -8,7 +8,7 @@
  *     bun test packages/examples/integration/import.integration.test.ts
  */
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -38,6 +38,7 @@ import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
 import { openBookableRegistry, resourceIdsOf } from "../src/lib/public-bookables";
 import { createRateLimiter } from "../src/lib/rate-limit";
+import { rowsOnDisk, textOnDisk } from "../src/lib/__tests__/database-fixtures";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -388,7 +389,7 @@ describe.skipIf(!enabled)("our own table, filled in by hand", () => {
       expect(refusal(await s.service.switchOver(OWNER, made.import.id, { ...look, seen: difference.seen, notCopied: 0 }))).toContain("2 entries");
     }
     await s.agree(made.import.id, newer);
-    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Ben");
+    expect(textOnDisk(s.files.imports)).not.toContain("Ben");
   });
 
   test("a link to a table is refused: nobody would be asked when it is read again", async () => {
@@ -506,7 +507,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     const made = must(await s.copyOf(fromIcs([...tenDays(), { uid: "endless", start: at(3, 15), end: at(3, 15), title: "Repair visit" }]))).import;
     const { difference } = await s.agree(made.id, NOTHING_CHANGED);
     expect(difference.unsure.lines).toMatchObject([{ what: "Repair visit", when: expect.stringContaining("15:00"), reason: "has no end", copied: false }]);
-    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Repair visit");
+    expect(textOnDisk(s.files.imports)).not.toContain("Repair visit");
   });
 
   describe("with a link", () => {
@@ -534,7 +535,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
       const { difference } = await s.agree(made.id, READ_IT);
       expect([difference.from, whatIn(difference.added), difference.unchanged]).toEqual(["link", ["Sold since"], 10]);
       expect(view()).toMatchObject({ open: true, readsFrom: null });
-      expect(readFileSync(s.files.imports, "utf-8")).not.toContain("secret.ics");
+      expect(textOnDisk(s.files.imports)).not.toContain("secret.ics");
       expect(refusal(await s.hold(id, at(4, 15), at(4, 16)))).not.toBeNull();
     });
 
@@ -678,7 +679,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
       expect(difference.free.map((f) => [f.what, f.choice])).toEqual([["Holiday", "close"], ["Birthday", "open"]]);
       for (const day of [20, 22]) expect(refusal(await s.hold(id, at(day, 12), at(day, 13)))).not.toBeNull();
       for (const day of [23, 25]) must(await s.hold(id, at(day, 12), at(day, 13)));
-      expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Birthday");
+      expect(textOnDisk(s.files.imports)).not.toContain("Birthday");
       // A later export only brings up what is not known yet.
       expect((must(await s.service.look(OWNER, made.id, look(...before)))).free.map((f) => [f.what, f.choice, f.isNew])).toEqual([["Holiday", "close", false], ["Birthday", "open", false]]);
     });
@@ -805,9 +806,9 @@ describe.skipIf(!enabled)("what one account may take of the store", () => {
       const made = must(await s.bring(many(MAX_BOOKINGS, word))).import;
       must(await deleteOwnedCalendar(s.mine, { id: the(made.calendars[0]).id, owner: OWNER }));
       expect(await stored(s)).toBe(0);
-      expect(JSON.parse(readFileSync(s.files.details, "utf-8")).rows).toEqual([]);
+      expect(rowsOnDisk(s.files.details)).toEqual([]);
       expect(s.service.list(OWNER)).toEqual([]);
-      expect(JSON.parse(readFileSync(s.files.imports, "utf-8")).rows).toEqual([]);
+      expect(rowsOnDisk(s.files.imports)).toEqual([]);
     }
   }, 120_000);
 
@@ -862,7 +863,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     create.mockRestore();
     quiet.mockRestore();
     expect([s.registry.listOwned(OWNER), await s.dt.resources.get()]).toEqual([[], []]);
-    expect(JSON.parse(readFileSync(s.files.details, "utf-8")).rows).toEqual([]);
+    expect(rowsOnDisk(s.files.details)).toEqual([]);
     expect(must(await s.bring(many)).import.open).toBe(true);
   });
 
@@ -1098,10 +1099,10 @@ describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
     expect(made.text).toMatchObject({ deleted: false });
     clock.now += 29 * DAY;
     await s.service.finish();
-    expect(readFileSync(s.files.imports, "utf-8")).toContain("Private matter");
+    expect(textOnDisk(s.files.imports)).toContain("Private matter");
     clock.now += 2 * DAY;
     await s.service.finish();
-    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Private matter");
+    expect(textOnDisk(s.files.imports)).not.toContain("Private matter");
     expect(the(s.service.list(OWNER)[0]).text).toMatchObject({ deleted: true });
     const { difference } = await s.agree(made.id, NOTHING_CHANGED);
     expect(difference.unsure).toMatchObject({ count: 1, lines: [{ what: "Text deleted", copied: false }] });
@@ -1410,7 +1411,7 @@ describe.skipIf(!enabled)("two entries of the old calendar at the same time", ()
     const { id } = await opened(s, [fair, { ...visit, guest: "Vera" }]);
     expect(await said(s, id)).toContain("Vera 12:00-13:00");
     expect(await s.details.erase({ email: "vera@example.com" })).toBe(1);
-    expect(readFileSync(s.files.details, "utf8")).not.toContain("era");
+    expect(textOnDisk(s.files.details)).not.toContain("era");
     await cancel(s, id, "Fair");
     expect((await free(s, id)).includes(12)).toBe(false);
   });

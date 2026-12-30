@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { AvailabilitySlot, Booking, DeltaT, Rule } from "@open-deltat/client";
@@ -16,14 +16,9 @@ import { openOpenHolds } from "../open-holds";
 // Shared by the meeting-request tests: a calendar that takes requests, a fake deltat that records
 // what the service did to it, and a clock the test moves.
 
-/** Namespaced per process, like the registry tests: two runs must not replay each other's files. */
-export function tmpPath(name: string): string {
-  const dir = join(tmpdir(), `tap_test_meetings_${process.pid}`);
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${name}.json`);
-  rmSync(path, { force: true });
-  return path;
-}
+const dir = mkdtempSync(join(tmpdir(), "tap-tests-"));
+/** Where a store has, or once had, its file. All of them are in one folder, and so in one database. */
+export const tmpPath = (name: string): string => join(dir, `${name}.json`);
 
 export const MIN = 60_000;
 /** A Saturday morning, far enough from the wall clock that no test depends on today. */

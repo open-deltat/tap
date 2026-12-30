@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { openBookableRegistry } from "../public-bookables";
 import { openMeetingRequestStore } from "../meeting-requests";
 import { effectiveStatus, MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
 import { commitHold, holdSlot, REQUESTS_ONLY } from "../bookable-service";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, NOW, OWNER, T, annaContact, setupMeetings as setup, tmpPath } from "./meeting-fixtures";
 
 describe("the request store", () => {
@@ -322,6 +323,7 @@ describe("a calendar that takes requests", () => {
       JSON.stringify({ version: 1, records: [{ id: "x", name: "Old", slotMinutes: 30, timezone: "UTC", createdAt: 1, keyHash: "h" }] })
     );
     expect(openBookableRegistry(path).get("x")?.bookingMode).toBe("instant");
-    expect(readFileSync(path, "utf-8")).not.toContain("bookingMode");
+    expect(textOnDisk(path)).toContain("Old");
+    expect(textOnDisk(path)).not.toContain("bookingMode");
   });
 });

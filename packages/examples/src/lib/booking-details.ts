@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { z } from "zod";
-import { sharedRows } from "./shared-rows";
+import { listFile } from "./move-files";
+import { storedRows } from "./stored-rows";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -22,8 +21,7 @@ import { sharedRows } from "./shared-rows";
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
- * Async throughout, so a Postgres implementation can replace this JSON file without any caller
- * changing. Today: one file, one process, like the registry beside it.
+ * Async throughout, so that a database on another computer can take over without any caller changing.
  */
 
 /** `import`: copied from the owner's old calendar (lib/import). Nobody asked us to be here, so nobody is written to on its account. */
@@ -221,84 +219,50 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
-/** Null where there is nothing that can be read. */
-function load(path: string): Map<string, BookingDetails> | null {
-  try {
-    if (!existsSync(path)) return null;
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows) ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }])) : null;
-  } catch {
-    return null;
-  }
-}
+export const bookingDetailsFile = listFile("rows", "bookingId", { by: ["calendarId", "account"] });
 
 const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const shared = sharedRows(path, () => load(path));
-
-  // Sibling then rename, so a crash mid-write cannot truncate every row at once. The rows change here
-  // only once they are on the disk: after a write that failed, both have what was there before.
-  const save = (next: Map<string, BookingDetails>): void => {
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...next.values()] }));
-    renameSync(tmp, path);
-    shared.wrote(next);
-  };
-  const remove = (ids: ReadonlySet<string>): number => {
-    const rows = shared.now();
-    const next = new Map([...rows].filter(([id]) => !ids.has(id)));
-    const gone = rows.size - next.size;
-    if (gone > 0) save(next);
-    return gone;
-  };
+  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ?? null } : null));
 
   return {
     async put(...details) {
-      if (details.length === 0) return;
-      const rows = shared.now();
-      const added = details.filter((d) => !rows.has(d.bookingId));
+      const added = details.filter((d) => !rows.get(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
-      if (added.length > 0 && rows.size + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
-      save(new Map([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
+      if (added.length > 0 && rows.count() + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      rows.change(details.map((d) => [d.bookingId, d]));
     },
     async get(bookingId) {
-      return shared.now().get(bookingId);
+      return rows.get(bookingId);
     },
     async forCalendar(calendarId) {
-      return [...shared.now().values()].filter((d) => d.calendarId === calendarId);
+      return rows.where("calendarId", [calendarId]);
     },
     async forCalendars(calendarIds) {
-      const wanted = new Set(calendarIds);
-      return [...shared.now().values()].filter((d) => wanted.has(d.calendarId));
+      return rows.where("calendarId", calendarIds);
     },
     async oldEntries() {
-      return [...shared.now().values()].filter((d) => d.oldEntry !== undefined);
+      return rows.all().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      return [...shared.now().values()].filter((d) => d.account === account);
+      return rows.where("account", [account]);
     },
     async erase(match) {
-      if ("bookingId" in match) return remove(new Set([match.bookingId].flat()));
-      const theirs = [...shared.now().values()].filter((d) => sameEmail(d.email, match.email));
-      if (theirs.length === 0) return 0;
-      const next = new Map(shared.now());
-      for (const d of theirs) {
-        if (d.oldEntry) next.set(d.bookingId, { ...d, name: "Text deleted", email: null, note: null });
-        else next.delete(d.bookingId);
-      }
-      save(next);
+      if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
+      const theirs = rows.all().filter((d) => sameEmail(d.email, match.email));
+      rows.change(
+        theirs.filter((d) => d.oldEntry).map((d) => [d.bookingId, { ...d, name: "Text deleted", email: null, note: null }]),
+        theirs.filter((d) => !d.oldEntry).map((d) => d.bookingId)
+      );
       return theirs.length;
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
-      const calendars = [...new Set([...shared.now().values()].map((d) => d.calendarId))];
+      const calendars = [...new Set(rows.all().map((d) => d.calendarId))];
       const live = new Map(await Promise.all(calendars.map(async (c) => [c, await liveIds(c).catch(() => null)] as const)));
-      const orphans = [...shared.now().values()]
+      const orphans = rows.all()
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
           if (d.oldEntry) return d.oldEntry.end < cutoff;
@@ -306,7 +270,7 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })
         .map((d) => d.bookingId);
-      return remove(new Set(orphans));
+      return rows.change([], orphans);
     },
   };
 }

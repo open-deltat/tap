@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { listFile } from "./move-files";
+import { storedRows } from "./stored-rows";
 
 // Booking passes: a calendar's owner hands out direct booking, once, for a short while, inside a
 // window they chose. Without one, the hosted MCP only lets a stranger ASK (meeting requests); with
@@ -8,9 +8,8 @@ import { dirname } from "node:path";
 // What is stored is a SHA-256 of the pass, never the pass: a leaked file hands over nothing that
 // books. The pass itself is shown once, to the owner's agent, and travels however the owner likes.
 //
-// One file, one process, the same honest limit as the registry and the meeting requests beside it.
-// The spend lock below is only a lock because every write happens synchronously in this one process;
-// two replicas would each hold their own copy and could spend one pass twice.
+// The spend lock below is only a lock because this one process looks and writes without a break. Two
+// replicas could both look before either writes, and spend one pass twice.
 
 /** Ceiling on stored passes, so a caller who outlasts the rate limits still cannot fill the disk. */
 export const MAX_BOOKING_PASSES = 20_000;
@@ -148,11 +147,6 @@ export function passStatus(pass: BookingPass, now: number): PassStatus {
 export const usesLeft = (pass: BookingPass): number =>
   pass.state.status === "active" || pass.state.status === "spending" ? pass.state.usesLeft : 0;
 
-interface StoreFile {
-  readonly version: 1;
-  readonly passes: readonly BookingPass[];
-}
-
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isNullableString = (v: unknown) => v === null || typeof v === "string";
@@ -232,20 +226,7 @@ function isPass(value: unknown): value is BookingPass {
   );
 }
 
-function load(path: string): Map<string, BookingPass> {
-  try {
-    if (!existsSync(path)) return new Map();
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const passes = isRecord(parsed) ? parsed.passes : undefined;
-    if (!Array.isArray(passes)) return new Map();
-    // A pass that fails its shape check is dropped rather than trusted, as in the registry. A pass a
-    // crash left `spending` stays spending: the commit may have landed, and an extra booking on the
-    // owner's calendar is worse than a pass that stops working. It expires on its own.
-    return new Map(passes.filter(isPass).map((p) => [p.id, p]));
-  } catch {
-    return new Map();
-  }
-}
+export const bookingPassesFile = listFile("passes", "id", { by: ["tokenHash", "calendarId"] });
 
 const newestFirst = (a: BookingPass, b: BookingPass) => b.createdAt - a.createdAt;
 
@@ -256,22 +237,13 @@ export function openBookingPassStore(
   const maxEntries = opts?.maxEntries ?? MAX_BOOKING_PASSES;
   const now = opts?.now ?? Date.now;
   const newId = opts?.newId ?? (() => crypto.randomUUID());
-  const passes = load(path);
-  const byHash = new Map([...passes.values()].map((p) => [p.tokenHash, p.id]));
-
-  // Sibling then rename, so a crash mid-write cannot truncate every pass at once.
-  const flush = (): void => {
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    const file: StoreFile = { version: 1, passes: [...passes.values()] };
-    writeFileSync(tmp, JSON.stringify(file));
-    renameSync(tmp, path);
-  };
+  // A pass that fails its shape check is dropped rather than trusted, as in the registry. A pass a
+  // crash left `spending` stays spending: the commit may have landed, and an extra booking on the
+  // owner's calendar is worse than a pass that stops working. It expires on its own.
+  const passes = storedRows(path, bookingPassesFile, (row) => (isPass(row) ? row : null));
 
   const save = (pass: BookingPass): BookingPass => {
-    passes.set(pass.id, pass);
-    flush();
+    passes.change([[pass.id, pass]]);
     return pass;
   };
 
@@ -280,9 +252,9 @@ export function openBookingPassStore(
 
   return {
     create(input) {
-      if (passes.size >= maxEntries) throw new Error("Too many booking passes are stored right now; none can be added.");
-      if (byHash.has(input.tokenHash)) throw new Error("That pass already exists.");
-      const pass: BookingPass = {
+      if (passes.count() >= maxEntries) throw new Error("Too many booking passes are stored right now; none can be added.");
+      if (passes.where("tokenHash", [input.tokenHash]).length > 0) throw new Error("That pass already exists.");
+      return save({
         id: newId(),
         ...input,
         lengthsMinutes: [...input.lengthsMinutes],
@@ -291,9 +263,7 @@ export function openBookingPassStore(
         claim: null,
         holds: [],
         audit: [],
-      };
-      byHash.set(pass.tokenHash, pass.id);
-      return save(pass);
+      });
     },
 
     get(id) {
@@ -301,8 +271,7 @@ export function openBookingPassStore(
     },
 
     findByTokenHash(tokenHash) {
-      const id = byHash.get(tokenHash);
-      return id === undefined ? undefined : passes.get(id);
+      return passes.where("tokenHash", [tokenHash])[0];
     },
 
     claim(id, claim) {
@@ -320,7 +289,7 @@ export function openBookingPassStore(
     },
 
     listForCalendar(calendarId) {
-      return [...passes.values()].filter((p) => p.calendarId === calendarId).sort(newestFirst);
+      return passes.where("calendarId", [calendarId]).sort(newestFirst);
     },
 
     addHold(id, hold) {
@@ -374,7 +343,7 @@ export function openBookingPassStore(
     },
 
     count() {
-      return passes.size;
+      return passes.count();
     },
   };
 }

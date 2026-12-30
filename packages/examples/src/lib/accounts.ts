@@ -4,7 +4,8 @@ import { ulid } from "ulid";
 import { z } from "zod";
 import { bookerEmail, type Outcome } from "./bookable-service";
 import { requireDisplayText } from "./display-text";
-import { readJsonFile, writeJsonFile } from "./json-file";
+import { listFile } from "./move-files";
+import { readStrictly, sharedRows } from "./shared-rows";
 
 // The people who have an account on a site that signs people in by itself (own-sign-in.ts).
 //
@@ -40,7 +41,10 @@ export function holderOf(token: string, accounts: Pick<Accounts, "signedInAs">):
   return typeof signIn === "string" ? accounts.signedInAs(signIn) : undefined;
 }
 
-const AccountsFile = z.object({ version: z.literal(1), accounts: z.array(Account) });
+export const accountsFile = listFile("accounts", "id", { strict: Account });
+/** Without one of them, somebody else could take that person's email. */
+const openRows = (path: string) =>
+  sharedRows(path, accountsFile, (rows) => new Map(rows.map(([id, row]) => [id, readStrictly(path, Account, row)])));
 
 export const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 200;
@@ -114,29 +118,25 @@ const tidyName = (raw: string): string | null => {
 };
 const passwordFits = (password: string) => password.length >= MIN_PASSWORD && password.length <= MAX_PASSWORD;
 
-export function readAccounts(path: string): readonly Account[] {
-  return readJsonFile(path, AccountsFile, { version: 1, accounts: [] }).accounts;
-}
+export const readAccounts = (path: string): readonly Account[] => [...openRows(path).now().values()];
 
 export function openAccounts(path: string): Accounts {
-  const byId = new Map(readAccounts(path).map((a) => [a.id, a]));
-  const find = (email: string) => [...byId.values()].find((a) => a.email === email);
+  const rows = openRows(path);
+  // Accounts that cannot be read stop the server here, and not at somebody's sign-in.
+  rows.now();
+  const find = (email: string) => [...rows.now().values()].find((a) => a.email === email);
   const save = (account: Account): Account => {
-    const others = [...byId.values()].filter((a) => a.email !== account.email);
-    // The file first: an account that is not on disk must not look like one.
-    writeJsonFile(path, { version: 1, accounts: [...others, account] });
     const replaced = find(account.email);
-    if (replaced) byId.delete(replaced.id);
-    byId.set(account.id, account);
+    rows.change([[account.id, account]], replaced && replaced.id !== account.id ? [replaced.id] : []);
     return account;
   };
   // Compared against when nobody has that email, so that the answer takes as long either way.
   const nobody = hashPassword(crypto.randomUUID());
 
   return {
-    get: (id) => byId.get(id),
+    get: (id) => rows.now().get(id),
     signedInAs(wanted) {
-      const account = byId.get(wanted.split(".")[0] ?? "");
+      const account = rows.now().get(wanted.split(".")[0] ?? "");
       return account && signInId(account) === wanted ? account : undefined;
     },
     byEmail: (email) => find(email.trim().toLowerCase()),
@@ -147,7 +147,7 @@ export function openAccounts(path: string): Accounts {
       if (!name) return no("name");
       if (!passwordFits(password)) return no("password");
       if (find(email)) return no("taken");
-      if (byId.size >= MAX_ACCOUNTS) return no("full");
+      if (rows.now().size >= MAX_ACCOUNTS) return no("full");
       const passwordHash = await hashPassword(password);
       // Asked again: another sign-up with this email may have finished while this one was hashing.
       if (find(email)) return no("taken");

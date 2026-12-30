@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { MAX_CLIENTS, MAX_UNDER_WAY, openOidcStore } from "../oidc-store";
 import { openOwnSignIn } from "../own-sign-in";
 import { ownSignInEnv } from "../own-sign-in-env";
 import { createRateLimiter } from "../rate-limit";
+import { databasePath } from "../database";
+import { textOnDisk } from "./database-fixtures";
 
 const SECRET = "test-only-secret";
 const PASSWORD = "a long enough one";
@@ -138,8 +140,9 @@ describe("a site that signs people in by itself", () => {
     const { payload } = await jwtVerify(got.body.access_token ?? "", createRemoteJWKSet(new URL(`${one.issuer}/oauth2/jwks`)));
     expect(payload.aud).toBe(`${one.issuer}/mcp`);
 
-    // The refresh token itself is not in the file, only its hash.
-    expect(readFileSync(one.path("store"), "utf-8")).not.toContain(got.body.refresh_token ?? "missing");
+    // The refresh token itself is not on the disk, only its hash.
+    expect(textOnDisk(one.path("store"))).toContain("RefreshToken:");
+    expect(textOnDisk(one.path("store"))).not.toContain(got.body.refresh_token ?? "missing");
     await one.stop();
     const again = await site({ name, at: one.port });
     const fresh = await token(again.issuer, { grant_type: "refresh_token", refresh_token: got.body.refresh_token ?? "", client_id: client.client_id ?? "" });
@@ -353,8 +356,9 @@ describe("accounts", () => {
     const got = await Promise.all(["Ada", "Eve", "Ivy"].map((name) => accounts.signUp({ email: "same@example.org", name, password: PASSWORD })));
     expect(got.filter((g) => g.ok)).toHaveLength(1);
     expect(openAccounts(path).byEmail("same@example.org")?.name).toBeOneOf(["Ada", "Eve", "Ivy"]);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(readFileSync(path, "utf-8")).not.toContain(PASSWORD);
+    expect(statSync(databasePath(dir)).mode & 0o777).toBe(0o600);
+    expect(textOnDisk(path)).toContain("same@example.org");
+    expect(textOnDisk(path)).not.toContain(PASSWORD);
   });
 
   test("a welcome link makes an owner once, and stops working when the password is set", async () => {

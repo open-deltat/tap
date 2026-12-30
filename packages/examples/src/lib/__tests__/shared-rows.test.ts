@@ -1,10 +1,10 @@
-import { expect, spyOn, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
 import { openBookingDetailsStore, type BookingDetails } from "../booking-details";
 import { openBookableRegistry } from "../public-bookables";
 import { BEN, OWNER, tmpPath } from "./meeting-fixtures";
 
-// While a new container takes over from an old one, two processes have the same files open.
+// While a new container takes over from an old one, two processes have the same database open. What two
+// real processes do is in database.test.ts.
 
 const calendar = (id: string, owner: string) => ({ id, name: id, slotMinutes: 60, timezone: "Europe/Berlin", owner });
 const booking = (bookingId: string): BookingDetails => ({ bookingId, calendarId: "c1", account: null, name: bookingId, email: null, note: null, source: "web", createdAt: 1 });
@@ -30,14 +30,3 @@ test("the same for who booked", async () => {
   expect((await newer.forCalendar("c1")).map((d) => d.bookingId).sort()).toEqual(["b1", "b2", "b3"]);
 });
 
-test("a file that is gone or damaged takes nothing with it", () => {
-  const quiet = spyOn(console, "error").mockImplementation(() => {});
-  const path = tmpPath(`registry_${crypto.randomUUID()}`);
-  const registry = openBookableRegistry(path);
-  registry.register(calendar("c1", OWNER));
-  rmSync(path);
-  expect(registry.get("c1")?.name).toBe("c1");
-  writeFileSync(path, "{ half a");
-  expect(registry.get("c1")?.name).toBe("c1");
-  quiet.mockRestore();
-});

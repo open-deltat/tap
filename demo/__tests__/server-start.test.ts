@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dataSettings } from "@open-deltat/examples/lib/data-files";
 
 // The real server.ts, started with a setting that is wrong. It has to stop with a sentence that says
 // so, before it answers anybody.
@@ -14,10 +15,8 @@ test("a typing mistake in NETWORK_SERVERS stops the start and is named", async (
       NODE_ENV: "production",
       PORT: "0",
       NETWORK_SERVERS: "https://book.example.org,book.exmaple",
-      PUBLIC_BOOKABLES_PATH: join(data, "public-bookables.json"),
-      BOOKING_DETAILS_PATH: join(data, "booking-details.json"),
-      OPEN_HOLDS_PATH: join(data, "open-holds.json"),
-      PURCHASES_PATH: join(data, "purchases.json"),
+      // All of them, or a developer's own site would be the one that is started.
+      ...Object.fromEntries(dataSettings.map((setting) => [setting, join(data, `${setting}.json`)])),
     },
     stdout: "pipe",
     stderr: "pipe",

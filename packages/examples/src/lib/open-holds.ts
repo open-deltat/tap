@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { z } from "zod";
+import { listFile, type StoreFile } from "./move-files";
+import { sharedRows } from "./shared-rows";
 
 /**
  * Whose hold is whose, for the few minutes a hold lives.
@@ -10,8 +10,7 @@ import { z } from "zod";
  * and removes it once deltat has answered that the hold is gone, so a crash in between leaves an
  * account with too few holds, never too many.
  *
- * On disk, so a deploy does not throw out everyone who is about to confirm. One file, one process,
- * like the registry beside it.
+ * On disk, so a deploy does not throw out everyone who is about to confirm.
  */
 
 /** Two, so someone can keep one time while looking at another. Every further one is squatting. */
@@ -54,53 +53,45 @@ export interface OpenHolds {
   close(holdId: string): void;
 }
 
-function load(path: string): OpenHold[] {
-  try {
-    if (!existsSync(path)) return [];
-    const parsed = z.object({ rows: z.array(OpenHold) }).safeParse(JSON.parse(readFileSync(path, "utf-8")));
-    return parsed.success ? parsed.data.rows : [];
-  } catch {
-    return [];
-  }
-}
+export const openHoldsFile: StoreFile = { ...listFile("rows", "holdId"), mayBeLost: true };
 
 export function openOpenHolds(path: string, opts?: { now?: () => number }): OpenHolds {
   const now = opts?.now ?? Date.now;
-  const rows = new Map(load(path).map((h) => [h.holdId, h]));
+  const rows = sharedRows(path, openHoldsFile, (found) => new Map(found.flatMap(([id, row]) => {
+    const { success, data } = OpenHold.safeParse(row);
+    return success ? [[id, data]] : [];
+  })));
 
-  // Sibling then rename, so a crash mid-write cannot truncate the file. A write that fails (a full disk)
-  // is not the caller's problem: what counts is in memory, and the file only spares people a restart.
-  // Thrown from `close`, it would tell somebody whose booking went through that it had not.
-  const flush = (): void => {
+  // A write that fails (a full disk) is not the caller's problem: what counts is in memory, and the disk
+  // only spares people a restart. Thrown from `close`, it would tell somebody whose booking went through
+  // that it had not.
+  const change: typeof rows.change = (put, remove) => {
     try {
-      mkdirSync(dirname(path), { recursive: true });
-      const tmp = `${path}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ rows: [...rows.values()] }));
-      renameSync(tmp, path);
+      rows.change(put, remove);
     } catch (err) {
       console.error("open holds could not be written:", err);
+      rows.remember(put, remove);
     }
   };
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
 
   return {
     open(hold, place) {
-      [...rows.values()].filter((h) => !live(h)).forEach((h) => rows.delete(h.holdId));
-      const mine = hold.account === null ? [] : [...rows.values()].filter((h) => h.account === hold.account);
+      const over = [...rows.now().values()].filter((h) => !live(h)).map((h) => h.holdId);
+      const mine = hold.account === null ? [] : [...rows.now().values()].filter((h) => live(h) && h.account === hold.account);
       const freeAt = Math.min(...mine.map((h) => h.expiresAt));
       if (mine.length >= MAX_OPEN_HOLDS) return { ok: false, why: "holds", freeAt };
       const there = place && [hold, ...mine].flatMap((h) => [h, ...h.more]).filter((h) => place.ids.includes(h.calendarId));
       if (place && there && there.length > place.most) return { ok: false, why: "place", freeAt };
-      rows.set(hold.holdId, hold);
-      flush();
+      change([[hold.holdId, hold]], over);
       return { ok: true, mine: [hold, ...mine] };
     },
     get(holdId) {
-      const hold = rows.get(holdId);
+      const hold = rows.now().get(holdId);
       return hold && live(hold) ? hold : undefined;
     },
     close(holdId) {
-      if (rows.delete(holdId)) flush();
+      if (rows.now().has(holdId)) change([], [holdId]);
     },
   };
 }

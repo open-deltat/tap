@@ -1,6 +1,6 @@
 // First, before anything reads the sign-in settings it fills in.
 import "@open-deltat/examples/lib/own-sign-in-env";
-import "@open-deltat/examples/lib/data-files";
+import "@open-deltat/examples/lib/data-files-live";
 import { createServer } from "node:http";
 import { parse } from "node:url";
 import next from "next";

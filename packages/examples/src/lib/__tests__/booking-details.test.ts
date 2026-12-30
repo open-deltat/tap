@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmdirSync } from "node:fs";
 import { DetailsFull, isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
+import { withFullDisk } from "./database-fixtures";
 import { tmpPath } from "./meeting-fixtures";
 
 // deltat holds time only. Who booked (name, email, note) is app data keyed by the kernel booking id,
@@ -55,12 +55,11 @@ describe("the booking-details store", () => {
     await store.put(row(), row({ bookingId: "b2" }));
     const both = async () => [store, openBookingDetailsStore(path)].map((s) => s.forCalendar("cal1").then((all) => all.map((d) => [d.bookingId, d.name])));
     const before = [["b1", "Anna Example"], ["b2", "Anna Example"]];
-    // A folder where the new file is written first, so that no write can succeed.
-    mkdirSync(`${path}.tmp`);
-    await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
-    await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
-    expect(await Promise.all(await both())).toEqual([before, before]);
-    rmdirSync(`${path}.tmp`);
+    await withFullDisk(path, async () => {
+      await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
+      await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
+      expect(await Promise.all(await both())).toEqual([before, before]);
+    });
     expect(await store.erase({ bookingId: ["b1", "b2", "none"] })).toBe(2);
     expect(await Promise.all(await both())).toEqual([[], []]);
   });
