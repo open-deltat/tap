@@ -142,7 +142,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
       },
     },
     async ({ name, timezone, slot_minutes, weekly_hours, takes_meeting_requests, capacity, buffer_minutes, price, floor_plan, display }) => {
-      const made = await calendars.create(caller.principalId, {
+      const input = {
         name,
         timezone,
         slotMinutes: slot_minutes,
@@ -153,7 +153,8 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         price: price && toPrice(price),
         floor: floor_plan && toFloorPlanInput(floor_plan),
         display,
-      });
+      };
+      const made = await calendars.create(caller.principalId, input, caller.contact);
       if (!made.ok) return refused(made.error);
       if (made.value.floor) return ok({ ...describeCalendar(made.value), next: AFTER_PLAN });
       return ok({

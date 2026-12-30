@@ -1,10 +1,11 @@
 import { redirect } from "next/navigation";
-import { myBookables, whoAmI } from "@open-deltat/examples/actions/my-bookables";
+import { myBookables, myOwnerMail, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
+import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
 
@@ -49,7 +50,12 @@ export default async function DashboardPage({
         </p>
       ) : null}
 
-      {calendars.length > 0 ? <CalendarList calendars={calendars} /> : null}
+      {calendars.length > 0 ? (
+        <>
+          <CalendarList calendars={calendars} />
+          <OwnerMailChoice initial={await myOwnerMail()} />
+        </>
+      ) : null}
       <ConnectAgent />
     </main>
   );

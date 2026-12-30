@@ -25,7 +25,7 @@ import { restaurantPlan, screenPlan } from "../src/lib/example-plans";
 import type { FloorPlan, FloorPlanInput } from "../src/lib/floor-plan";
 import { describeFloorPlan, toFloorPlanInput } from "../src/lib/floor-plan-mcp";
 import { createMeetingService } from "../src/lib/meeting-request-service";
-import { noGuestNotes } from "../src/lib/guest-mail";
+import { noGuestMail } from "../src/lib/guest-mail";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { listMyBookings, cancelMyBooking } from "../src/lib/my-bookings";
 import { createMyCalendars, type CreateCalendarInput } from "../src/lib/my-calendars";
@@ -117,11 +117,11 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const requests = openMeetingRequestStore(file("requests"), { now });
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
-    const booking = { dt, registry, openHolds, details, payments: noPayments, mail: noGuestNotes };
+    const booking = { dt, registry, openHolds, details, payments: noPayments, mail: noGuestMail };
     const notify = async () => {};
-    const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, now });
-    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestNotes, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, mail: noGuestNotes,bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
+    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestMail, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);
@@ -135,7 +135,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, holdAll, bookTogether, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;

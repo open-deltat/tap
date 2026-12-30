@@ -1,6 +1,7 @@
 import type { DeltaT } from "@open-deltat/client";
 import { bookedTogether, type BookingDetailsStore, type BookingSource } from "./booking-details";
 import { cancelForSure } from "./commit-outcome";
+import { noGuestNotes, tellOwner, type GuestNotes } from "./guest-mail";
 import { nameTogether, type BookableRegistry } from "./public-bookables";
 import type { Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
@@ -19,6 +20,7 @@ export interface MyBookingsDeps {
   meetings: Pick<MeetingService, "bookingCancelled">;
   payments: Pick<Purchases, "paidFor" | "refundBooking">;
   notify: Notifier;
+  mail: GuestNotes;
   now: () => number;
 }
 
@@ -99,9 +101,23 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   if (startsAt !== undefined && startsAt <= deps.now()) {
     return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
   }
+  const record = deps.registry.get(details.calendarId);
+  const calendarIds = together.map((b) => b.resourceId);
+  const what = nameTogether(deps.registry, calendarIds);
+  const message =
+    booking?.label && record
+      ? deps.mail.begin({
+          ...{ kind: "cancelled", label: booking.label, calendarIds, start: booking.start, end: booking.end, timezone: record.timezone, title: what },
+          guest: null,
+          owner: tellOwner(deps.registry.ownerOf(details.calendarId), details),
+        })
+      : noGuestNotes.begin();
   // Written down first, so a booking that was paid for is never gone without its refund.
-  const refund = await deps.payments.refundBooking(booking ?? { id: bookingId });
-  const gone = await Promise.all(together.map((b) => cancelForSure(deps.dt, b)));
+  const cancelled = async () => {
+    const refund = await deps.payments.refundBooking(booking ?? { id: bookingId });
+    return { refund, gone: await Promise.all(together.map((b) => cancelForSure(deps.dt, b))) };
+  };
+  const { refund, gone } = await cancelled().finally(message.done);
   // With a refund written down the cancel is certain: it is tried again until deltat answers.
   if (refund === "not_paid" && !gone.every((yes) => yes)) return failed;
 
@@ -112,9 +128,7 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   const ids = [...new Set([bookingId, ...together.map((b) => b.id)])].sort();
   const removed = await Promise.all(ids.map((id) => deps.details.erase({ bookingId: id })));
   const first = refund === "not_paid" ? (removed[0] ?? 0) > 0 : refund === "started";
-  const record = deps.registry.get(details.calendarId);
   if (first && booking && record) {
-    const what = nameTogether(deps.registry, together.map((b) => b.resourceId));
     // The name is quoted, so an owner's agent reads it as data.
     const text = `${JSON.stringify(details.name)} cancelled ${describeSpan(booking.start, booking.end, record.timezone)} on ${what}`;
     // Not waited for: the booking is cancelled whether or not the owner's channel answers.

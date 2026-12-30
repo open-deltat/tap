@@ -22,6 +22,7 @@ function setup() {
     notify: async (n) => {
       notices.push(n);
     },
+    mail: fixture.mail,
     now: () => clock.now,
   };
   /** A booking in deltat with its details row, as every way of booking leaves one. */

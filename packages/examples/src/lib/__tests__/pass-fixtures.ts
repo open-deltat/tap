@@ -33,6 +33,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
       (async (n) => {
         meetings.notices.push(n);
       }),
+    mail: meetings.mail,
     now: () => meetings.clock.now,
   });
   const calendars = createMyCalendars({

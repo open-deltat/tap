@@ -17,8 +17,9 @@ import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { BookingDetailsStore } from "./booking-details";
-import type { GuestNotes } from "./guest-mail";
+import { keepOwnerAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
+import type { RequestContact } from "./meeting-requests";
 import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
@@ -54,7 +55,7 @@ export interface MyCalendarsDeps {
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
   payments: Pick<Purchases, "refundCalendar" | "paidFor">;
   details: BookingDetailsStore;
-  mail: GuestNotes;
+  mail: GuestNotes & Pick<GuestMail, "owners">;
   now?: () => number;
 }
 
@@ -128,7 +129,8 @@ export interface UpdateCalendarInput {
 export interface MyCalendarsService {
   /** The caller's calendars, newest first; nobody else's, ever. */
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
-  create(owner: string, input: CreateCalendarInput): Promise<Outcome<MyCalendar>>;
+  /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
+  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Outcome<MyCalendar>>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
@@ -302,7 +304,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       );
     },
 
-    async create(owner, input) {
+    async create(owner, input, contact) {
       const checked = check(input);
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;
@@ -336,6 +338,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           await discardHalfMade(id, owner);
           return saved;
         }
+        if (deps.mail.on && contact) keepOwnerAddress(deps, owner, await contact().catch(() => null));
         return ok(view(saved.value, { capacity, bufferAfter: bufferMinutes ? bufferMinutes * 60_000 : null }));
       } finally {
         adjustCreating(owner, -1);

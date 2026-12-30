@@ -394,9 +394,8 @@ async function tellCancelled(
     end: first.end,
     timezone: record.timezone,
     title: nameTogether(deps.registry, calendarIds),
-    to: who.email,
-    hasAccount: who.account !== null,
-    refunded: deps.payments.paidFor(first.id) !== null,
+    guest: who.email === null ? null : { email: who.email, hasAccount: who.account !== null, refunded: deps.payments.paidFor(first.id) !== null },
+    owner: null,
   });
 }
 

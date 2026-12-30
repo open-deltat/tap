@@ -1,5 +1,5 @@
 /**
- * Live-server suite for messages to guests: whether a message goes out is decided by reading deltat,
+ * Live-server suite for messages to guests and owners: whether a message goes out is decided by reading deltat,
  * so it has to be true for the real one, also after a calendar was deleted. Gated on
  * DELTAT_INTEGRATION_PORT like the suites beside it.
  */
@@ -13,6 +13,7 @@ import { commitHold, holdSlot, holdTogether } from "../src/lib/bookable-service"
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { openGuestMail } from "../src/lib/guest-mail";
 import type { Mail } from "../src/lib/mail-server";
+import { cancelMyBooking } from "../src/lib/my-bookings";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
@@ -44,7 +45,7 @@ async function restaurant() {
   const mailFile = file("mail");
   const sent: Mail[] = [];
   /** Over the file on the disk, so a second one is the site after a restart. */
-  const outbox = () => openGuestMail(mailFile, { dt, site: null, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
+  const outbox = (now = Date.now) => openGuestMail(mailFile, { dt, site: null, now, server: { from: "bookings@tap.test", send: async (m) => (sent.push(m), "sent") } });
   const deps = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: outbox(), meetings: { bookingCancelled: () => {} } };
   const calendars = createMyCalendars({ ...deps, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
@@ -62,10 +63,10 @@ async function restaurant() {
   noon.setUTCDate(noon.getUTCDate() + 2);
   const T = noon.setUTCHours(12, 0, 0, 0);
   const person = () => `https://issuer.test#${randomUUID()}`;
-  const book = async (ids: readonly string[], email: string, at = T) => {
+  const book = async (ids: readonly string[], email: string | null, at = T) => {
     const who = person();
     const held = must(ids.length === 1 ? await holdSlot(deps, ids[0] ?? "", at, at + HOUR, who) : await holdTogether(deps, ids, at, at + HOUR, who));
-    return must(await commitHold(deps, ids[0] ?? "", held.holdId, "Anna", email, who));
+    return { who, ...must(await commitHold(deps, ids[0] ?? "", held.holdId, "Anna", email, who)) };
   };
   return { dt, deps, id, tables, T, sent, outbox, mailFile, book };
 }
@@ -76,7 +77,7 @@ afterAll(async () => {
   rmSync(scratchDir, { recursive: true, force: true });
 });
 
-describe.if(enabled)("messages to guests against a live deltat", () => {
+describe.if(enabled)("messages about bookings against a live deltat", () => {
   test("a group gets one confirmation, and one message when the owner cancels one of its tables", async () => {
     const f = await restaurant();
     const booked = await f.book(f.tables.slice(0, 3), "anna@example.com");
@@ -104,10 +105,40 @@ describe.if(enabled)("messages to guests against a live deltat", () => {
     must(await deleteOwnedCalendar(f.deps, { id: f.id, owner: OWNER }));
     await f.deps.mail.run();
     await f.outbox().run();
-    expect(f.sent.map((m) => [m.to, m.calendarFile.method]).sort()).toEqual([
+    expect(f.sent.map((m) => [m.to, m.calendarFile?.method]).sort()).toEqual([
       ["group@example.com", "CANCEL"],
       ["one@example.com", "CANCEL"],
     ]);
     expect(readFileSync(f.mailFile, "utf-8")).not.toContain("example.com");
+  });
+
+  test("a full evening booked at once, then some cancel: the owner reads each booking once, in one message the next morning", async () => {
+    const f = await restaurant();
+    f.deps.mail.owners.signedIn(OWNER, "owner@tap.test");
+    f.deps.mail.owners.choose(OWNER, "daily");
+    const times = Array.from({ length: 5 }, (_, i) => f.T + i * HOUR);
+    const booked = await Promise.all(times.flatMap((at) => f.tables.map(async (t) => ({ at, t, ...(await f.book([t], null, at)) }))));
+    expect(booked).toHaveLength(60);
+    const mine = { ...f.deps, notify: async () => {}, now: Date.now };
+    await Promise.all(booked.slice(0, 7).map((b) => cancelMyBooking(mine, b.who, b.bookingId)));
+    await f.deps.mail.run();
+    expect(f.sent).toEqual([]);
+    // The site after a restart, a day later, when the seven that never stood long enough count as gone.
+    const nextDay = f.outbox(() => Date.now() + 24 * HOUR);
+    await nextDay.run();
+    await nextDay.run();
+    expect(f.sent.map((m) => [m.to, m.subject])).toEqual([["owner@tap.test", "53 new bookings, 7 cancelled by guests"]]);
+    expect(f.sent[0]?.text.split("\n").filter((l) => l.startsWith("- "))).toHaveLength(60);
+  });
+
+  test("a guest cancels one table of three twenty times at once: the owner hears of one cancel, about all three", async () => {
+    const f = await restaurant();
+    f.deps.mail.owners.signedIn(OWNER, "owner@tap.test");
+    const { who, bookingId } = await f.book(f.tables.slice(0, 3), null);
+    const mine = { ...f.deps, notify: async () => {}, now: Date.now };
+    await Promise.allSettled(Array.from({ length: 20 }, () => cancelMyBooking(mine, who, bookingId)));
+    await f.deps.mail.run();
+    await f.outbox().run();
+    expect(f.sent.map((m) => m.subject).filter((s) => s.startsWith("Cancelled"))).toEqual(["Cancelled by the guest: Trattoria, T1, T2, T3"]);
   });
 });

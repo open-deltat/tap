@@ -7,7 +7,7 @@ import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type Booking
 import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_TOGETHER, mostHeldAt } from "./floor-plan";
-import type { GuestNotes } from "./guest-mail";
+import { tellOwner, type GuestNotes } from "./guest-mail";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
@@ -361,8 +361,8 @@ export interface Booked {
 /**
  * Book all that was held together, or nothing, for the person who held it. The kernel gets an opaque
  * label and nothing about the person (NOT-02, GAP-02); their name, email and account go to
- * booking-details, written after the kernel booking so a refused commit leaves no row. The message to
- * them is written down before it (guest-mail.ts); `mailed` says whether there is one.
+ * booking-details, written after the kernel booking so a refused commit leaves no row. The messages to
+ * them and to the owner are written down before it (guest-mail.ts); `mailed` says whether they get one.
  */
 export async function commitHold(
   deps: HoldDeps & { details: BookingDetailsStore; payments: PaidCalendars; mail: GuestNotes },
@@ -384,8 +384,13 @@ export async function commitHold(
   const timezone = records[0]?.timezone ?? "UTC";
   const title = nameTogether(deps.registry, calendarIds);
   // An owner who books takes it for a guest, on the phone or at the door, and it is in the owner's list.
-  const hasAccount = hold.account !== null && hold.account !== deps.registry.ownerOf(id);
-  const message = deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title, to: mail, hasAccount, refunded: false });
+  const owner = deps.registry.ownerOf(id);
+  const hasAccount = hold.account !== null && hold.account !== owner;
+  const message = deps.mail.begin({
+    ...{ kind: "booked", label, calendarIds, start, end, timezone, title },
+    guest: mail === null ? null : { email: mail, hasAccount, refunded: false },
+    owner: tellOwner(owner, { account: hold.account, name, email: mail }),
+  });
   try {
     const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
     if (outcome.kind === "unknown") {

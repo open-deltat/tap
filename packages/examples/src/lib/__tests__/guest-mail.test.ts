@@ -14,7 +14,7 @@ beforeEach(() => Object.values(quiet).forEach((s) => s.mockClear().mockImplement
 afterEach(() => Object.values(quiet).forEach((s) => s.mockReset()));
 
 const LABEL = "ref_0123456789abcdef";
-const note: GuestNote = { kind: "booked", label: LABEL, calendarIds: ["t1", "t2"], start: T, end: T + 60 * MIN, timezone: "Europe/Berlin", title: "Trattoria, Table 1, Table 2", hasAccount: true, refunded: false, to: "anna@example.com" };
+const note: GuestNote = { kind: "booked", label: LABEL, calendarIds: ["t1", "t2"], start: T, end: T + 60 * MIN, timezone: "Europe/Berlin", title: "Trattoria, Table 1, Table 2", guest: { email: "anna@example.com", hasAccount: true, refunded: false }, owner: null };
 
 /** An outbox over a file, a deltat that has what the test says, and a mail server that answers what it says. */
 function setup() {
@@ -89,7 +89,7 @@ describe("a message is only sent for what happened", () => {
     expect(f.sent).toEqual([]);
     f.world.booked = [];
     await mail.run();
-    expect(f.sent.map((m) => m.calendarFile.method)).toEqual(["CANCEL"]);
+    expect(f.sent.map((m) => m.calendarFile?.method)).toEqual(["CANCEL"]);
   });
 
   test("a cancel that did not happen is not announced", async () => {
@@ -204,14 +204,14 @@ describe("crashes and mail servers", () => {
 describe("whose address it is", () => {
   test("without one nothing is written down", () => {
     const f = setup();
-    expect(f.open().begin({ ...note, to: null }).willSend).toBe(false);
+    expect(f.open().begin({ ...note, guest: null }).willSend).toBe(false);
   });
 
   test("one address gets ten confirmations a day, however it is written, but every cancellation", () => {
     const f = setup();
     const mail = f.open();
     const label = (i: number) => `ref_${String(i).padStart(16, "0")}`;
-    const booked = Array.from({ length: 12 }, (_, i) => mail.begin({ ...note, label: label(i), to: i % 2 ? "ANNA@example.com" : "anna@example.com" }).willSend);
+    const booked = Array.from({ length: 12 }, (_, i) => mail.begin({ ...note, label: label(i), guest: { email: i % 2 ? "ANNA@example.com" : "anna@example.com", hasAccount: true, refunded: false } }).willSend);
     expect(booked.filter((yes) => yes)).toHaveLength(10);
     const cancelled = Array.from({ length: 12 }, (_, i) => mail.begin({ ...note, kind: "cancelled", label: label(i) }).willSend);
     expect(cancelled.every((yes) => yes)).toBe(true);
@@ -240,17 +240,17 @@ describe("what it says", () => {
     mail.begin(note).done();
     await mail.run();
     f.world.booked = [];
-    mail.begin({ ...note, kind: "cancelled", refunded: true }).done();
+    mail.begin({ ...note, kind: "cancelled", guest: { email: "anna@example.com", hasAccount: true, refunded: true } }).done();
     await mail.run();
     const [booked, cancelled] = f.sent;
     expect(booked?.subject).toBe("Booked: Trattoria, Table 1, Table 2");
     expect(booked?.text).toContain("https://tap.test/dashboard/bookings");
-    expect(booked?.calendarFile.content).toContain("METHOD:PUBLISH");
+    expect(booked?.calendarFile?.content).toContain("METHOD:PUBLISH");
     expect(cancelled?.subject).toBe("Cancelled: Trattoria, Table 1, Table 2");
     expect(cancelled?.text).toContain("goes back to your card");
-    const lines = (cancelled?.calendarFile.content ?? "").split("\r\n");
+    const lines = (cancelled?.calendarFile?.content ?? "").split("\r\n");
     expect(lines).toEqual(expect.arrayContaining(["METHOD:CANCEL", "STATUS:CANCELLED", "SEQUENCE:1", `UID:${LABEL}@deltat`, "ORGANIZER:mailto:bookings@tap.test"]));
-    expect(booked?.calendarFile.content).toContain(`UID:${LABEL}@deltat`);
+    expect(booked?.calendarFile?.content).toContain(`UID:${LABEL}@deltat`);
   });
 });
 
@@ -280,7 +280,7 @@ describe("from booking to message", () => {
       ["anna@example.com", "Cancelled: Simon's week"],
     ]);
     expect(JSON.stringify(f.mailed)).not.toContain("evil");
-    for (const m of f.mailed) expect(m.calendarFile.content).toContain(booked.value.calendarUid);
+    for (const m of f.mailed) expect(m.calendarFile?.content).toContain(booked.value.calendarUid);
   });
 
   test("a guest the owner booked for on the phone is not sent to a list they cannot see", async () => {

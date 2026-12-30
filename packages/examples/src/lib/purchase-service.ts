@@ -5,7 +5,7 @@ import { calendarUid, opaqueRef, type BookingDetailsStore } from "./booking-deta
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
 import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
-import type { GuestNotes } from "./guest-mail";
+import { tellOwner, type GuestNotes } from "./guest-mail";
 import { describeSpan } from "./meeting-request-service";
 import { nameTogether } from "./public-bookables";
 import type { Purchase, PurchaseStore } from "./purchases";
@@ -220,7 +220,14 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           const { label, start, end } = p;
           const calendarIds = [p.calendarId, ...p.more.map((m) => m.calendarId)];
           const timezone = deps.registry.get(p.calendarId)?.timezone ?? "UTC";
-          deps.mail.begin({ kind: "booked", label, calendarIds, start, end, timezone, title: p.page.title, to: p.booker?.email ?? null, hasAccount: true, refunded: false }).done();
+          const { name, email } = p.booker ?? { name: "", email: null };
+          deps.mail
+            .begin({
+              ...{ kind: "booked", label, calendarIds, start, end, timezone, title: p.page.title },
+              guest: email === null ? null : { email, hasAccount: true, refunded: false },
+              owner: tellOwner(deps.registry.ownerOf(p.calendarId), { account: p.account, name, email }),
+            })
+            .done();
           return to(p, { kind: "paid", paymentId, bookingId }, null);
         }
         await cancelInDeltat(p, bookingId);

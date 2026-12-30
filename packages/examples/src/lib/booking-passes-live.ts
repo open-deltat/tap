@@ -2,6 +2,7 @@ import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { openBookingPassStore } from "./booking-passes";
 import { createBookingPassService, type BookingPassService } from "./booking-pass-service";
+import { guestMail } from "./guest-mail-live";
 import { createRateLimiter } from "./rate-limit";
 import { ownerNotifier } from "./owner-notifier";
 import { bookingDetails } from "./booking-details-live";
@@ -22,4 +23,5 @@ export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ?
   details: bookingDetails,
   lookups: createRateLimiter({ limit: PASS_LOOKUPS_PER_HOUR, windowMs: 3_600_000 }),
   notify: ownerNotifier,
+  mail: guestMail,
 }));

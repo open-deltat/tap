@@ -124,7 +124,7 @@ describe("paid together", () => {
     expect(await payments.view(ANNA, holdId)).toMatchObject({ ok: true, value: { title: "Screen 1, SEAT11, SEAT1, SEAT12", amountCents: PRICE + 3_000, status: { kind: "paid" } } });
     expect(await f.books()).toEqual({ charged: 1, reserved: 0, bookings: 3 });
 
-    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, notify: async () => {}, now: () => f.clock.now };
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, meetings: f.service, notify: async () => {}, mail: f.mail, now: () => f.clock.now };
     const list = await listMyBookings(deps, ANNA);
     expect(list).toMatchObject({ ok: true, value: [{ paid: { amountCents: PRICE + 3_000 } }] });
     const [last] = await f.dt.bookings.get("seat12");

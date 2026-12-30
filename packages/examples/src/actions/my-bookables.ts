@@ -3,6 +3,7 @@
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { OWNER_MAIL, type OwnerMail, type OwnerSetting } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
 import { meetings } from "../lib/meetings";
 import { payments } from "../lib/payments-live";
@@ -147,6 +148,22 @@ export async function myBookables(): Promise<BookableRecord[]> {
   const o = await owner();
   if (!o) return [];
   return publicRegistry.listOwned(o);
+}
+
+/** How the signed-in owner hears about bookings, or null when they are signed out or this site sends no mail. */
+export async function myOwnerMail(): Promise<OwnerSetting | null> {
+  const o = await owner();
+  return o && guestMail.on ? guestMail.owners.get(o) : null;
+}
+
+export async function chooseOwnerMail(when: OwnerMail): Promise<Outcome<null>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  // An action takes whatever is posted to it.
+  if (!OWNER_MAIL.includes(when)) return { ok: false, error: "That is not one of the choices." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  guestMail.owners.choose(o, when);
+  return { ok: true, value: null };
 }
 
 /** Who is signed in, for the dashboard header. Null when signed out. */

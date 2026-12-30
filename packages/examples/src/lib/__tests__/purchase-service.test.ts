@@ -271,6 +271,7 @@ describe("cancelling", () => {
     notify: async (n: (typeof f.notices)[number]) => {
       f.notices.push(n);
     },
+    mail: f.mail,
     now: () => f.clock.now,
   });
 

@@ -61,12 +61,14 @@ export async function getSessionPrincipal(): Promise<VerifiedPrincipal | null> {
  * the token itself: userinfo, which answers only for the token's own subject.
  */
 export async function getSession(): Promise<{ principal: VerifiedPrincipal; token: string } | null> {
-  const verify = sessionVerifier();
-  if (!verify) return null;
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  if (!token) return null;
-  const principal = await verify(token);
-  return principal ? { principal, token } : null;
+  const principal = token ? await principalOf(token) : null;
+  return token && principal ? { principal, token } : null;
+}
+
+/** Whose session token this is, or null when it is nobody's. */
+export async function principalOf(token: string): Promise<VerifiedPrincipal | null> {
+  return (await sessionVerifier()?.(token)) ?? null;
 }
 
 /**
@@ -103,7 +105,7 @@ export interface TokenGrant {
   id_token?: string;
   expires_in?: number;
   /** Some providers (WorkOS User Management) return the person beside the tokens instead of an id_token. */
-  user?: { email?: string; first_name?: string; last_name?: string; profile_picture_url?: string };
+  user?: { email?: string; email_verified?: boolean; first_name?: string; last_name?: string; profile_picture_url?: string };
 }
 
 /** Exchange an authorization code (PKCE public client: no secret involved). */
@@ -174,6 +176,16 @@ export function contactFromGrant(grant: TokenGrant): SignInContact | null {
     .join(" ");
   const name = nonEmpty(claims.name) ?? (joined || undefined);
   return name || email ? { name: name ?? "", email } : null;
+}
+
+/**
+ * The address in a sign-in grant, and whether the provider says it belongs to the person. Read from
+ * the provider's own answer only: the contact cookie made from it can be edited by its holder.
+ */
+export function addressFromGrant(grant: TokenGrant): { email: string | null; emailVerified: boolean } {
+  const claims = idTokenClaims(grant.id_token);
+  const source = nonEmpty(claims.email) ? claims : (grant.user ?? {});
+  return { email: nonEmpty(source.email) ?? null, emailVerified: source.email_verified === true };
 }
 
 /** The value of the contact cookie: bound to the token's subject, so another session never reads it. */

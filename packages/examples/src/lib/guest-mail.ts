@@ -1,15 +1,19 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DeltaT } from "@open-deltat/client";
+import { expandRecurrence } from "@open-deltat/client/recurrence";
 import { z } from "zod";
-import { calendarUid } from "./booking-details";
+import { dateRangeInZone } from "../examples/builder/schedule";
+import { calendarUid, opaqueRef } from "./booking-details";
 import { renderBooking } from "./ics";
 import type { Mail, MailServer } from "./mail-server";
 import { describeSpan } from "./meeting-request-service";
+import type { BookableRegistry } from "./public-bookables";
 import { createRateLimiter } from "./rate-limit";
 
 /**
- * Messages to the guest: booked, and cancelled by the owner.
+ * Messages about a booking. The guest hears that it is booked, and that the owner cancelled it. The
+ * owner hears that a guest booked, and that a guest cancelled: each time, once a day or never.
  *
  * A message is written to the disk before the booking or the cancel is tried, and before it is sent
  * deltat is asked whether that really happened. So a crash at any point loses nothing and claims
@@ -21,9 +25,31 @@ import { createRateLimiter } from "./rate-limit";
  * - It is lost only if that happens twice, or if the mail server takes no mail for two days.
  * - It is never sent for a booking that does not exist any more, or a cancel that did not happen.
  *
- * A row holds an address, so it goes as soon as it is sent. What stays for a day is an id without a
- * person, so that a step that is run again does not send again.
+ * A row holds an address or a name, so it goes as soon as it is sent. What stays for a day is an id
+ * without a person, so that a step that is run again does not send again.
  */
+
+const Reader = z.discriminatedUnion("who", [
+  z.object({
+    who: z.literal("guest"),
+    email: z.string(),
+    /** Booked with the guest's own account, so they can cancel it in "Your bookings". */
+    hasAccount: z.boolean(),
+    /** Cancelled, and what was paid by card goes back. */
+    refunded: z.boolean(),
+  }),
+  z.object({
+    who: z.literal("owner"),
+    /** Their account. The address is looked up in `owners` when it is sent. */
+    owner: z.string(),
+    guestName: z.string(),
+    /** Not in the message. It is here so that erasing the guest finds this row. */
+    guestEmail: z.string().nullable(),
+    /** The daily message it goes out in, or null for one of its own. */
+    digest: z.string().nullable(),
+  }),
+]);
+type Reader = z.infer<typeof Reader>;
 
 const Row = z.object({
   id: z.string(),
@@ -36,13 +62,10 @@ const Row = z.object({
   timezone: z.string(),
   /** What was booked, in the owner's words. */
   title: z.string(),
-  to: z.string(),
-  /** Booked with the guest's own account, so they can cancel it in "Your bookings". */
-  hasAccount: z.boolean(),
-  /** Cancelled, and what was paid by card goes back. */
-  refunded: z.boolean(),
+  reader: Reader,
   createdAt: z.number(),
   notBefore: z.number(),
+  giveUpAt: z.number(),
   /** How often the server has refused it. */
   refusals: z.number(),
   /** How many copies may have gone out. */
@@ -50,26 +73,75 @@ const Row = z.object({
 });
 type Row = z.infer<typeof Row>;
 
-export type GuestNote = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | "timezone" | "title" | "hasAccount" | "refunded"> & {
-  readonly to: string | null;
-};
+export const OWNER_MAIL = ["each", "daily", "never"] as const;
+export type OwnerMail = (typeof OWNER_MAIL)[number];
+/** `email` is the one the owner's sign-in confirmed, or null while none did. */
+const OwnerSetting = z.object({ email: z.string().nullable(), when: z.enum(OWNER_MAIL) });
+export type OwnerSetting = Readonly<z.infer<typeof OwnerSetting>>;
+/** A first calendar gets few bookings, and missing one costs more than a message too many. */
+const NEW_OWNER: OwnerSetting = { email: null, when: "each" };
+
+type Happening = Pick<Row, "kind" | "label" | "calendarIds" | "start" | "end" | "timezone" | "title">;
+
+export interface GuestNote extends Happening {
+  /** Null when they left no address, or when it was they who cancelled. */
+  readonly guest: { readonly email: string; readonly hasAccount: boolean; readonly refunded: boolean } | null;
+  /** Null when there is no owner, or when it was the owner's own doing. */
+  readonly owner: { readonly owner: string; readonly guestName: string; readonly guestEmail: string | null } | null;
+}
+
+/** The owner as a reader of what `by` did, or null when that is the owner. */
+export const tellOwner = (owner: string | undefined, by: { account: string | null; name: string; email: string | null }): GuestNote["owner"] =>
+  owner === undefined || owner === by.account ? null : { owner, guestName: by.name, guestEmail: by.email };
 
 /** What booking and cancelling need: say it before the step, and `done` after it, however it went. */
 export interface GuestNotes {
   /** Whether messages go out at all here, so that a screen can say so. */
   readonly on: boolean;
+  /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
 }
 
+export interface OwnerSettings {
+  get(owner: string): OwnerSetting;
+  /** The address the identity provider has confirmed for this account. Never one that was typed. */
+  signedIn(owner: string, email: string): void;
+  choose(owner: string, when: OwnerMail): void;
+}
+
 export interface GuestMail extends GuestNotes {
+  readonly owners: OwnerSettings;
   /** Send what is due. Runs one at a time; another call meanwhile makes it look once more. */
   run(): Promise<void>;
-  /** Delete what waits for this address (a data-subject request). Returns how many. */
+  /** Delete what waits for or names this address (a data-subject request). Returns how many. */
   erase(email: string): number;
+}
+
+/**
+ * Keep the address an owner's sign-in came with, if the identity provider says it is theirs. Not for
+ * people without a calendar, who get no such mail. Best effort: nobody is kept from signing in by it.
+ */
+export function keepOwnerAddress(
+  deps: { readonly registry: Pick<BookableRegistry, "listOwned">; readonly mail: Pick<GuestMail, "owners"> },
+  owner: string,
+  contact: { readonly email: string | null; readonly emailVerified: boolean } | null
+): void {
+  if (!contact?.email || !contact.emailVerified || deps.registry.listOwned(owner).length === 0) return;
+  try {
+    deps.mail.owners.signedIn(owner, contact.email);
+  } catch (err) {
+    console.error(`An owner's address could not be written down: ${String(err)}`);
+  }
 }
 
 /** For a site without a mail server. */
 export const noGuestNotes = { on: false, begin: () => ({ willSend: false, done: () => {} }) } satisfies GuestNotes;
+export const noGuestMail: GuestMail = {
+  ...noGuestNotes,
+  owners: { get: () => NEW_OWNER, signedIn: () => {}, choose: () => {} },
+  run: async () => {},
+  erase: () => 0,
+};
 
 const DAY_MS = 86_400_000;
 /** What has not happened this long after it was tried never will: every hold behind it has run out. */
@@ -81,12 +153,22 @@ const MAX_COPIES = 2;
 const MAX_ROWS = 10_000;
 /** Anyone can type somebody else's address. */
 const BOOKINGS_A_DAY_PER_ADDRESS = 10;
+/** Anyone can book. Past this the rest comes in the daily message. */
+const SINGLE_A_DAY_PER_OWNER = 100;
+const WAITING_PER_OWNER = 500;
 const waitAfter = (refusals: number) => Math.min(6 * 60, 4 ** refusals) * 60_000;
 
-const Stored = z.object({ rows: z.array(Row), sent: z.array(z.object({ id: z.string(), at: z.number() })) });
+const Stored = z.object({
+  rows: z.array(Row),
+  sent: z.array(z.object({ id: z.string(), at: z.number() })),
+  owners: z.record(z.string(), OwnerSetting),
+});
 type Stored = z.infer<typeof Stored>;
 
-export function guestMessage(row: Omit<GuestNote, "to">, opts: { from: string; site: string | null; now: number }): Pick<Mail, "subject" | "text" | "calendarFile"> {
+type Text = Pick<Mail, "subject" | "text" | "calendarFile">;
+const asText = (paragraphs: readonly (string | false)[]) => `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`;
+
+function guestMessage(row: Happening, reader: Extract<Reader, { who: "guest" }>, opts: { from: string; site: string | null; now: number }): Text {
   const cancelled = row.kind === "cancelled";
   const what = [row.title, describeSpan(row.start, row.end, row.timezone)];
   const event = { uid: calendarUid({ id: row.label, label: row.label }), start: row.start, end: row.end, summary: row.title };
@@ -94,22 +176,75 @@ export function guestMessage(row: Omit<GuestNote, "to">, opts: { from: string; s
     ? [
         "This booking was cancelled by the owner.",
         what.join("\n"),
-        row.refunded && "What you paid goes back to your card.",
+        reader.refunded && "What you paid goes back to your card.",
         "If it is in your calendar, opening the attached file takes it out. Some calendars cannot do that: then delete it there yourself.",
       ]
     : [
         "Your booking is confirmed.",
         what.join("\n"),
         "Open the attached file to put it in your calendar.",
-        row.hasAccount && opts.site ? `To cancel it, go to ${opts.site}/dashboard/bookings` : "To change or cancel it, contact the owner directly.",
+        reader.hasAccount && opts.site ? `To cancel it, go to ${opts.site}/dashboard/bookings` : "To change or cancel it, contact the owner directly.",
         "You did not book this? Then somebody typed your address by mistake, and you can ignore this message.",
       ];
   return {
     subject: `${cancelled ? "Cancelled" : "Booked"}: ${row.title}`,
-    text: `${paragraphs.filter((p) => p !== false).join("\n\n")}\n`,
+    text: asText(paragraphs),
     calendarFile: { method: cancelled ? "CANCEL" : "PUBLISH", content: renderBooking(event, { cancelled, organizer: opts.from, now: opts.now }) },
   };
 }
+
+/**
+ * The name a guest typed, for the owner's mail: letters only, or null when it has none. Without dots,
+ * slashes, digits, @ and line breaks a mail program can make no link of it, and it cannot leave its
+ * quotes or its line.
+ */
+function typedName({ reader }: Row): string | null {
+  if (reader.who !== "owner") return null;
+  const letters = [...reader.guestName].map((c) => (/[\p{L}\p{M}'’-]/u.test(c) ? c : " ")).join("");
+  const name = letters.split(" ").filter(Boolean).join(" ");
+  return /\p{L}/u.test(name) ? [...name].slice(0, 40).join("").trim() : null;
+}
+
+const NEWS = { booked: "New booking", cancelled: "Cancelled by the guest" } as const;
+
+function ownerMessage(rows: readonly [Row, ...Row[]], site: string | null): Text {
+  const [only] = rows;
+  const dashboard = site ? `See your bookings, or change how often you get these messages: ${site}/dashboard` : "Your dashboard has your bookings, and how often you get these messages.";
+  if (rows.length === 1) {
+    const name = typedName(only);
+    const what = [only.title, describeSpan(only.start, only.end, only.timezone), ...(name ? [`Name the guest typed: "${name}"`] : [])];
+    return { subject: `${NEWS[only.kind]}: ${only.title}`, text: asText([`${NEWS[only.kind]}.`, what.join("\n"), dashboard]), calendarFile: null };
+  }
+  const line = (r: Row) => {
+    const name = typedName(r);
+    return `- ${describeSpan(r.start, r.end, r.timezone)}, ${r.title}${name ? `, "${name}"` : ""}`;
+  };
+  const inOrder = rows.toSorted((a, b) => a.start - b.start);
+  const [booked, cancelled] = [inOrder.filter((r) => r.kind === "booked"), inOrder.filter((r) => r.kind === "cancelled")];
+  const counts = [
+    booked.length > 0 && `${booked.length} new ${booked.length === 1 ? "booking" : "bookings"}`,
+    cancelled.length > 0 && `${cancelled.length} cancelled by guests`,
+  ];
+  return {
+    subject: counts.filter(Boolean).join(", "),
+    text: asText([
+      booked.length > 0 && ["New bookings:", ...booked.map(line)].join("\n"),
+      cancelled.length > 0 && ["Cancelled by guests:", ...cancelled.map(line)].join("\n"),
+      "The names in quotes are what the guests typed.",
+      rows.length >= WAITING_PER_OWNER && "There were more than fit in this message. Your dashboard has them all.",
+      dashboard,
+    ]),
+    calendarFile: null,
+  };
+}
+
+/** The next time it is seven in the morning there. */
+function nextMorning(now: number, timeZone: string): number {
+  const mornings = expandRecurrence({ daysOfWeek: [0, 1, 2, 3, 4, 5, 6], startTime: "07:00", endTime: "08:00", ...dateRangeInZone(now, timeZone, 2), timeZone });
+  return mornings.find((m) => m.start > now)?.start ?? now + DAY_MS;
+}
+
+const sameAddress = (a: string | null, b: string) => a?.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function openGuestMail(
   path: string,
@@ -118,24 +253,27 @@ export function openGuestMail(
   const { server, dt, site } = deps;
   const now = deps.now ?? Date.now;
   const load = (): Stored => {
-    if (!existsSync(path)) return { rows: [], sent: [] };
+    const empty = { rows: [], sent: [], owners: {} };
+    if (!existsSync(path)) return empty;
     try {
       return Stored.parse(JSON.parse(readFileSync(path, "utf-8")));
     } catch {
       // Put aside, because a site that takes no bookings is worse than messages that wait for a person.
       renameSync(path, `${path}.unreadable`);
-      console.error(`${path} could not be read. Its messages to guests are in ${path}.unreadable and were not sent.`);
-      return { rows: [], sent: [] };
+      console.error(`${path} could not be read. Its messages are in ${path}.unreadable and were not sent.`);
+      return empty;
     }
   };
   const kept = load();
   const recipients = createRateLimiter({ limit: BOOKINGS_A_DAY_PER_ADDRESS, windowMs: DAY_MS, now });
+  const singles = createRateLimiter({ limit: SINGLE_A_DAY_PER_OWNER, windowMs: DAY_MS, now });
   /** Steps running right now, whose outcome deltat cannot tell yet. */
   const underway = new Set<string>();
   const turn: { running: Promise<void> | null; again: boolean; serverRestsUntil: number } = { running: null, again: false, serverRestsUntil: 0 };
 
   // On the disk before anything relies on it, and by rename, so a crash leaves the old file or the new one.
-  const write = (next: Stored): void => {
+  const write = (change: Partial<Stored>): void => {
+    const next = { ...kept, ...change };
     mkdirSync(dirname(path), { recursive: true });
     const file = openSync(`${path}.tmp`, "w");
     try {
@@ -147,12 +285,22 @@ export function openGuestMail(
     renameSync(`${path}.tmp`, path);
     Object.assign(kept, next);
   };
-  const save = (row: Row) => write({ ...kept, rows: kept.rows.map((r) => (r.id === row.id ? row : r)) });
-  const drop = (id: string, sent: boolean) =>
-    write({
-      rows: kept.rows.filter((r) => r.id !== id),
-      sent: [...kept.sent.filter((s) => s.at > now() - DAY_MS), ...(sent ? [{ id, at: now() }] : [])],
-    });
+  /** Only those of `rows` that are still here: one can be erased while it is being sent. */
+  const save = (rows: readonly Row[]) => {
+    const changed = new Map(rows.map((r) => [r.id, r]));
+    write({ rows: kept.rows.map((r) => changed.get(r.id) ?? r) });
+  };
+  const drop = (rows: readonly Row[], how: "sent" | "not_sent") => {
+    const ids = new Set(rows.map((r) => r.id));
+    const sent = how === "sent" ? kept.rows.filter((r) => ids.has(r.id)).map(({ id }) => ({ id, at: now() })) : [];
+    write({ rows: kept.rows.filter((r) => !ids.has(r.id)), sent: [...kept.sent.filter((s) => s.at > now() - DAY_MS), ...sent] });
+  };
+
+  const isOf = (owner: string) => (row: Row) => row.reader.who === "owner" && row.reader.owner === owner;
+  /** Rows with the same one go out as one message. */
+  const messageOf = ({ id, reader }: Row) => (reader.who === "owner" && reader.digest) || id;
+  const settingOf = (owner: string) => kept.owners[owner] ?? NEW_OWNER;
+  const withSetting = (owner: string, change: Partial<OwnerSetting>) => ({ ...kept.owners, [owner]: { ...settingOf(owner), ...change } });
 
   /** Whether what the message says is so. "unknown" until deltat can tell. */
   async function happened(row: Row): Promise<"yes" | "no" | "unknown"> {
@@ -165,36 +313,50 @@ export function openGuestMail(
     return untouched && now() - row.createdAt > NEVER_HAPPENED_MS ? "no" : "unknown";
   }
 
-  /** False when the mail server cannot be used, and the rest can wait too. */
-  async function handle(row: Row): Promise<boolean> {
-    if (now() >= row.end || now() - row.createdAt > GIVE_UP_MS || row.copies >= MAX_COPIES) {
-      console.warn(`A message to a guest (${row.kind}) was given up${row.copies > 0 ? ", but may have arrived" : ""}.`);
-      drop(row.id, false);
+  /** Send one message, made of the rows due for it. False when the mail server cannot be used, and the rest can wait too. */
+  async function handle(message: string, due: readonly Row[]): Promise<boolean> {
+    const over = due.filter((r) => now() >= r.giveUpAt || r.copies >= MAX_COPIES);
+    if (over.length > 0) {
+      console.warn(`A message about ${over.length} booking(s) was given up${over.some((r) => r.copies > 0) ? ", but may have arrived" : ""}.`);
+      drop(over, "not_sent");
+    }
+    const so = new Map<string, "yes" | "no" | "unknown">();
+    for (const row of due) if (!over.includes(row)) so.set(row.id, await happened(row));
+    drop(due.filter((r) => so.get(r.id) === "no"), "not_sent");
+    // From what is here now, because rows can be erased and messages switched off at any time.
+    const [first, ...rest] = kept.rows.filter((r) => so.get(r.id) === "yes");
+    if (!first) return true;
+    const news = [first, ...rest];
+    const { reader } = first;
+    const to = reader.who === "guest" ? reader.email : settingOf(reader.owner).email;
+    if (to === null) {
+      drop(news, "not_sent");
       return true;
     }
-    const so = await happened(row);
-    if (so === "no") drop(row.id, false);
-    if (so !== "yes") return true;
 
-    save({ ...row, copies: row.copies + 1 });
+    // What nobody can tell about yet leaves this daily message for one of its own. So the second copy
+    // of this one, if there is one, says the same.
+    const late = kept.rows
+      .filter((r) => messageOf(r) === message && so.get(r.id) !== "yes")
+      .flatMap((r) => (r.reader.who === "owner" ? [{ ...r, reader: { ...r.reader, digest: null } }] : []));
+    save([...news.map((r) => ({ ...r, copies: r.copies + 1 })), ...late]);
     const outcome = await server.send({
-      ...guestMessage(row, { from: server.from, site, now: row.createdAt }),
-      to: row.to,
-      messageId: `<${row.kind}.${row.label}@${server.from.slice(server.from.lastIndexOf("@") + 1)}>`,
+      ...(reader.who === "guest" ? guestMessage(first, reader, { from: server.from, site, now: first.createdAt }) : ownerMessage([first, ...rest], site)),
+      to,
+      messageId: `<${message.replaceAll(":", ".")}@${server.from.slice(server.from.lastIndexOf("@") + 1)}>`,
     });
-    // Erased while it was being sent.
-    if (!kept.rows.some((r) => r.id === row.id)) return true;
-    if (outcome === "sent") drop(row.id, true);
-    if (outcome === "refused") save({ ...row, refusals: row.refusals + 1, notBefore: now() + waitAfter(row.refusals) });
-    if (outcome === "unclear") save({ ...row, copies: row.copies + 1, notBefore: now() + SERVER_REST_MS });
-    if (outcome === "unreachable") save(row);
+    if (outcome === "sent") drop(news, "sent");
+    if (outcome === "refused") save(news.map((r) => ({ ...r, refusals: r.refusals + 1, notBefore: now() + waitAfter(r.refusals) })));
+    if (outcome === "unclear") save(news.map((r) => ({ ...r, copies: r.copies + 1, notBefore: now() + SERVER_REST_MS })));
+    if (outcome === "unreachable") save(news);
     return outcome !== "unreachable";
   }
 
   async function pass(): Promise<void> {
     if (now() < turn.serverRestsUntil) return;
-    for (const row of kept.rows.filter((r) => !underway.has(r.id) && r.notBefore <= now())) {
-      if (await handle(row)) continue;
+    const due = kept.rows.filter((r) => !underway.has(r.id) && r.notBefore <= now());
+    for (const [message, rows] of Map.groupBy(due, messageOf)) {
+      if (await handle(message, rows)) continue;
       turn.serverRestsUntil = now() + SERVER_REST_MS;
       return;
     }
@@ -218,35 +380,72 @@ export function openGuestMail(
     return turn.running;
   };
 
+  /** The message in which the owner reads about it, or null when they do not. */
+  function forOwner(owner: string, timezone: string): { digest: string | null; notBefore: number } | null {
+    const { email, when } = settingOf(owner);
+    const waiting = kept.rows.filter(isOf(owner));
+    if (email === null || when === "never" || waiting.length >= WAITING_PER_OWNER) return null;
+    if (when === "each" && singles.check(owner).allowed) return { digest: null, notBefore: now() };
+    const notBefore = nextMorning(now(), timezone);
+    const open = waiting.find((r) => r.notBefore === notBefore && messageOf(r) !== r.id);
+    return { digest: open ? messageOf(open) : `digest:${opaqueRef()}`, notBefore };
+  }
+
+  const isKnown = (id: string) => kept.rows.some((r) => r.id === id) || kept.sent.some((s) => s.id === id);
+
   return {
     on: true,
-    begin({ to, ...note }) {
-      const id = `${note.kind}:${note.label}`;
-      const known = kept.rows.some((r) => r.id === id) || kept.sent.some((s) => s.id === id);
-      if (!known) {
-        if (to === null || kept.rows.length >= MAX_ROWS) return noGuestNotes.begin();
-        if (note.kind === "booked" && !recipients.check(to.toLowerCase()).allowed) return noGuestNotes.begin();
+    begin({ guest, owner, ...what }) {
+      const [guestId, ownerId] = [`${what.kind}:${what.label}`, `owner:${what.kind}:${what.label}`];
+      const fresh = { ...what, createdAt: now(), refusals: 0, copies: 0 };
+      const added: Row[] = [];
+      if (guest && !isKnown(guestId) && (what.kind === "cancelled" || recipients.check(guest.email.toLowerCase()).allowed)) {
+        added.push({ ...fresh, id: guestId, reader: { who: "guest", ...guest }, notBefore: now(), giveUpAt: Math.min(what.end, now() + GIVE_UP_MS) });
+      }
+      const place = owner && !isKnown(ownerId) ? forOwner(owner.owner, what.timezone) : null;
+      if (owner && place) {
+        const { digest, notBefore } = place;
+        added.push({ ...fresh, id: ownerId, reader: { who: "owner", ...owner, digest }, notBefore, giveUpAt: notBefore + GIVE_UP_MS });
+      }
+      if (added.length > 0 && kept.rows.length + added.length <= MAX_ROWS) {
         try {
-          write({ ...kept, rows: [...kept.rows, { ...note, id, to, createdAt: now(), notBefore: 0, refusals: 0, copies: 0 }] });
+          write({ rows: [...kept.rows, ...added] });
         } catch (err) {
           // A full disk must not stop anyone from booking or cancelling.
-          console.error(`A message to a guest could not be written down: ${String(err)}`);
-          return noGuestNotes.begin();
+          console.error(`A message about a booking could not be written down: ${String(err)}`);
         }
       }
-      underway.add(id);
+      const ids = [guestId, ownerId].filter(isKnown);
+      ids.forEach((id) => underway.add(id));
       return {
-        willSend: true,
+        willSend: ids.includes(guestId),
         done: () => {
-          underway.delete(id);
-          void run().catch((err: unknown) => console.error(`Messages to guests could not be sent: ${String(err)}`));
+          ids.forEach((id) => underway.delete(id));
+          void run().catch((err: unknown) => console.error(`Messages about bookings could not be sent: ${String(err)}`));
         },
       };
     },
     run,
+    owners: {
+      get: settingOf,
+      signedIn(owner, email) {
+        if (settingOf(owner).email !== email) write({ owners: withSetting(owner, { email }) });
+      },
+      choose(owner, when) {
+        write({ owners: withSetting(owner, { when }), ...(when === "never" && { rows: kept.rows.filter((r) => !isOf(owner)(r)) }) });
+      },
+    },
     erase(email) {
-      const theirs = kept.rows.filter((r) => r.to.toLowerCase() === email.trim().toLowerCase());
-      if (theirs.length > 0) write({ ...kept, rows: kept.rows.filter((r) => !theirs.includes(r)) });
+      const owners = Object.keys(kept.owners).filter((o) => sameAddress(settingOf(o).email, email));
+      const isAbout = ({ reader }: Row) =>
+        reader.who === "guest" ? sameAddress(reader.email, email) : sameAddress(reader.guestEmail, email) || owners.includes(reader.owner);
+      const theirs = kept.rows.filter(isAbout);
+      if (theirs.length + owners.length > 0) {
+        write({
+          rows: kept.rows.filter((r) => !theirs.includes(r)),
+          owners: { ...kept.owners, ...Object.fromEntries(owners.map((o) => [o, { ...settingOf(o), email: null }])) },
+        });
+      }
       return theirs.length;
     },
   };

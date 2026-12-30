@@ -10,6 +10,7 @@ import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdR
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
+import { tellOwner, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
 import type { Slot } from "./slots";
 import { passStatus, usesLeft, type BookingPass, type BookingPassStore, type PassAction, type PassStatus } from "./booking-passes";
@@ -41,6 +42,7 @@ export interface PassDeps {
   lookups: RateLimiter;
   /** Tells the owner when a pass books. Best effort: it never fails or undoes the booking. */
   notify: Notifier;
+  mail: GuestNotes;
   now?: () => number;
 }
 
@@ -495,10 +497,19 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       // The compare-and-set: from here until the commit answers, no other booking can start on it.
       if (!deps.store.beginSpend(pass.id)) return refuse(pass, caller, BUSY);
       spendingHere.add(pass.id);
+      const { calendarId } = pass;
+      const { start, end } = hold;
+      const label = opaqueRef();
+      const message = deps.mail.begin({
+        ...{ kind: "booked", label, calendarIds: [calendarId], start, end, timezone: record.timezone, title: record.name },
+        guest: null,
+        owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name: name.value, email: null }),
+      });
       // commit-outcome.ts decides what the commit did, lost replies included; `unknown` keeps the pass spending.
-      const outcome = await commitAndConfirm(deps.dt, { resourceId: pass.calendarId, holdId, start: hold.start, end: hold.end, label: opaqueRef() }).finally(() =>
-        spendingHere.delete(pass.id)
-      );
+      const outcome = await commitAndConfirm(deps.dt, { resourceId: calendarId, holdId, start, end, label }).finally(() => {
+        spendingHere.delete(pass.id);
+        message.done();
+      });
       if (outcome.kind === "unknown") {
         // The safe direction: the pass stays `spending`, so it books nothing more; the owner can revoke it.
         return refuse(pass, caller, COULD_NOT_CONFIRM);

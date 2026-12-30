@@ -13,7 +13,7 @@ export interface Mail {
   readonly to: string;
   readonly subject: string;
   readonly text: string;
-  readonly calendarFile: { readonly method: "PUBLISH" | "CANCEL"; readonly content: string };
+  readonly calendarFile: { readonly method: "PUBLISH" | "CANCEL"; readonly content: string } | null;
   /** The same for every copy of one message, so that many mail programs show a second copy as the first. */
   readonly messageId: string;
 }
@@ -100,7 +100,7 @@ export function mailServerFrom(raw: string | undefined): MailServer | null {
           subject,
           text,
           messageId,
-          icalEvent: { method: calendarFile.method, filename: "booking.ics", content: calendarFile.content },
+          ...(calendarFile && { icalEvent: { method: calendarFile.method, filename: "booking.ics", content: calendarFile.content } }),
           // Answers from holiday responders help nobody here.
           headers: { "Auto-Submitted": "auto-generated" },
         })

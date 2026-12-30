@@ -257,7 +257,12 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       const label = opaqueRef();
       const { calendarId, start, end } = request;
       const { timezone, name: title } = record;
-      const message = deps.mail.begin({ kind: "booked", label, calendarIds: [calendarId], start, end, timezone, title, to: request.contact.email, hasAccount: true, refunded: false });
+      const { email } = request.contact;
+      const message = deps.mail.begin({
+        ...{ kind: "booked", label, calendarIds: [calendarId], start, end, timezone, title },
+        guest: email === null ? null : { email, hasAccount: true, refunded: false },
+        owner: null,
+      });
       try {
         const hold = await deps.dt.holds
           .place({ resourceId: request.calendarId, start: request.start, end: request.end, expiresAt: now() + APPROVAL_HOLD_MS })
