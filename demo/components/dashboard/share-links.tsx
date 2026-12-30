@@ -6,13 +6,13 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 
 // The public URL, visible and one click from copied. Deliberately NOT a dialog: hiding a link
 // behind a modal adds a click and hides the thing people came for. The URL is short enough to show.
+// A path is on this site; a whole address is where guests come to a site that only its owner can open.
 export function ShareLinks({ path }: { path: string }) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
-    const url = typeof window === "undefined" ? path : `${window.location.origin}${path}`;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(new URL(path, window.location.origin).href);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {

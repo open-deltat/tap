@@ -19,6 +19,8 @@ import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
+import { nameHub, startName } from "@open-deltat/examples/lib/names-live";
+import { MAX_ANSWER_BYTES, NAMES_PATH } from "@open-deltat/examples/lib/name-wire";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
 import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
@@ -239,8 +241,22 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
   return req.socket.remoteAddress ?? "unknown";
 }
 
+// People's own servers call in here to have their booking page shown on this site (name-hub.ts).
+const names = nameHub();
+const nameLines = new WebSocketServer({ noServer: true, maxPayload: MAX_ANSWER_BYTES });
+if (names && !TRUST_PROXY && !dev) console.warn("TRUST_PROXY is not set: behind a proxy, every server that calls in seems to come from one address, and only the first few are let in");
+
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
+  if (pathname === NAMES_PATH && names) {
+    nameLines.handleUpgrade(req, socket, head, (ws) => {
+      const line = names.accept(ws, addressBlock(clientIp(req)));
+      ws.on("message", (data) => line.said(String(data)));
+      ws.on("close", () => line.gone());
+      ws.on("error", () => ws.terminate());
+    });
+    return;
+  }
   if (pathname !== "/ws") return;
   const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {
@@ -330,6 +346,7 @@ wss.on("connection", (ws) => {
 
 server.listen(port, () => {
   console.log(`> Ready on http://localhost:${port}`);
+  void startName().catch((err: unknown) => console.error(`the name of this site could not be set up: ${String(err)}`));
 });
 
 // A save writes open hours HORIZON_DAYS ahead and nothing else does, so a calendar nobody re-saves

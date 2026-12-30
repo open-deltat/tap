@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { cancelMyBooking } from "@open-deltat/examples/actions/my-bookings";
+import { pageHref } from "@/components/booking/booker-refusal";
 
 // The bookings a signed-in person made, soonest first, each with its way out. Cancelling asks once,
 // because the time is free for anyone else the moment it goes through.
@@ -60,7 +61,7 @@ function BookingRow({ booking }: { booking: MyBookingRow }) {
         <div className="min-w-0">
           <p className="text-[15px] font-medium tabular-nums text-dt-ink">{booking.when}</p>
           <Link
-            href={`/b/${booking.calendarId}`}
+            href={pageHref(booking.calendarId)}
             className="block py-1 text-[13px] text-dt-ink-3 underline-offset-4 [overflow-wrap:anywhere] hover:underline"
           >
             {booking.calendarName}

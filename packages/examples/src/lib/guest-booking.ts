@@ -1,0 +1,60 @@
+import { z } from "zod";
+import { Price, priceToAsk } from "./agreed-price";
+import * as service from "./bookable-service";
+import type { Outcome } from "./bookable-service";
+import { MAX_TOGETHER } from "./floor-plan";
+import { aboutCalendars, type GuestNotes, type MailReach } from "./guest-mail";
+import type { HoldBudget, HoldCaller } from "./hold-budget";
+
+// What a guest does on a booking page, with who they are already known: hold, and book at the price they
+// saw. The page of this site asks here (actions/public-booking.ts), and so does a guest who comes through
+// this server's name at delt.at (guest-desk.ts), so the same limits hold for both.
+
+export type GuestDeps = service.HoldDeps & { readonly payments: service.PaidCalendars; readonly mail: GuestNotes };
+
+export const PickedIds = z.array(z.string()).min(1, "Pick one.").max(MAX_TOGETHER, `At most ${MAX_TOGETHER} can be booked together.`);
+
+/**
+ * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
+ * who a confirmation can still go to, so that the form can say before booking when none will come.
+ */
+export async function holdPicked(
+  deps: GuestDeps & { readonly budget: HoldBudget; /** Whether signing in is possible here, so that asking for it leads somewhere. */ readonly canSignIn: boolean },
+  guest: HoldCaller,
+  ids: readonly string[],
+  start: number,
+  end: number
+): Promise<Outcome<{ holdId: string; expiresAt: number; mail: MailReach }>> {
+  const { account } = guest;
+  // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
+  // the actual gate.
+  if (ids.some((id) => service.holdNeedsSignIn(deps.registry.get(id), account !== null))) return service.SIGN_IN_REQUIRED;
+  const counted = !service.ownsAll(deps.registry, ids, account);
+  const verdict = counted ? deps.budget.ask(guest, ids.length) : "allowed";
+  if (verdict === "sign-in" && deps.canSignIn) return service.SIGN_IN_REQUIRED;
+  if (verdict !== "allowed") return { ok: false, error: "Too many holds just now. Try again later." };
+  const held = await service.holdTogether(deps, ids, start, end, account);
+  if (!held.ok) {
+    if (counted) deps.budget.refused(guest, ids.length);
+    return held;
+  }
+  return { ok: true, value: { ...held.value, mail: deps.mail.reach(aboutCalendars(deps.registry, ids), account) } };
+}
+
+type Settled = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };
+/** On somebody's own server (far-booking.ts) it can also be that nobody knows, or that this question did not get there. */
+export type Confirmation = Settled | { readonly kind: "unclear" } | { readonly kind: "not_asked"; readonly why: string };
+
+/** Book what is held at the price the visitor saw, or say what it costs now, with nothing booked, when that is more. */
+export async function bookHeld(
+  deps: GuestDeps,
+  account: string | null,
+  held: { readonly id: string; readonly holdId: string; readonly name: string; readonly email: string | null; readonly seen: Price }
+): Promise<Outcome<Settled>> {
+  const agreed = Price.safeParse(held.seen);
+  if (!agreed.success) return { ok: false, error: "Load this page again to see the price." };
+  const price = priceToAsk(deps, held.holdId, agreed.data);
+  if (price) return { ok: true, value: { kind: "costs_more", price } };
+  const booked = await service.commitHold(deps, held.id, held.holdId, held.name, held.email, account);
+  return booked.ok ? { ok: true, value: { kind: "booked", ...booked.value } } : booked;
+}

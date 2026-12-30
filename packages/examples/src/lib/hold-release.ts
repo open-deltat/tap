@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isDeltatId, readFarId } from "./far-id";
 
 /**
  * Giving a slot back when the visitor walks away from it.
@@ -17,12 +18,11 @@ import { z } from "zod";
  * Release is idempotent, so where the two overlap the cost is one wasted round trip.
  */
 
-/** Crockford base32: the shape of every id deltat mints. Rejects a probe before it reaches the kernel. */
-const ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const DeltaTId = z.string().refine(isDeltatId, "not a deltat id");
+/** The calendar can also be on somebody's own server (far-id.ts). */
+const CalendarId = z.string().refine((id) => isDeltatId(id) || readFarId(id) !== null, "not a calendar's id");
 
-const DeltaTId = z.string().regex(ID_SHAPE, "not a deltat id");
-
-export const ReleaseHoldInput = z.object({ id: DeltaTId, holdId: DeltaTId });
+export const ReleaseHoldInput = z.object({ id: CalendarId, holdId: DeltaTId });
 export type ReleaseHoldInput = z.infer<typeof ReleaseHoldInput>;
 
 /** Where the beacon goes. One constant so the sender and the handler cannot drift apart. */

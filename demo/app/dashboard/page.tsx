@@ -1,8 +1,11 @@
 import { redirect } from "next/navigation";
 import { myBookables, myOwnerMail, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
-import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
+import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
+import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
+import { ownName } from "@open-deltat/examples/lib/own-name";
+import { OwnName } from "@/components/names/own-name";
 import { DashboardHeader }from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
@@ -40,6 +43,8 @@ export default async function DashboardPage({
     })
   );
 
+  const person = await getSessionPrincipal();
+  const name = person && maySetUpCalendars(person.principalId) ? ownName() : null;
   const mail = await myOwnerMail();
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
@@ -61,6 +66,8 @@ export default async function DashboardPage({
           booking page tells guests when no email will come. They can book as always.
         </p>
       ) : null}
+
+      {name ? <OwnName state={name} /> : null}
 
       {calendars.length > 0 ? (
         <>

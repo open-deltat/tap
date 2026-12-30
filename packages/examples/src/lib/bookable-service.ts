@@ -331,7 +331,9 @@ export function bookerEmail(raw: string | null | undefined): Outcome<string | nu
 }
 
 /** One answer for a hold that ran out, was never placed or is someone else's, so it reveals nothing. */
-const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again." } as const;
+export const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again." } as const;
+/** deltat did not say whether it booked. */
+export const MAYBE_BOOKED = "We could not confirm that booking, and it may have gone through. Ask the owner before you book again.";
 
 /**
  * Everything that must be true before a hold may become a booking, for free or paid: the calendar
@@ -419,14 +421,15 @@ export async function commitHold(
     const outcome = await commitAndConfirm(deps.dt, { resourceId: id, holdId, start, end, label, more });
     if (outcome.kind === "unknown") {
       // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
-      return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
+      return { ok: false, error: MAYBE_BOOKED };
     }
     deps.openHolds.close(holdId);
     if (outcome.kind === "not_booked") return HOLD_GONE;
     const { bookingId } = outcome;
     // A failed write loses the person on the owner's side, never the booking they were told about.
-    const guestUntold = hold.account !== null && hold.account === about.calendarOwner && !message.willSend;
-    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now(), guestUntold } as const;
+    const byOwner = hold.account !== null && hold.account === about.calendarOwner;
+    const guestUntold = !message.willSend && (byOwner || deps.mail.ownersOnly === true);
+    const who = { account: hold.account, name, email: mail, note: null, source: "web", createdAt: Date.now(), guestUntold, holdId } as const;
     await deps.details.put(...[{ bookingId, calendarId: id }, ...more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who }))).catch(() => {});
     return { ok: true, value: { bookingId, calendarUid: calendarUid({ id: bookingId, label }), title: about.title, mailed: message.willSend } };
   } finally {

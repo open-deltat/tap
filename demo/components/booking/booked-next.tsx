@@ -3,6 +3,7 @@ import { CalendarPlus } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import type { Booked } from "@open-deltat/examples/lib/bookable-service";
 import { renderBooking } from "@open-deltat/examples/lib/ics";
+import { bookingsHref } from "./booker-refusal";
 import type { Held } from "./use-hold";
 
 export interface Confirmed extends Held, Booked {
@@ -33,7 +34,7 @@ export function BookedNext({ booked, signedIn, onAnother }: { booked: Confirmed;
         <AddToCalendar booking={booked} />
         {signedIn ? (
           <Button asChild variant="outline" className="h-11 sm:h-9">
-            <Link href="/dashboard/bookings">Your bookings</Link>
+            <Link href={bookingsHref(booked.ids[0])}>Your bookings</Link>
           </Button>
         ) : null}
         <Button variant="ghost" className="h-11 sm:h-9" onClick={onAnother}>

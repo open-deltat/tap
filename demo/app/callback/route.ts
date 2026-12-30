@@ -14,6 +14,7 @@ import {
   profileFromGrant,
   safeReturnTo,
 } from "@open-deltat/examples/lib/auth-session";
+import { cookieDomain } from "@open-deltat/examples/lib/session-cookies";
 import { keepAddress } from "@open-deltat/examples/lib/guest-mail";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { siteOrigin } from "@open-deltat/examples/lib/public-base-url";
@@ -47,6 +48,7 @@ export async function GET(req: NextRequest) {
   const res = NextResponse.redirect(new URL(returnTo, origin));
   res.cookies.delete(PKCE_COOKIE);
   res.cookies.set(SESSION_COOKIE, grant.access_token, {
+    domain: cookieDomain,
     httpOnly: true,
     secure: cookieSecure,
     sameSite: "lax",
@@ -59,6 +61,7 @@ export async function GET(req: NextRequest) {
   const deps = await liveRefreshDeps();
   if (deps && typeof grant.refresh_token === "string" && grant.refresh_token !== "") {
     res.cookies.set(REFRESH_COOKIE, await sealRefresh(deps.key, { refreshToken: grant.refresh_token, startedAt: Date.now() }), {
+      domain: cookieDomain,
       httpOnly: true,
       secure: cookieSecure,
       sameSite: "lax",
@@ -72,6 +75,7 @@ export async function GET(req: NextRequest) {
   const contact = contactCookieValue(grant);
   if (contact) {
     res.cookies.set(CONTACT_COOKIE, contact, {
+      domain: cookieDomain,
       httpOnly: true,
       secure: cookieSecure,
       sameSite: "lax",
@@ -87,6 +91,7 @@ export async function GET(req: NextRequest) {
   // Display-only, readable by the server-rendered nav to draw the avatar. Carries just an initial
   // and an optional picture URL, never a token or anything sensitive.
   res.cookies.set(PROFILE_COOKIE, JSON.stringify(profileFromGrant(grant)), {
+    domain: cookieDomain,
     httpOnly: false,
     secure: cookieSecure,
     sameSite: "lax",

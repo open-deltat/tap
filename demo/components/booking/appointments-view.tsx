@@ -10,7 +10,7 @@ import { readVisitor } from "@/components/booking/visitor";
 
 // The `appointments` view of a calendar's public booking page: a month and the chosen day's free
 // times. A calendar that takes meeting requests asks instead of booking.
-export async function AppointmentsView({ record }: { record: BookableRecord }) {
+export async function AppointmentsView({ record, onTheirServer }: { record: BookableRecord; onTheirServer?: boolean }) {
   if (record.bookingMode === "request") {
     const signedIn = (await getSessionPrincipal()) !== null;
     const signInHref = signedIn || !authEnabled() ? null : `/auth/login?returnTo=${encodeURIComponent(`/b/${record.id}`)}`;
@@ -43,7 +43,7 @@ export async function AppointmentsView({ record }: { record: BookableRecord }) {
         <h1 className="text-2xl font-semibold tracking-tight">{record.name}</h1>
         <p className="text-muted-foreground text-sm">Pick a time that works. Your slot is held while you confirm.</p>
       </div>
-      <AppointmentsBooker record={record} paidByCard={payments.takesPayment(record.id)} {...await readVisitor()} />
+      <AppointmentsBooker record={record} paidByCard={payments.takesPayment(record.id)} {...await readVisitor({ onTheirServer })} />
     </main>
   );
 }

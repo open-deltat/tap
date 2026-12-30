@@ -7,6 +7,7 @@ import type { Price } from "@open-deltat/examples/lib/agreed-price";
 import type { MailReach } from "@open-deltat/examples/lib/guest-mail";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
+import { readFarId } from "@open-deltat/examples/lib/far-id";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
 import type { Slot } from "./slots";
 import type { Confirmed } from "./booked-next";
@@ -50,6 +51,8 @@ export function useHold({
   const [held, setHeld] = useState<Held | null>(null);
   /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
+  /** They booked, and nobody can say yet whether it worked. Until that is known the page claims neither. */
+  const [unclear, setUnclear] = useState(false);
   /** Seconds left on the current hold, so the visitor can see their time running out. */
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [name, setName] = useState(prefill.name);
@@ -109,7 +112,7 @@ export function useHold({
   // hold, so this only catches the UI up: forget the id (releasing it would be a wasted call) and
   // reload so the slot reappears for whoever wants it next.
   useEffect(() => {
-    if (!held) {
+    if (!held || unclear) {
       setSecondsLeft(0);
       return;
     }
@@ -127,7 +130,7 @@ export function useHold({
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [held, dropHold, refresh, resetForm]);
+  }, [held, unclear, dropHold, refresh, resetForm]);
 
   // A hold this tab placed before a reload or a crash. The teardown beacon below usually got there
   // first and release is idempotent, so this costs a round trip in the common case and is the only
@@ -205,25 +208,47 @@ export function useHold({
   const confirm = () => {
     if (!held) return;
     start(async () => {
-      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null, held.price);
+      const committed = commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null, held.price);
+      // On somebody's own server the same hold can be asked about again, and answers for the first time.
+      const far = readFarId(held.ids[0]) !== null;
+      const result = await (far ? committed.catch(() => ({ ok: true, value: { kind: "unclear" } }) as const) : committed);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        if (unclear) {
+          // Now it is known: not booked, and nothing is held any more.
+          setUnclear(false);
+          setHeld(null);
+          void refresh();
+        }
         return;
       }
-      if (result.value.kind === "costs_more") {
-        // Still held. The form asks again with the new price, and the rest of the page learns it too.
-        setHeld({ ...held, price: result.value.price, before: held.before ?? held.price });
-        router.refresh();
-        return;
+      const { value } = result;
+      switch (value.kind) {
+        case "costs_more":
+          // Still held. The form asks again with the new price, and the rest of the page learns it too.
+          setHeld({ ...held, price: value.price, before: held.before ?? held.price });
+          router.refresh();
+          return;
+        case "unclear":
+          // It may be booked, so nothing here may give it back or let it run out.
+          dropHold();
+          setUnclear(true);
+          return;
+        case "not_asked":
+          // Still held, or still unclear, as before.
+          toast.error(value.why);
+          return;
+        case "booked":
+          // Drop, never release: committing spends the hold id, so anything that swept it later would
+          // be a round trip that can only fail.
+          dropHold();
+          setUnclear(false);
+          setHeld(null);
+          resetForm();
+          onBooked({ ...held, ...value, email: email.trim() });
+          void refresh();
       }
-      // Drop, never release: committing spends the hold id, so anything that swept it later would
-      // be a round trip that can only fail.
-      dropHold();
-      setHeld(null);
-      resetForm();
-      onBooked({ ...held, ...result.value, email: email.trim() });
-      void refresh();
     });
   };
 
@@ -257,9 +282,10 @@ export function useHold({
       void giveBack().finally(() => setLettingGo(false));
     }
     setHeld(null);
+    setUnclear(false);
     setSignInFor(null);
     resetForm();
   };
 
-  return { held, signInFor, secondsLeft, pending, lettingGo, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
+  return { held, unclear, signInFor, secondsLeft, pending, lettingGo, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
 }

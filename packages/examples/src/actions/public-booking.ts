@@ -1,12 +1,15 @@
 "use server";
 
-import { z } from "zod";
-import { Price, priceToAsk } from "../lib/agreed-price";
+import type { Price } from "../lib/agreed-price";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
-import { aboutCalendars, type MailReach } from "../lib/guest-mail";
+import { notReached, type NotReached } from "../lib/far-booking";
+import { readFarId, readFarIds } from "../lib/far-id";
+import { bookHeld, holdPicked, PickedIds, type Confirmation } from "../lib/guest-booking";
+import type { MailReach } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
+import { farBookings } from "../lib/names-live";
 import { openHolds } from "../lib/open-holds-live";
 import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
@@ -15,7 +18,6 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { MAX_TOGETHER } from "../lib/floor-plan";
 import { holdBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
@@ -29,7 +31,14 @@ const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, 
 
 const HOUR_MS = 3_600_000;
 
-const PickedIds = z.array(z.string()).min(1).max(MAX_TOGETHER);
+// An id with a name in front is a calendar on somebody's own server (far-id.ts). It is read, held and
+// booked there, and each function below hands it on before anything of this site is touched.
+
+/** The page says that the times could not be loaded, and offers to try again. */
+function reached<T>(name: string, found: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: NotReached }): T {
+  if (!found.ok) throw new Error(notReached(name, found.why));
+  return found.value;
+}
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -49,6 +58,8 @@ export type BookingResult<T> = Outcome<T>;
  * slots fall where search finds them (slotReadStart); the page drops the ones already past.
  */
 export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; turnoverMinutes: number; spans: Slot[] }> {
+  const far = readFarId(id);
+  if (far) return reached(far.name, await farBookings.openTime(far, await callerIp()));
   const now = Date.now();
   const open = await service.openTime(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
   return { horizonDays: service.HORIZON_DAYS, ...open };
@@ -56,51 +67,30 @@ export async function getPublicOpenTime(id: string): Promise<{ horizonDays: numb
 
 /** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */
 export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]> {
+  const far = readFarId(id);
+  if (far) return reached(far.name, await farBookings.day(far, day, await callerIp()));
   return readPlaceDay(deps, id, day);
 }
 
-/**
- * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
- * who a confirmation can still go to, so that the form can say before booking when none will come.
- */
+/** Hold one time for whoever is signed in, or for a visitor where the owner allows it (guest-booking.ts). */
 export async function holdPublicSlot(
   picked: readonly string[],
   start: number,
   end: number
 ): Promise<Outcome<{ holdId: string; expiresAt: number; mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
-  if (!parsed.success) return { ok: false, error: `Pick between one and ${MAX_TOGETHER}.` };
-  const ids = parsed.data;
-  const person = await getSessionPrincipal();
-  // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
-  // the actual gate.
-  if (ids.some((id) => service.holdNeedsSignIn(publicRegistry.get(id), person !== null))) return service.SIGN_IN_REQUIRED;
-  const account = person?.principalId ?? null;
-  const counted = service.ownsAll(publicRegistry, ids, account) ? null : { account, address: await callerIp() };
-  const verdict = counted ? holdBudget.ask(counted, ids.length) : "allowed";
-  // Where sign-in is not set up, asking for it would lead nowhere.
-  if (verdict === "sign-in" && authEnabled()) return service.SIGN_IN_REQUIRED;
-  if (verdict !== "allowed") {
-    return { ok: false, error: "Too many holds just now. Try again later." };
-  }
-  const held = await service.holdTogether(deps, ids, start, end, account);
-  if (!held.ok) {
-    if (counted) holdBudget.refused(counted, ids.length);
-    return held;
-  }
-  return { ok: true, value: { ...held.value, mail: guestMail.reach(aboutCalendars(publicRegistry, ids), account) } };
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Pick again." };
+  const guest = { account: (await getSessionPrincipal())?.principalId ?? null, address: await callerIp() };
+  const far = readFarIds(parsed.data);
+  if (far) return farBookings.hold(far.name, far.ids, start, end, guest);
+  return holdPicked({ ...deps, budget: holdBudget, canSignIn: authEnabled() }, guest, parsed.data, start, end);
 }
 
-export type Confirmation = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };
-
-/** Book what is held at the price the visitor saw, or say what it costs now, with nothing booked, when that is more. */
 export async function commitPublicHold(id: string, holdId: string, bookedBy: string, email: string | null, seen: Price): Promise<Outcome<Confirmation>> {
-  const agreed = Price.safeParse(seen);
-  if (!agreed.success) return { ok: false, error: "Load this page again to see the price." };
-  const price = priceToAsk(deps, holdId, agreed.data);
-  if (price) return { ok: true, value: { kind: "costs_more", price } };
-  const booked = await service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
-  return booked.ok ? { ok: true, value: { kind: "booked", ...booked.value } } : booked;
+  const account = (await getSessionPrincipal())?.principalId ?? null;
+  const far = readFarId(id);
+  if (far) return farBookings.book(far, account, { holdId, name: bookedBy, email, seen });
+  return bookHeld(deps, account, { id, holdId, name: bookedBy, email, seen });
 }
 
 /**
@@ -117,7 +107,8 @@ export async function releasePublicHold(id: string, holdId: string): Promise<voi
   if (!perCallerReleases.check(await callerIp()).allowed || !siteWideReleases.check("site").allowed) {
     return;
   }
-  return service.releaseHold(deps, id, holdId);
+  const far = readFarId(id);
+  return far ? farBookings.release(far, holdId) : service.releaseHold(deps, id, holdId);
 }
 
 export async function getPublicBookings(

@@ -42,6 +42,8 @@ export interface BookingDetails {
    * nothing shows that whoever has the address knows of it.
    */
   readonly guestUntold?: boolean;
+  /** The hold it was made from, so that whoever asks a second time learns that it was booked the first time. */
+  readonly holdId?: string;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */

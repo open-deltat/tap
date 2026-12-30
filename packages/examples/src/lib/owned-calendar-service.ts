@@ -74,7 +74,7 @@ export interface CalendarView {
   closed: ClosedTime[];
 }
 
-const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
+export const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
 
 function validateName(raw: string): Outcome<string> {
   try {

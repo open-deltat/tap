@@ -1,7 +1,7 @@
 import { maySetUpCalendars } from "./accounts-live";
 import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
-import { publicBaseUrl } from "./public-base-url";
+import { guestsComeTo } from "./own-name";
 import { bookingDetails } from "./booking-details-live";
 import { bookingPasses } from "./booking-passes-live";
 import { cancelling } from "./cancelling-live";
@@ -18,7 +18,10 @@ const shared = globalThis as typeof globalThis & { __deltatMyCalendars?: MyCalen
 export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= createMyCalendars({
   dt: dtPublic,
   registry: publicRegistry,
-  bookingBase: publicBaseUrl,
+  // Asked each time, because a site can get its name, or another one, while it runs.
+  get bookingBase() {
+    return guestsComeTo();
+  },
   revokePasses: (owner, calendarId) => bookingPasses.revokeAllOn(owner, calendarId),
   payments,
   meetings,

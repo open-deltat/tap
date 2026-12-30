@@ -1,0 +1,162 @@
+import { decodeTime } from "ulid";
+import { bookHeld, holdPicked, type GuestDeps } from "./guest-booking";
+import { HOLD_GONE, HORIZON_DAYS, MAYBE_BOOKED, openTime, releaseHold, REQUESTS_ONLY } from "./bookable-service";
+import { calendarUid } from "./booking-details";
+import { ownersOnly } from "./guest-mail";
+import type { HoldBudget } from "./hold-budget";
+import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "./my-bookings";
+import { readPlaceDay } from "./place-service";
+import { isPlace } from "./place-times";
+import { nameTogether, type BookableRecord } from "./public-bookables";
+import { slotReadStart } from "./slots";
+import { MAX_MY_BOOKINGS, MAX_PLACES, MAX_SITE_NAME_LENGTH, type AnswerTo, type AnyAnswer, type Ask, type THROUGH } from "./name-wire";
+
+// Answers what delt.at asks for guests who come through this server's name. Everything is decided here,
+// by the same services as on this server's own pages: what is free, who holds what, what is booked.
+//
+// A guest is an account like any other, under an id delt.at made for this server alone. It is written
+// with the address of delt.at in front, so it can never be one of this server's own accounts, nor an owner.
+
+export type DeskDeps = GuestDeps &
+  MyBookingsDeps & {
+    readonly siteName: () => string;
+    /** Where the ids of these guests come from, e.g. https://delt.at. */
+    readonly from: string;
+    readonly budget: HoldBudget;
+  };
+
+export interface GuestDesk {
+  answer(ask: Ask): Promise<AnyAnswer>;
+}
+
+/** A guest known to delt.at, as this server writes it. */
+export const guestAccount = (from: string, guest: string): string => `${from}#guest-${guest}`;
+
+const PAID_ELSEWHERE = "This is paid by card when it is booked, and that does not work through this address yet. Ask them directly.";
+
+const DAY_MS = 86_400_000;
+/** Holds of which nobody will ever know what became of them. Kept while this process lives, and only the newest. */
+const MAX_DOUBTFUL = 1_000;
+
+export function createGuestDesk(site: DeskDeps): GuestDesk {
+  const deps = { ...site, mail: ownersOnly(site.mail) };
+  const { dt, registry, details, openHolds, payments, from } = deps;
+  const booking = new Map<string, Promise<AnswerTo<"book">>>();
+  const doubtful = new Set<string>();
+  const startedAt = Date.now();
+
+  const through = (record: BookableRecord): (typeof THROUGH)[number] => {
+    if (record.bookingMode === "request") return "requests";
+    return [record.id, ...(record.floor?.items ?? []).map((i) => i.id)].some((id) => payments.takesPayment(id)) ? "card" : "here";
+  };
+
+  function calendar(id: string): AnswerTo<"calendar"> {
+    const asked = registry.get(id);
+    const record = asked?.partOf ? registry.get(asked.partOf) : asked;
+    if (!asked || !record) return null;
+    const { name, slotMinutes, timezone, priceCents, currency, week, floor } = record;
+    return { id: record.id, pickedId: asked.partOf ? id : null, name, slotMinutes, timezone, priceCents, currency, week, floor, through: through(record) };
+  }
+
+  async function day(id: string, on: string): Promise<AnswerTo<"day">> {
+    const place = registry.get(id);
+    const ids = isPlace(place) ? place.floor.items.map((i) => i.id) : [];
+    const at = new Map(ids.map((itemId, i) => [itemId, i]));
+    const times = await readPlaceDay(deps, id, on);
+    return { ids, times: times.map((t) => ({ start: t.start, end: t.end, free: t.free.flatMap((itemId) => at.get(itemId) ?? []) })) };
+  }
+
+  /**
+   * What became of a hold that is not open any more. The guest may be asking because an answer got lost,
+   * and "pick another time" would then make them book twice.
+   */
+  async function whatBecameOf(account: string, holdId: string): Promise<AnswerTo<"book">> {
+    const [first, ...more] = (await details.forAccount(account)).filter((d) => d.holdId === holdId);
+    if (first) {
+      const booked = (await dt.bookings.get(first.calendarId)).find((b) => b.id === first.bookingId);
+      if (booked) return { kind: "booked", bookingId: booked.id, calendarUid: calendarUid(booked), title: nameTogether(registry, [first, ...more].map((d) => d.calendarId)) };
+    }
+    // What became of a hold from before this process started, only that process knew.
+    return doubtful.has(holdId) || decodeTime(holdId) < startedAt ? { kind: "unclear" } : { kind: "refused", error: HOLD_GONE.error };
+  }
+
+  async function book({ guest, id, holdId, name, email, seen }: Extract<Ask, { kind: "book" }>): Promise<AnswerTo<"book">> {
+    const account = guestAccount(from, guest);
+    const hold = openHolds.get(holdId);
+    if (!hold) return whatBecameOf(account, holdId);
+    // Somebody else's hold gives the same answer as none, and tells nothing about it.
+    if (hold.account !== account) return { kind: "refused", error: HOLD_GONE.error };
+    const done = await bookHeld(deps, account, { id, holdId, name, email, seen });
+    if (done.ok) {
+      const { value } = done;
+      return value.kind === "booked" ? { kind: "booked", bookingId: value.bookingId, calendarUid: value.calendarUid, title: value.title } : value;
+    }
+    if (done.error === MAYBE_BOOKED) return { kind: "unclear" };
+    if (done.error !== HOLD_GONE.error) return { kind: "refused", error: done.error };
+    // This process may have died between booking it and writing down for whom. Then the time is booked, and by nobody we know.
+    const there = (await dt.bookings.get(hold.calendarId, { start: hold.start, end: hold.end })).filter((b) => b.start === hold.start && b.end === hold.end);
+    const unknown = (await Promise.all(there.map((b) => details.get(b.id)))).some((d) => d === undefined);
+    if (unknown) {
+      doubtful.add(holdId);
+      const [oldest] = doubtful;
+      if (doubtful.size > MAX_DOUBTFUL && oldest) doubtful.delete(oldest);
+    }
+    return whatBecameOf(account, holdId);
+  }
+
+  return {
+    async answer(ask) {
+      switch (ask.kind) {
+        case "alive":
+          return null;
+        case "home":
+          return {
+            site: deps.siteName().slice(0, MAX_SITE_NAME_LENGTH),
+            places: registry
+              .list()
+              .filter((r) => r.listing !== null)
+              .slice(0, MAX_PLACES)
+              .map(({ id, name, slotMinutes, priceCents, currency, listing }) => ({ id, name, slotMinutes, priceCents, currency, place: listing?.place ?? null, kind: listing?.kind ?? null })),
+          } satisfies AnswerTo<"home">;
+        case "calendar":
+          return calendar(ask.id);
+        case "open": {
+          const now = Date.now();
+          const { turnoverMinutes, spans } = await openTime(deps, ask.id, slotReadStart(now), now + (HORIZON_DAYS + 1) * DAY_MS);
+          return { horizonDays: HORIZON_DAYS, turnoverMinutes, spans: spans.map((s): [number, number] => [s.start, s.end]) } satisfies AnswerTo<"open">;
+        }
+        case "day":
+          return day(ask.id, ask.day);
+        case "hold": {
+          const records = ask.ids.flatMap((id) => registry.get(id) ?? []);
+          if (records.some((r) => r.bookingMode === "request")) return { ok: false, error: REQUESTS_ONLY };
+          if (ask.ids.some((id) => payments.takesPayment(id))) return { ok: false, error: PAID_ELSEWHERE };
+          // delt.at says who the guest is and never where they are, and there an account takes a real address.
+          const held = await holdPicked({ ...deps, canSignIn: false }, { account: guestAccount(from, ask.guest), address: from }, ask.ids, ask.start, ask.end);
+          return held.ok ? { ok: true, value: { holdId: held.value.holdId, forMs: Math.max(1, held.value.expiresAt - Date.now()) } } : held;
+        }
+        case "book": {
+          // delt.at asks again when it hears nothing. Both get the answer of the one booking.
+          const running = booking.get(ask.holdId);
+          if (running) return running;
+          const done = book(ask).finally(() => booking.delete(ask.holdId));
+          booking.set(ask.holdId, done);
+          return done;
+        }
+        case "release":
+          await releaseHold(deps, ask.id, ask.holdId);
+          return null;
+        case "mine": {
+          const mine = await listMyBookings(deps, guestAccount(from, ask.guest));
+          if (!mine.ok) return mine;
+          return {
+            ok: true,
+            value: mine.value.slice(0, MAX_MY_BOOKINGS).map(({ id, calendarId, calendarName, timezone, start, end, started, paid }) => ({ id, calendarId, calendarName, timezone, start, end, started, paid })),
+          };
+        }
+        case "cancel":
+          return cancelMyBooking(deps, guestAccount(from, ask.guest), ask.bookingId);
+      }
+    },
+  };
+}

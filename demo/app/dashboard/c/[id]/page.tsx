@@ -7,6 +7,7 @@ import { mySellerState } from "@open-deltat/examples/actions/payments";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
 import { CardPayments } from "@/components/dashboard/card-payments";
 import { PlaceBookings } from "@/components/dashboard/place-bookings";
@@ -61,7 +62,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <Globe className="size-3" /> {record.timezone}
             </Badge>
           </div>
-          <ShareLinks path={`/b/${id}`} />
+          <ShareLinks path={ownName() ? `${guestsComeTo() ?? ""}/b/${id}` : `/b/${id}`} />
         </div>
       </div>
 
