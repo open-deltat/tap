@@ -1,6 +1,6 @@
-// Telling the owner that someone asked for a meeting, or booked with a pass they handed out.
-// Optional and best effort: the request or booking is already stored and shows on the owner's
-// dashboard or pass list, so a webhook that is down must never fail it or slow it past a few seconds.
+// Telling the owner that someone asked for a meeting, booked with a pass they handed out, or cancelled.
+// Optional and best effort: what happened is already stored and shows on the owner's dashboard or
+// pass list, so a webhook that is down must never fail it or slow it past a few seconds.
 //
 // Configured by NOTIFY_WEBHOOK_URL. The body carries the message as both `text` (Slack) and
 // `content` (Discord), so either incoming-webhook URL works as is.
@@ -13,7 +13,8 @@ interface NoticeBase {
 
 export type OwnerNotice =
   | (NoticeBase & { readonly kind: "meeting_request"; readonly requestId: string })
-  | (NoticeBase & { readonly kind: "pass_booking"; readonly passId: string });
+  | (NoticeBase & { readonly kind: "pass_booking"; readonly passId: string })
+  | (NoticeBase & { readonly kind: "booking_cancelled"; readonly bookingId: string });
 
 /**
  * The webhook body. A meeting request sends the fields it has always sent, plus `kind`, so a
@@ -21,8 +22,22 @@ export type OwnerNotice =
  */
 function webhookBody(notice: OwnerNotice) {
   const shared = { kind: notice.kind, text: notice.text, content: notice.text, calendar_id: notice.calendarId };
-  return notice.kind === "meeting_request" ? { ...shared, request_id: notice.requestId } : { ...shared, pass_id: notice.passId };
+  switch (notice.kind) {
+    case "meeting_request":
+      return { ...shared, request_id: notice.requestId };
+    case "pass_booking":
+      return { ...shared, pass_id: notice.passId };
+    case "booking_cancelled":
+      return { ...shared, booking_id: notice.bookingId };
+  }
 }
+
+/** What stands even though the owner was not told, for the log. */
+const STANDS: Record<OwnerNotice["kind"], string> = {
+  meeting_request: "the request is stored regardless",
+  pass_booking: "the booking is stored regardless",
+  booking_cancelled: "the booking is cancelled regardless",
+};
 
 export type Notifier = (notice: OwnerNotice) => Promise<void>;
 
@@ -60,6 +75,6 @@ export function webhookNotifier(url: URL | null, fetchImpl: typeof fetch = fetch
       (err: unknown) => (err instanceof Error ? err.message : "failed")
     );
     // The destination is not logged: it is a credential.
-    if (outcome) console.warn(`Owner notification webhook ${outcome}; the ${notice.kind === "pass_booking" ? "booking" : "request"} is stored regardless.`);
+    if (outcome) console.warn(`Owner notification webhook ${outcome}; ${STANDS[notice.kind]}.`);
   };
 }

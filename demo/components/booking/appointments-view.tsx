@@ -10,8 +10,8 @@ import { prefillFrom } from "@/components/booking/prefill";
 // The `appointments` view of a calendar's public booking page: a month and the chosen day's free
 // times. A calendar that takes meeting requests asks instead of booking.
 export async function AppointmentsView({ record }: { record: BookableRecord }) {
+  const signedIn = (await getSessionPrincipal()) !== null;
   if (record.bookingMode === "request") {
-    const signedIn = (await getSessionPrincipal()) !== null;
     const signInHref = signedIn || !authEnabled() ? null : `/auth/login?returnTo=${encodeURIComponent(`/b/${record.id}`)}`;
     const [contact, requests] = signedIn ? await Promise.all([myContact(), myMeetingRequests(record.id)]) : [null, []];
     const mcp = liveProtectedResourceMetadata();
@@ -37,7 +37,7 @@ export async function AppointmentsView({ record }: { record: BookableRecord }) {
 
   // A signed-in visitor's name and email start the form: what sign-in kept (no network), else, for a
   // session from before that was kept, the identity provider's userinfo where it answers.
-  const contact = (await getSignInContact()) ?? ((await getSessionPrincipal()) !== null ? await myContact() : null);
+  const contact = (await getSignInContact()) ?? (signedIn ? await myContact() : null);
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-12">
       <AmbientBackground />
@@ -45,7 +45,7 @@ export async function AppointmentsView({ record }: { record: BookableRecord }) {
         <h1 className="text-2xl font-semibold tracking-tight">{record.name}</h1>
         <p className="text-muted-foreground text-sm">Pick a time that works. Your slot is held while you confirm.</p>
       </div>
-      <AppointmentsBooker record={record} prefill={prefillFrom(contact)} />
+      <AppointmentsBooker record={record} prefill={prefillFrom(contact)} signedIn={signedIn} />
     </main>
   );
 }

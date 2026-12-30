@@ -1,0 +1,94 @@
+"use client";
+
+import { useState, useTransition } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { Loader2 } from "lucide-react";
+import { Button } from "@open-deltat/examples/components/ui/button";
+import { cancelMyBooking } from "@open-deltat/examples/actions/my-bookings";
+
+// The bookings a signed-in person made, soonest first, each with its way out. Cancelling asks once,
+// because the time is free for anyone else the moment it goes through.
+
+export interface MyBookingRow {
+  id: string;
+  calendarId: string;
+  calendarName: string;
+  /** In the calendar's own time zone, which it names. */
+  when: string;
+  started: boolean;
+  withPass: boolean;
+}
+
+export function MyBookingsList({ bookings }: { bookings: readonly MyBookingRow[] }) {
+  return (
+    <ul className="overflow-hidden rounded-3xl border border-dt-line bg-dt-surface shadow-dt-surface">
+      {bookings.map((b, i) => (
+        <li key={b.id} className={i > 0 ? "border-t border-dt-line" : undefined}>
+          <BookingRow booking={b} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function BookingRow({ booking }: { booking: MyBookingRow }) {
+  const router = useRouter();
+  const [asking, setAsking] = useState(false);
+  const [pending, start] = useTransition();
+
+  const cancel = () =>
+    start(async () => {
+      const result = await cancelMyBooking(booking.id).catch(
+        () => ({ ok: false, error: "We could not reach the server. Try again." }) as const
+      );
+      if (result.ok) toast.success(`Cancelled: ${booking.when}`);
+      else toast.error(result.error);
+      // After a refusal too: the list on screen may be the thing that is out of date.
+      start(() => {
+        setAsking(false);
+        router.refresh();
+      });
+    });
+
+  return (
+    <div className="flex flex-col gap-3 px-5 py-4 sm:px-6">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-[15px] font-medium tabular-nums text-dt-ink">{booking.when}</p>
+          <Link
+            href={`/b/${booking.calendarId}`}
+            className="block py-1 text-[13px] text-dt-ink-3 underline-offset-4 [overflow-wrap:anywhere] hover:underline"
+          >
+            {booking.calendarName}
+          </Link>
+        </div>
+        {booking.started ? (
+          <span className="shrink-0 text-[13px] text-dt-ink-3">Started</span>
+        ) : asking ? null : (
+          <Button variant="outline" className="h-11 shrink-0 sm:h-9" aria-label={`Cancel ${booking.when}`} onClick={() => setAsking(true)}>
+            Cancel
+          </Button>
+        )}
+      </div>
+      {asking ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-dt-ink-2">
+            Someone else can book this time once you cancel.{booking.withPass ? " You do not get your booking pass back." : null}
+          </p>
+          <div className="flex shrink-0 gap-2">
+            <Button variant="destructive" className="h-11 sm:h-9" onClick={cancel} disabled={pending}>
+              {pending ? <Loader2 className="animate-spin" /> : null}
+              Cancel booking
+            </Button>
+            {/* Focus lands on the harmless answer, so a second Enter does not cancel anything. */}
+            <Button variant="ghost" className="h-11 sm:h-9" onClick={() => setAsking(false)} disabled={pending} autoFocus>
+              Keep it
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

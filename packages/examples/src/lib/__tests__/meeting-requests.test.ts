@@ -39,6 +39,22 @@ describe("the request store", () => {
     expect(openMeetingRequestStore(path).get(request.id)?.decision).toEqual({ status: "unconfirmed", decidedAt: 5 });
   });
 
+  test("cancelling a booking marks the request behind it and no other, and that survives a reopen", () => {
+    const path = tmpPath("cancelled");
+    const store = openMeetingRequestStore(path, { now: () => 7 });
+    const approved = (bookingId: string) => {
+      const request = store.create({ calendarId: "c", requester: ANNA, contact: annaContact, start: 10, end: 20, note: null });
+      store.decide(request.id, { status: "approved", decidedAt: 5, bookingId });
+      return request.id;
+    };
+    const [gone, kept] = [approved("b1"), approved("b2")];
+    store.bookingCancelled("b1");
+    store.bookingCancelled("made some other way");
+    const reopened = openMeetingRequestStore(path);
+    expect(reopened.get(gone)?.decision).toEqual({ status: "cancelled", decidedAt: 7 });
+    expect(reopened.get(kept)?.decision.status).toBe("approved");
+  });
+
   test("refuses past its ceiling rather than filling the disk", () => {
     const store = openMeetingRequestStore(tmpPath("full"), { maxEntries: 1 });
     store.create({ calendarId: "c", requester: ANNA, contact: annaContact, start: 1, end: 2, note: null });

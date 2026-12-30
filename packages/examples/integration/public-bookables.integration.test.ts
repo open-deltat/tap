@@ -38,6 +38,9 @@ import {
 import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
+import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "../src/lib/my-bookings";
+import { deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
+import type { OwnerNotice } from "../src/lib/notify";
 import type { WeekHours } from "../src/examples/builder/schedule";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -297,6 +300,78 @@ describe.skipIf(!enabled)("holding and booking", () => {
     expect(booked.filter(Boolean)).toHaveLength(98);
     const details = await d().details.forCalendar(id);
     expect(new Set(details.map((b) => b.account)).size).toBe(98);
+  });
+});
+
+describe.skipIf(!enabled)("a person's own bookings", () => {
+  // Accounts of their own, because this suite's other tests book as ANNA and BEN in the same tenant.
+  const CARLA = "https://issuer.test#carla";
+  const DORA = "https://issuer.test#dora";
+
+  function mine() {
+    const notices: OwnerNotice[] = [];
+    const deps: MyBookingsDeps = {
+      ...d(),
+      meetings: { bookingCancelled: () => {} },
+      notify: async (n) => {
+        notices.push(n);
+      },
+      now: Date.now,
+    };
+    return { deps, notices };
+  }
+
+  async function book(calendarId: string, slot: { start: number; end: number }, account: string) {
+    const held = await holdSlot(d(), calendarId, slot.start, slot.end, account);
+    if (!held.ok) throw new Error(held.error);
+    const booked = await commitHold(d(), calendarId, held.value.holdId, "Someone", null, account);
+    if (!booked.ok) throw new Error(booked.error);
+    return booked.value.bookingId;
+  }
+
+  test("they see theirs across calendars; nobody else can cancel them, however often they try; and a cancelled time is free again", async () => {
+    const { deps, notices } = mine();
+    const [court, desk] = [await makeBookable("Court"), await makeBookable("Desk")];
+    const [first, second] = await futureSlots(court.id, 2);
+    const onDesk = await book(desk.id, second, CARLA);
+    const onCourt = await book(court.id, first, CARLA);
+    const doras = await book(court.id, second, DORA);
+
+    const list = await listMyBookings(deps, CARLA);
+    if (!list.ok) throw new Error(list.error);
+    expect(list.value.map((b) => [b.id, b.calendarName])).toEqual([
+      [onCourt, "Court"],
+      [onDesk, "Desk"],
+    ]);
+
+    // Knowing the ids is not enough, and neither is owning the calendar.
+    const attacks = [DORA, OWNER].flatMap((account) => Array.from({ length: 50 }, () => [onCourt, onDesk].map((id) => cancelMyBooking(deps, account, id))).flat());
+    expect((await Promise.all(attacks)).some((a) => a.ok)).toBe(false);
+    expect((await d().dt.bookings.get(court.id)).map((b) => b.id).sort()).toEqual([onCourt, doras].sort());
+    expect(notices).toEqual([]);
+
+    // The same cancel twenty times at once cancels one booking and tells the owner once.
+    const cancels = await Promise.all(Array.from({ length: 20 }, () => cancelMyBooking(deps, CARLA, onCourt)));
+    expect(cancels.some((c) => c.ok)).toBe(true);
+    expect(notices.map((n) => n.kind)).toEqual(["booking_cancelled"]);
+    expect((await d().dt.bookings.get(court.id)).map((b) => b.id)).toEqual([doras]);
+    expect(await d().details.get(onCourt)).toBeUndefined();
+
+    // Free for anyone, and the new booking is out of the first person's reach.
+    const rebooked = await book(court.id, first, DORA);
+    expect((await cancelMyBooking(deps, CARLA, rebooked)).ok).toBe(false);
+    expect((await cancelMyBooking(deps, CARLA, onCourt)).ok).toBe(false);
+    expect((await d().dt.bookings.get(court.id)).map((b) => b.id).sort()).toEqual([doras, rebooked].sort());
+  });
+
+  test("a deleted calendar takes its bookings off the list", async () => {
+    const { deps } = mine();
+    const { id } = await makeBookable("Closing down");
+    const [slot] = await futureSlots(id, 1);
+    const account = "https://issuer.test#emil";
+    await book(id, slot, account);
+    expect(await deleteOwnedCalendar(d(), { id, owner: OWNER })).toMatchObject({ ok: true });
+    expect(await listMyBookings(deps, account)).toEqual({ ok: true, value: [] });
   });
 });
 

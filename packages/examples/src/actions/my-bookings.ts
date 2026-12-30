@@ -1,0 +1,28 @@
+"use server";
+
+import { dtPublic } from "../lib/deltat";
+import { publicRegistry } from "../lib/public-registry";
+import { bookingDetails } from "../lib/booking-details-live";
+import { meetings } from "../lib/meetings";
+import { ownerNotifier } from "../lib/owner-notifier";
+import { getSessionPrincipal } from "../lib/auth-session";
+import * as service from "../lib/my-bookings";
+import type { MyBooking } from "../lib/my-bookings";
+import type { Outcome } from "../lib/bookable-service";
+
+// The signed-in person's own bookings. The account always comes from the verified session, never from
+// the caller: an action can be called by anyone who can post to the site.
+
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, meetings, notify: ownerNotifier, now: Date.now };
+
+export async function myBookings(): Promise<Outcome<MyBooking[]>> {
+  const person = await getSessionPrincipal();
+  if (!person) return { ok: false, error: "Sign in to see your bookings." };
+  return service.listMyBookings(deps, person.principalId);
+}
+
+export async function cancelMyBooking(bookingId: string): Promise<Outcome<null>> {
+  const person = await getSessionPrincipal();
+  if (!person) return { ok: false, error: "Sign in to cancel a booking." };
+  return service.cancelMyBooking(deps, person.principalId, bookingId);
+}

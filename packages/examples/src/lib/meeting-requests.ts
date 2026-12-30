@@ -26,6 +26,8 @@ export interface RequestContact {
 export type RequestDecision =
   | { readonly status: "pending" }
   | { readonly status: "approved"; readonly decidedAt: number; readonly bookingId: string }
+  /** It was approved and booked, and the requester cancelled the booking afterwards. */
+  | { readonly status: "cancelled"; readonly decidedAt: number }
   | { readonly status: "declined"; readonly decidedAt: number; readonly reason: string | null }
   /** The owner approved, but the time had been taken meanwhile; nothing was booked. */
   | { readonly status: "unavailable"; readonly decidedAt: number }
@@ -72,7 +74,9 @@ export interface MeetingRequestStore {
    * Record a decision on a request that is still pending. Returns the updated request, or undefined
    * when there is no such request or it was already decided: a decision is made once.
    */
-  decide(id: string, decision: Exclude<RequestDecision, { status: "pending" }>): MeetingRequest | undefined;
+  decide(id: string, decision: Exclude<RequestDecision, { status: "pending" | "cancelled" }>): MeetingRequest | undefined;
+  /** Mark the approved request behind a booking as cancelled. Does nothing when no request is behind it. */
+  bookingCancelled(bookingId: string): void;
   count(): number;
 }
 
@@ -93,6 +97,7 @@ function isDecision(value: unknown): value is RequestDecision {
       return isNumber(value.decidedAt) && typeof value.bookingId === "string";
     case "declined":
       return isNumber(value.decidedAt) && (value.reason === null || typeof value.reason === "string");
+    case "cancelled":
     case "unavailable":
     case "withdrawn":
     case "unconfirmed":
@@ -199,6 +204,15 @@ export function openMeetingRequestStore(
       requests.set(id, decided);
       flush();
       return decided;
+    },
+
+    bookingCancelled(bookingId) {
+      const request = [...requests.values()].find(
+        (r) => r.decision.status === "approved" && r.decision.bookingId === bookingId
+      );
+      if (!request) return;
+      requests.set(request.id, { ...request, decision: { status: "cancelled", decidedAt: now() } });
+      flush();
     },
 
     count() {

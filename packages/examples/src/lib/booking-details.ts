@@ -45,6 +45,8 @@ export interface BookingDetailsStore {
   put(details: BookingDetails): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
+  /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
+  forAccount(account: string): Promise<BookingDetails[]>;
   /** Delete the rows for one booking, or every row with this email (case-insensitive). Returns how many. */
   erase(match: { bookingId: string } | { email: string }): Promise<number>;
   /**
@@ -171,6 +173,9 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
     },
     async forCalendar(calendarId) {
       return [...rows.values()].filter((d) => d.calendarId === calendarId);
+    },
+    async forAccount(account) {
+      return [...rows.values()].filter((d) => d.account === account);
     },
     async erase(match) {
       const ids = [...rows.values()]
