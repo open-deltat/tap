@@ -9,8 +9,8 @@ import { Asking, Countdown } from "./motion";
 // in amber where it happens: the copy was last updated minutes ago, two bookings share one slot, and a slot
 // an agent was still asking about was taken under it. On Δt the same three moments end in green:
 // live, the second booking refused and moved to a time that still worked, the third held while its
-// agent asks. The Δt card wears the logo's own material (dark tile, emerald ring, glow) so old and
-// new are told apart before a word is read. Static on purpose, and nothing under it explains it.
+// agent asks. The Δt half carries the logo's emerald glow so old and new are told apart before a
+// word is read. Static on purpose, and nothing under it explains it.
 // One card, two halves, the arrow on the seam: the same shape as each of the five walls below.
 export function WithWithout({ className = "mt-14 sm:mt-20" }: { className?: string }) {
   return (
@@ -79,35 +79,34 @@ function OldCalendar() {
 
 function NewCalendar() {
   return (
-    <div className="relative overflow-hidden bg-[#0a0f0d] p-5 text-white sm:p-8">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_60%_at_50%_112%,rgba(52,211,153,0.38),transparent)]" />
+    <div className="relative overflow-hidden border-t border-dt-line p-5 dark:bg-[#0a0f0d] sm:p-8 md:border-l md:border-t-0">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_60%_at_50%_112%,rgba(5,150,105,0.24),transparent)] dark:bg-[radial-gradient(70%_60%_at_50%_112%,rgba(52,211,153,0.38),transparent)]" />
       <div className="relative">
-        <div className="mb-4 flex h-[18px] items-center gap-2 text-[12.5px] font-medium text-white/80">
+        <div className="mb-4 flex h-[18px] items-center gap-2 text-[12.5px] font-medium text-dt-ink-2">
           <DeltatMark size="sm" className="!h-[18px] !w-[18px] !rounded-[5px] !text-[8px]" />
           Δt
         </div>
         <Head
           day="Tuesday"
           status={
-            <span className="inline-flex items-center gap-1.5 text-[#6ee7b7]">
-              <span className="dt-breathe h-1.5 w-1.5 rounded-full bg-[#34d399]" />
+            <span className="inline-flex items-center gap-1.5 text-dt-accent-ink">
+              <span className="dt-breathe h-1.5 w-1.5 rounded-full bg-dt-accent" />
               <span className="dt-breathe-soft">live</span>
             </span>
           }
-          dark
         />
-        <Rows dark>
-          <Row t="14:30" dark>
+        <Rows>
+          <Row t="14:30">
             <NewChip tone="booked">Agent A</NewChip>
             <NewChip tone="moved">Agent B → 15:00</NewChip>
           </Row>
-          <Row t="15:00" dark>
+          <Row t="15:00">
             <NewChip tone="booked">
               Agent B
-              <Check className="ml-1.5 h-3.5 w-3.5 text-[#34d399]" strokeWidth={2.5} />
+              <Check className="ml-1.5 h-3.5 w-3.5 text-[#34d399] dark:text-[#059669]" strokeWidth={2.5} />
             </NewChip>
           </Row>
-          <Row t="15:30" dark>
+          <Row t="15:30">
             <NewChip tone="booked">Agent C</NewChip>
             <NewChip tone="held">
               held ·&nbsp;<Countdown />
@@ -119,24 +118,24 @@ function NewCalendar() {
   );
 }
 
-function Head({ day, status, dark }: { day: string; status: ReactNode; dark?: boolean }) {
+function Head({ day, status }: { day: string; status: ReactNode }) {
   return (
-    <div className={`flex items-center justify-between gap-3 text-[12.5px] ${dark ? "text-white/60" : "text-dt-ink-3"}`}>
-      <span className={`font-medium ${dark ? "text-white/80" : "text-dt-ink-2"}`}>{day}</span>
+    <div className="flex items-center justify-between gap-3 text-[12.5px] text-dt-ink-3">
+      <span className="font-medium text-dt-ink-2">{day}</span>
       {status}
     </div>
   );
 }
 
-function Rows({ dark, children }: { dark?: boolean; children: ReactNode }) {
-  return <div className={`mt-2 divide-y border-y ${dark ? "divide-white/10 border-white/10" : "divide-dt-line border-dt-line"}`}>{children}</div>;
+function Rows({ children }: { children: ReactNode }) {
+  return <div className="mt-2 divide-y divide-dt-line border-y border-dt-line">{children}</div>;
 }
 
-function Row({ t, tag, dark, children }: { t: string; tag?: string; dark?: boolean; children?: ReactNode }) {
+function Row({ t, tag, children }: { t: string; tag?: string; children?: ReactNode }) {
   return (
     // Fixed row height; the tag wraps under the chips only when a narrow card leaves it no room.
     <div className="flex min-h-[48px] flex-wrap items-center gap-x-3 gap-y-1 py-1.5 sm:min-h-[56px]">
-      <span className={`w-11 shrink-0 font-mono text-[12px] tabular-nums ${dark ? "text-white/45" : "text-dt-ink-3"}`}>{t}</span>
+      <span className="w-11 shrink-0 font-mono text-[12px] tabular-nums text-dt-ink-3">{t}</span>
       <div className="flex min-w-0 flex-auto gap-1.5">{children}</div>
       {tag && <span className="ml-auto shrink-0 text-[11.5px] font-medium text-dt-held-ink">{tag}</span>}
     </div>
@@ -154,12 +153,12 @@ function OldChip({ tone, pulse, children }: { tone: "clash" | "ghost"; pulse?: b
   );
 }
 
-// On Δt: white for a booking that stands, dashed for the one that was sent on, green for a hold.
+// On Δt: solid ink for a booking that stands, dashed for the one that was sent on, green for a hold.
 function NewChip({ tone, children }: { tone: "booked" | "moved" | "held"; children: ReactNode }) {
   const look = {
-    booked: "flex-1 bg-white text-[#0a0f0d]",
-    moved: "flex-1 border border-dashed border-white/30 text-white/60",
-    held: "shrink-0 bg-[#34d399]/15 text-[#6ee7b7]",
+    booked: "flex-1 bg-dt-ink text-dt-on-ink",
+    moved: "flex-1 border border-dashed border-dt-line-strong text-dt-ink-3",
+    held: "shrink-0 bg-dt-accent-soft text-dt-accent-ink",
   }[tone];
   return <span className={`inline-flex h-8 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[12.5px] font-medium sm:h-9 sm:text-[13.5px] ${look}`}>{children}</span>;
 }
