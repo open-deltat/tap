@@ -10,6 +10,7 @@ import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
 import type { Place } from "@open-deltat/examples/lib/place-times";
 import type { HeldSpan } from "@open-deltat/examples/lib/schedule-diff";
+import { Answers } from "@/components/answers";
 import { dayKeyIn, pickerDateOf } from "@/components/booking/open-days";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
@@ -141,6 +142,7 @@ export function PlaceBookings({
             <p className="text-dt-ink-2">{who(b)}</p>
             {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
             {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
+            <Answers answers={b.answers} />
             {others(b) ? <p className="text-dt-ink-2">At the same time: {others(b)}</p> : null}
           </div>
           <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} stays={others(b)} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={refresh} />

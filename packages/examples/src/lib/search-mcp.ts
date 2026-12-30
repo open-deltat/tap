@@ -46,11 +46,12 @@ function describeHit(hit: SearchHit, bookingBase: string | null) {
       end: new Date(s.end).toISOString(),
       when: describeSpan(s.start, s.end, hit.timezone),
       ...(s.spots && describeSpots(s.spots)),
+      ...(s.needsApproval && !hit.takesRequests && { needs_approval: true }),
     })),
     more_free_times: hit.moreSlots,
     how_to_book: hit.takesRequests
       ? "Call request_meeting with this calendar_id and a start from free; the owner answers."
-      : "Call hold_time with this calendar_id and a start from free (where people pick a table or seat, find_free_times names them), then book_held_time. Or give the person the booking_link.",
+      : "Call hold_time with this calendar_id and a start from free (where people pick a table or seat, find_free_times names them), then book_held_time. A start with needs_approval is asked for with request_meeting instead, and the owner answers. Or give the person the booking_link.",
     booking_link: bookingBase ? `${bookingBase}/b/${hit.id}` : null,
   };
 }

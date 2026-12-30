@@ -3,11 +3,12 @@ import type { DeltaT } from "@open-deltat/client";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { RateLimiter } from "./rate-limit";
 import type { Notifier, OwnerNotice } from "./notify";
-import { describeSpan } from "./meeting-request-service";
+import { describeInstant, describeSpan } from "./describe-time";
 import { hashManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
-import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
+import { CHANGED_BY_OWNER, HOLD_TTL_MS, holdRefusalText, type Outcome } from "./bookable-service";
 import { NOT_BOOKED_UNSAVED, NOT_HELD_UNSAVED, bookHeld, written } from "./book-held";
+import { RULES_UNREAD, checkFilled, openingOf, type Asked, type CancelRule } from "./booking-rules";
 import { takenAway } from "./closing";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
@@ -30,7 +31,10 @@ import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 // refusal of an overlapping hold stays the real double-booking guard.
 //
 // A pass works on a calendar that otherwise takes only meeting requests: the owner handing it out IS
-// the approval, given in advance.
+// the approval, given in advance. For the same reason the calendar's rules on notice, on how many and
+// on full days do not stop it: the pass has a window and a number of its own. What the owner needs to
+// know from a guest they still need, so required answers and a required email are asked for, and the
+// booking can be cancelled by the calendar's rule.
 
 export interface PassDeps {
   dt: DeltaT;
@@ -67,10 +71,8 @@ export const MAX_LENGTH_MINUTES = 480;
 export const MAX_LENGTHS_PER_PASS = 6;
 
 const MAX_LABEL_LENGTH = 60;
-const MAX_NAME_LENGTH = 60;
 const MAX_NOTE_LENGTH = 500;
 const MIN = 60_000;
-const DAY_MS = 86_400_000;
 
 const BUSY = "Another booking with this pass is going through. Retry once; if the pass is then not valid, the other booking used it.";
 const NOT_THIS_PASS = "That hold was not made with this pass, or it is already booked or released.";
@@ -131,7 +133,11 @@ export interface PassScope {
   readonly lengthsMinutes: readonly number[];
   readonly usesLeft: number;
   readonly expiresAt: number;
+  readonly asked: Asked;
 }
+
+/** What the holder has to tell. An email that is only optional is not asked for, because none ever was with a pass. */
+const askedWithPass = ({ email, questions }: Asked): Asked => ({ email: email === "required" ? "required" : "none", questions });
 
 export interface CreatePassInput {
   owner: string;
@@ -161,8 +167,9 @@ export interface BookingPassService {
    * The first hold on a pass claims it for the caller; `name` is their sign-in name, asked only then,
    * for the owner's list.
    */
-  hold(input: { token: string; caller: string; start: number; lengthMinutes?: number; name?: () => Promise<string | null> }): Promise<Outcome<{ scope: PassScope; holdId: string; start: number; end: number; expiresAt: number }>>;
-  book(input: { token: string; caller: string; holdId: string; bookedBy: string; note?: string | null }): Promise<Outcome<{ scope: PassScope; bookingId: string; start: number; end: number; usesLeft: number }>>;
+  hold(input: { token: string; caller: string; start: number; lengthMinutes?: number; name?: () => Promise<string | null> }): Promise<Outcome<{ scope: PassScope; holdId: string; start: number; end: number; expiresAt: number; cancel: CancelRule }>>;
+  /** `email` is the holder's own from their sign-in, used only where the calendar requires one. */
+  book(input: { token: string; caller: string; holdId: string; bookedBy: string; email?: string | null; answers?: unknown; note?: string | null }): Promise<Outcome<{ scope: PassScope; bookingId: string; start: number; end: number; usesLeft: number }>>;
   release(input: { token: string; caller: string; holdId: string }): Promise<Outcome<{ scope: PassScope; holdId: string }>>;
 }
 
@@ -236,6 +243,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     lengthsMinutes: pass.lengthsMinutes,
     usesLeft: usesLeft(pass),
     expiresAt: pass.expiresAt,
+    asked: askedWithPass(record.rules),
   });
 
   /** A full disk loses the line in the log, and not the answer: a booking that stands is never reported as an error. */
@@ -276,6 +284,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
     }
     // Made before the owner drew a plan. A booking on the calendar itself would block no table.
     if (record.floor) return refuse(pass, caller, NO_PASS_ON_PLAN);
+    if (record.rulesUnread) return refuse(pass, caller, RULES_UNREAD.error);
     return ok({ pass, record });
   };
 
@@ -312,7 +321,8 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const { from, to } = input;
       if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return fail("That is not a valid window.");
       if (to <= at) return fail("That window is already over. Pick one in the future.");
-      if (to > at + HORIZON_DAYS * DAY_MS) return fail(`Keep the window within the next ${HORIZON_DAYS} days.`);
+      const { until } = openingOf(record, true, at);
+      if (to > until) return fail(`Your open hours go until ${describeInstant(until, record.timezone)}. End the window there, or let people book further ahead first.`);
 
       const uses = input.uses ?? 1;
       if (!Number.isInteger(uses) || uses < 1 || uses > MAX_PASS_USES) return fail(`A pass allows 1 to ${MAX_PASS_USES} bookings.`);
@@ -410,7 +420,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       }
       // The pass's window bounds every answer; the caller can only narrow it.
       const start = Math.max(pass.from, from ?? pass.from, now());
-      const end = Math.min(pass.to, to ?? pass.to, start + MAX_QUERY_WINDOW_MS);
+      const end = Math.min(pass.to, to ?? pass.to);
       const shortest = Math.min(...pass.lengthsMinutes) * MIN;
       const read = end > start ? await freeTimeOf(deps.dt, pass.calendarId, { start, end }, now()).catch(() => null) : { spans: [] };
       if (!read) return refuse(pass, caller, "The calendar could not be read just now. Try again.");
@@ -449,7 +459,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const tookClaim = claimedBefore === null;
       const refuseAndGiveBack = (message: string) => {
         if (tookClaim && placingFor(pass.id) === 1) written("The end of a claim on a pass", () => deps.store.unclaim(pass.id, caller));
-        return refuse<{ scope: PassScope; holdId: string; start: number; end: number; expiresAt: number }>(pass, caller, message);
+        return refuse<never>(pass, caller, message);
       };
       if (liveHolds(current, at).length + placingFor(pass.id) >= MAX_LIVE_HOLDS_PER_PASS) {
         return refuse(pass, caller, `This pass already holds ${MAX_LIVE_HOLDS_PER_PASS} times. Book one or release one first.`);
@@ -468,8 +478,9 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
           await deps.dt.holds.release(placed.id).catch(() => {});
           return refuseAndGiveBack(CHANGED_BY_OWNER);
         }
+        const { cancel } = record.rules;
         const added = written("A hold with a pass", () =>
-          deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller })
+          deps.store.addHold(pass.id, { holdId: placed.id, start, end, expiresAt: placed.expiresAt, placedBy: caller, cancel })
         );
         if (added === "not_written") {
           await deps.dt.holds.release(placed.id).catch(() => {});
@@ -482,13 +493,13 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
           return refuse(pass, caller, current?.state.status === "spending" ? BUSY : PASS_NOT_VALID);
         }
         audit(pass, caller, "hold", placed.id);
-        return ok({ scope: scopeOf(added, record), holdId: placed.id, start, end, expiresAt: placed.expiresAt });
+        return ok({ scope: scopeOf(added, record), holdId: placed.id, start, end, expiresAt: placed.expiresAt, cancel });
       } finally {
         adjustPlacing(pass.id, -1);
       }
     },
 
-    async book({ token, caller, holdId, bookedBy, note }) {
+    async book({ token, caller, holdId, bookedBy, email, answers, note }) {
       const opened = open(token, caller);
       if (!opened.ok) return opened;
       const { pass, record } = opened.value;
@@ -498,8 +509,12 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         written("The end of a hold with a pass", () => deps.store.releaseHold(pass.id, holdId, now()));
         return refuse(pass, caller, "That hold has expired. Hold the time again.");
       }
-      const name = displayText(bookedBy, "name", MAX_NAME_LENGTH);
-      if (!name.ok) return refuse(pass, caller, name.error);
+      const told = checkFilled(askedWithPass(record.rules), { name: bookedBy, email, answers });
+      if (!told.ok) {
+        audit(pass, caller, "refused", told.error);
+        return told;
+      }
+      const { name } = told.value;
       const forOwner = optionalText(note, "note", MAX_NOTE_LENGTH);
       if (!forOwner.ok) return refuse(pass, caller, forOwner.error);
 
@@ -514,10 +529,10 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const message = deps.mail.begin({
         ...{ kind: "booked", label, start, end, ...aboutCalendars(deps.registry, [calendarId]) },
         guest: null,
-        owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name: name.value, email: null }),
+        owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name, email: told.value.email }),
       });
       // commit-outcome.ts decides what the commit did, lost replies included; `unknown` keeps the pass spending.
-      const who = { account: caller, name: name.value, email: null, note: forOwner.value, source: "pass", createdAt: now() } as const;
+      const who = { account: caller, ...told.value, note: forOwner.value, cancel: hold.cancel, source: "pass", createdAt: now() } as const;
       const outcome = await bookHeld(deps, { resourceId: calendarId, holdId, start, end, label }, who).finally(() => {
         spendingHere.delete(pass.id);
         message.done();
@@ -561,7 +576,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         kind: "pass_booking",
         calendarId: pass.calendarId,
         passId: pass.id,
-        text: `${JSON.stringify(name.value)} booked ${describeSpan(hold.start, hold.end, record.timezone)} on ${record.name} with ${which}${aside}`,
+        text: `${JSON.stringify(name)} booked ${describeSpan(hold.start, hold.end, record.timezone)} on ${record.name} with ${which}${aside}`,
       });
       return ok({ scope: scopeOf(finished, record), bookingId: outcome.bookingId, start: hold.start, end: hold.end, usesLeft: usesLeft(finished) });
     },

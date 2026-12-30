@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { CircleCheck, Loader2 } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { setUpCardPayments } from "@open-deltat/examples/actions/payments";
+import type { BookingMode } from "@open-deltat/examples/lib/booking-rules";
 import type { SellerState } from "@open-deltat/examples/lib/purchase-service";
 
 // The owner's side of card payments: one Stripe account, theirs, for all their calendars.
@@ -12,14 +13,14 @@ export function CardPayments({
   calendarId,
   state,
   price,
-  asksFirst,
+  mode,
 }: {
   calendarId: string;
   state: Exclude<SellerState, "unavailable">;
   /** What one booking costs, or null while the calendar is free. */
   price: string | null;
-  /** Visitors send requests here, and a request is not paid online. */
-  asksFirst: boolean;
+  /** What the owner approves first is not paid online. */
+  mode: BookingMode;
 }) {
   const [pending, start] = useTransition();
   const goToStripe = () =>
@@ -53,13 +54,11 @@ export function CardPayments({
         <CircleCheck className="size-4" aria-hidden />
         {price === null
           ? "Ready. Set a price under Availability to start."
-          : asksFirst
+          : mode === "request"
             ? "Not used here: visitors ask first, and requests are not paid online."
-            : `Visitors pay ${price} when they book.`}
+            : `Visitors pay ${price} when they book.${mode === "soon" ? " What you approve first is not paid online." : ""}`}
       </p>
-      <p className="text-muted-foreground">
-        Cancel a booking, or let the visitor cancel it before it starts, and they get the full amount back.
-      </p>
+      <p className="text-muted-foreground">Whoever cancels a booking, you or the visitor, the visitor gets the full amount back.</p>
     </div>
   );
 }

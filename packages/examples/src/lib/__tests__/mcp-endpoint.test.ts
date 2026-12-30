@@ -1,86 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { VerifiedPrincipal } from "@open-deltat/mcp";
-import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
+import { describe, expect, test } from "bun:test";
+import { bearerToken, handleMcpRequest, protectedResourceMetadata } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
+import { METADATA_URL, call, connect, endpoint } from "./mcp-fixtures";
 import { ANNA, BEN, OWNER, T, annaContact } from "./meeting-fixtures";
-import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
-import { searchCalendars } from "../calendar-search";
+import { BOOKING_BASE, STRANGER } from "./pass-fixtures";
 import { PASS_NOT_VALID } from "../booking-pass-service";
+import { DEFAULT_RULES } from "../booking-rules";
 import { calendarGuide } from "../calendar-guide";
-import { createDirectBookings } from "../direct-booking";
-import { createHoldBudget } from "../hold-budget";
 import { ALL_EXAMPLE_IDS } from "../../examples/config";
 
-// The hosted endpoint as Claude meets it: the MCP SDK's own HTTP client against the handler served
-// over real HTTP. Token verification is faked (the OidcAdapter has its own tests); everything past
-// it is the production path.
-
-const METADATA_URL = "https://delt.at/.well-known/oauth-protected-resource/mcp";
-const principals: Record<string, VerifiedPrincipal> = {
-  anna: { principalId: ANNA, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "anna" },
-  owner: { principalId: OWNER, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "owner" },
-  nameless: { principalId: "https://issuer.test#nameless", tenant: "public", scopes: [], iss: "https://issuer.test", sub: "nameless" },
-  stranger: { principalId: STRANGER, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "stranger" },
-};
-
-function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsUp = false) {
-  const meetings = setupPasses();
-  const deps: McpEndpointDeps = {
-    verify: async (token) => principals[token] ?? null,
-    resourceMetadataUrl: METADATA_URL,
-    service: meetings.service,
-    passes: meetings.passes,
-    calendars: meetings.calendars,
-    imports: meetings.imports,
-    calendarOf: (id) => meetings.registry.get(id),
-    searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
-    direct: createDirectBookings({
-      dt: meetings.dt,
-      registry: meetings.registry,
-      openHolds: meetings.openHolds,
-      details: meetings.details,
-      payments: { ...meetings.payments, start: async () => ({ ok: false, error: "Nobody takes cards here." }) },
-      meetings: meetings.service,
-      cancelling: meetings.cancelling,
-      notify: async (n) => void meetings.notices.push(n),
-      mail: meetings.mail,
-      holdBudget: createHoldBudget({ anybodySignsUp: () => anybodySignsUp }),
-      bookingBase: BOOKING_BASE,
-      now: () => meetings.clock.now,
-    }),
-    bookingBase: BOOKING_BASE,
-    contactFor: async (_token, principal) => (principal.sub === "anna" ? annaContact : null),
-    limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
-    ...overrides,
-  };
-  return { deps, meetings };
-}
-
-const servers: { stop: (force?: boolean) => void }[] = [];
-afterEach(() => {
-  for (const s of servers.splice(0)) s.stop(true);
-});
-
-/** Serve the handler and connect an MCP client with `token`, the way a signed-in Claude would. */
-async function connect(deps: McpEndpointDeps, token: string) {
-  const server = Bun.serve({ port: 0, fetch: (req) => handleMcpRequest(req, deps) });
-  servers.push(server);
-  const client = new Client({ name: "test", version: "0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`http://localhost:${server.port}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${token}` } },
-    })
-  );
-  return client;
-}
-
-const call = async (client: Client, name: string, args: Record<string, unknown>) => {
-  const result = await client.callTool({ name, arguments: args });
-  const content = result.content as { type: string; text: string }[];
-  return { isError: result.isError === true, body: JSON.parse(content[0]?.text ?? "null") as Record<string, unknown> };
-};
+// What the hosted endpoint answers. How it is served and who the callers are is in mcp-fixtures.ts.
 
 const post = (headers: Record<string, string> = {}) =>
   new Request("https://delt.at/mcp", {
@@ -697,6 +626,7 @@ describe("booking directly with a pass through MCP", () => {
           search_listing: null,
           booking_link: "https://delt.at/b/cal1",
           weekly_hours: {},
+          booking_rules: DEFAULT_RULES,
           created_at: expect.any(String),
         },
       ],

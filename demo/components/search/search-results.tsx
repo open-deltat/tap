@@ -99,9 +99,12 @@ export function HitCard({ hit, people }: { hit: SearchHit; people: number | null
           </div>
         ))}
       </dl>
-      {hit.moreSlots > 0 || hit.takesRequests ? (
+      {hit.moreSlots > 0 || hit.slots.some((s) => s.needsApproval) ? (
         <p className="text-[13px] text-dt-ink-3">
-          {[hit.moreSlots > 0 && `${hit.moreSlots} more free ${hit.moreSlots === 1 ? "time" : "times"}`, hit.takesRequests && "The owner confirms each booking"]
+          {[
+            hit.moreSlots > 0 && `${hit.moreSlots} more free ${hit.moreSlots === 1 ? "time" : "times"}`,
+            hit.takesRequests ? "The owner confirms each booking" : hit.slots.some((s) => s.needsApproval) && "The owner confirms what starts soon",
+          ]
             .filter(Boolean)
             .join(" · ")}
         </p>

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { restaurantPlan, screenPlan } from "../example-plans";
 import { toFloorPlanInput } from "../floor-plan-mcp";
-import { MAX_FLOOR_ITEMS, checkFloorPlan, largestParty, matchItems, mostHeldAt, overlap, readFloorPlan, tablesFor, type FloorBox, type FloorItem, type FloorPlan } from "../floor-plan";
+import { MAX_FLOOR_ITEMS, checkFloorPlan, largestParty, matchItems, overlap, readFloorPlan, tablesFor, type FloorBox, type FloorItem, type FloorPlan } from "../floor-plan";
 import { openBookableRegistry } from "../public-bookables";
 import { OWNER, tmpPath } from "./meeting-fixtures";
 
@@ -89,7 +89,7 @@ describe("which table is which after a change", () => {
 
 describe("where a party sits", () => {
   const free = (...people: number[]) => people.map((n, i) => ({ name: `T${i + 1}`, people: n }));
-  const seats = (people: number, tables: ReturnType<typeof free>, onPlan = 40) => tablesFor(people, tables, onPlan)?.map((t) => t.name) ?? null;
+  const seats = (people: number, tables: ReturnType<typeof free>, most = 10) => tablesFor(people, tables, most)?.map((t) => t.name) ?? null;
 
   test.each([
     ["the smallest that is large enough", 3, free(10, 4, 2, 4), ["T2"]],
@@ -100,18 +100,19 @@ describe("where a party sits", () => {
   ])("%s", (_, people, tables, expected) => expect(seats(people, tables)).toEqual(expected));
 
   test("a small place gives one booking two tables, so nobody is promised three", () => {
-    expect(seats(6, free(2, 2, 2), 3)).toBeNull();
-    expect(seats(4, free(2, 2, 2), 3)).toEqual(["T1", "T2"]);
+    expect(seats(6, free(2, 2, 2), 2)).toBeNull();
+    expect(seats(4, free(2, 2, 2), 2)).toEqual(["T1", "T2"]);
   });
 
   test("the largest party is exactly the largest one that finds tables", () => {
     for (let round = 0; round < 300; round += 1) {
       const onPlan = 1 + Math.floor(Math.random() * 60);
       const tables = free(...Array.from({ length: Math.floor(Math.random() * onPlan) }, () => 1 + Math.floor(Math.random() * 12)));
-      const largest = largestParty(tables, onPlan);
-      const group = tablesFor(largest, tables, onPlan);
-      expect({ tables, largest, none: tablesFor(largest + 1, tables, onPlan) }).toEqual({ tables, largest, none: null });
-      if (largest > 0) expect(new Set(group).size).toBeLessThanOrEqual(mostHeldAt(onPlan));
+      const most = 1 + Math.floor(Math.random() * 10);
+      const largest = largestParty(tables, most);
+      const group = tablesFor(largest, tables, most);
+      expect({ tables, largest, none: tablesFor(largest + 1, tables, most) }).toEqual({ tables, largest, none: null });
+      if (largest > 0) expect(new Set(group).size).toBeLessThanOrEqual(most);
       if (largest > 0) expect(group?.reduce((sum, t) => sum + t.people, 0)).toBeGreaterThanOrEqual(largest);
     }
   });

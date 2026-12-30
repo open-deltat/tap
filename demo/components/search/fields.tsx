@@ -16,7 +16,7 @@ export function Select({ className, ...props }: ComponentProps<"select">) {
     <div className="relative">
       <select
         className={cn(
-          "border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 h-11 w-full min-w-0 appearance-none truncate rounded-md border bg-transparent pr-9 pl-3 text-base shadow-xs outline-none focus-visible:ring-[3px] sm:h-9 md:text-sm dark:[&_optgroup]:bg-dt-surface dark:[&_option]:bg-dt-surface",
+          "border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:border-destructive h-11 w-full min-w-0 appearance-none truncate rounded-md border bg-transparent pr-9 pl-3 text-base shadow-xs outline-none focus-visible:ring-[3px] sm:h-9 md:text-sm dark:[&_optgroup]:bg-dt-surface dark:[&_option]:bg-dt-surface",
           className
         )}
         {...props}

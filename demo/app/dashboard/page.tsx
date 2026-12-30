@@ -32,7 +32,7 @@ export const metadata = { title: "Dashboard" };
 const priceOf = ({ priceCents, currency }: BookableRecord) => (priceCents ? `${formatMoney(priceCents, currency)} each` : "You approve each booking");
 
 async function rowOf(record: BookableRecord): Promise<CalendarRow> {
-  const inbox = record.bookingMode === "request" ? await calendarMeetingRequests(record.id) : null;
+  const inbox = record.bookingMode !== "instant" ? await calendarMeetingRequests(record.id) : null;
   return {
     id: record.id,
     name: record.name,

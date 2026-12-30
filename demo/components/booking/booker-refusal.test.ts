@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { refusalOf, signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
-import { openingDay, slotsByDay } from "./open-days";
+import { openDays, openingDay } from "./open-days";
 
 // A signed-in owner picked a time on their own calendar and got a toast saying "SIGN_IN_REQUIRED".
 // A person never sees a code: a sign-in refusal becomes a way forward in the booker, and any other
@@ -42,7 +42,9 @@ describe("signing in comes back to the same page and day", () => {
     const mon = Date.UTC(2036, 0, 7, 9);
     const tue = Date.UTC(2036, 0, 8, 9);
     const spans = [{ start: mon, end: mon + HOUR }, { start: tue, end: tue + HOUR }];
-    const byDay = slotsByDay({ week: {}, slotMinutes: 30, timezone: "Europe/Berlin" }, { spans, turnoverMinutes: 0, horizonDays: 60 }, Date.UTC(2036, 0, 5));
+    const now = Date.UTC(2036, 0, 5);
+    const opening = { from: now, until: now + 60 * 24 * HOUR, full: [] };
+    const { byDay } = openDays({ week: {}, slotMinutes: 30, timezone: "Europe/Berlin" }, { spans, turnoverMinutes: 0, opening }, now);
     expect(openingDay(byDay, "2036-01-05", "2036-01-08")).toBe("2036-01-08");
     expect(openingDay(byDay, "2036-01-05", "2036-01-09")).toBe("2036-01-07");
     expect(openingDay(byDay, "2036-01-05", null)).toBe("2036-01-07");

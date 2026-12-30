@@ -7,6 +7,7 @@ import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
 import { aboutCalendars, type MailReach } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
+import { meetingRequests } from "../lib/meeting-requests-live";
 import { openHolds } from "../lib/open-holds-live";
 import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
@@ -15,22 +16,22 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { MAX_TOGETHER } from "../lib/floor-plan";
+import { CEILINGS, type CancelRule, type Filled } from "../lib/booking-rules";
 import { holdBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
-import { slotReadStart, type Slot } from "../lib/slots";
+import { slotReadStart } from "../lib/slots";
 import { getPublicBookable } from "./public-bookables";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments, mail: guestMail };
 
 const HOUR_MS = 3_600_000;
 
-const PickedIds = z.array(z.string()).min(1).max(MAX_TOGETHER);
+const PickedIds = z.array(z.string()).min(1).max(CEILINGS.together);
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -44,22 +45,22 @@ const siteWideReleases = createRateLimiter({ limit: 3_000, windowMs: HOUR_MS });
 export type BookingResult<T> = Outcome<T>;
 
 /**
- * Free time from now to the end of the horizon open hours are written for, in one read: the booking
- * page derives both its open days and each day's slots from it. One day past the horizon, because
- * the horizon's last day is a whole day in the calendar's zone. It starts before now so that the
- * slots fall where search finds them (slotReadStart); the page drops the ones already past.
+ * Free time from now as far ahead as the visitor can book, in one read: the booking page derives both
+ * its open days and each day's slots from it. It starts before now so that the slots fall where
+ * search finds them (slotReadStart); the page drops the ones that `opening` leaves out.
  */
-export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; turnoverMinutes: number; spans: Slot[] }> {
-  if (!(await getPublicBookable(id))) return { horizonDays: service.HORIZON_DAYS, turnoverMinutes: 0, spans: [] };
+export async function getPublicOpenTime(id: string): Promise<service.OpenTime> {
+  if (!(await getPublicBookable(id))) return service.NOTHING_OPEN;
   const now = Date.now();
-  const open = await service.openTime(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
-  return { horizonDays: service.HORIZON_DAYS, ...open };
+  return service.openTime(deps, id, slotReadStart(now), now + (CEILINGS.daysAhead + 1) * 24 * HOUR_MS, await accountHere());
 }
 
 /** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */
 export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]> {
-  return (await getPublicBookable(id)) ? readPlaceDay(deps, id, day) : [];
+  return (await getPublicBookable(id)) ? readPlaceDay(deps, id, day, await accountHere()) : [];
 }
+
+const accountHere = async (): Promise<string | null> => (await getSessionPrincipal())?.principalId ?? null;
 
 /**
  * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
@@ -69,9 +70,9 @@ export async function holdPublicSlot(
   picked: readonly string[],
   start: number,
   end: number
-): Promise<Outcome<{ holdId: string; expiresAt: number; mail: MailReach }>> {
+): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
-  if (!parsed.success) return { ok: false, error: `Pick between one and ${MAX_TOGETHER}.` };
+  if (!parsed.success) return { ok: false, error: `Pick between one and ${CEILINGS.together}.` };
   const ids = parsed.data;
   const person = await getSessionPrincipal();
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
@@ -96,12 +97,12 @@ export async function holdPublicSlot(
 export type Confirmation = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };
 
 /** Book what is held at the price the visitor saw, or say what it costs now, with nothing booked, when that is more. */
-export async function commitPublicHold(id: string, holdId: string, bookedBy: string, email: string | null, seen: Price): Promise<Outcome<Confirmation>> {
+export async function commitPublicHold(id: string, holdId: string, { name, email, answers }: Filled, seen: Price): Promise<Outcome<Confirmation>> {
   const agreed = Price.safeParse(seen);
   if (!agreed.success) return { ok: false, error: "Load this page again to see the price." };
   const price = priceToAsk(deps, holdId, agreed.data);
   if (price) return { ok: true, value: { kind: "costs_more", price } };
-  const booked = await service.commitHold(deps, id, holdId, bookedBy, email, (await getSessionPrincipal())?.principalId ?? null);
+  const booked = await service.commitHold(deps, id, holdId, name, email ?? null, await accountHere(), answers);
   return booked.ok ? { ok: true, value: { kind: "booked", ...booked.value } } : booked;
 }
 

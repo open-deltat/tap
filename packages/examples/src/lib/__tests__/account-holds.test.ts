@@ -32,13 +32,13 @@ describe("whose hold it is", () => {
     const { deps, hold, held, book } = setup();
     expect(await hold("paid", 0, null)).toEqual({ ok: false, error: "SIGN_IN_REQUIRED" });
     expect(deps.state.placed).toEqual([]);
-    expect(await book("paid", await held("paid", 0, ANNA), null)).toEqual({ ok: false, error: "SIGN_IN_REQUIRED" });
+    expect(await book("paid", await held("paid", 0, ANNA), null)).toEqual({ ok: false, error: "SIGN_IN_REQUIRED", isLost: true });
   });
 
   test("someone else who knows the hold's id cannot book it, and its owner still can", async () => {
     const { deps, held, book } = setup();
     const holdId = await held("paid", 0, ANNA);
-    expect(await book("paid", holdId, BEN)).toEqual({ ok: false, error: GONE });
+    expect(await book("paid", holdId, BEN)).toEqual({ ok: false, error: GONE, isLost: true });
     expect(deps.state.bookings).toEqual([]);
     const booked = await book("paid", holdId, ANNA);
     if (!booked.ok) throw new Error(booked.error);
@@ -47,7 +47,7 @@ describe("whose hold it is", () => {
 
   test("a hold books only on the calendar it was placed on", async () => {
     const { deps, held, book } = setup();
-    expect(await book("cal1", await held("open", 0, null), ANNA)).toEqual({ ok: false, error: GONE });
+    expect(await book("cal1", await held("open", 0, null), ANNA)).toEqual({ ok: false, error: GONE, isLost: true });
     expect(deps.state.bookings).toEqual([]);
   });
 
@@ -55,7 +55,7 @@ describe("whose hold it is", () => {
     const { deps, held, book } = setup();
     const holdId = await held("open", 0, null);
     deps.registry.updateOwned("open", OWNER, { priceCents: 4000 });
-    expect(await book("open", holdId, ANNA)).toEqual({ ok: false, error: GONE });
+    expect(await book("open", holdId, ANNA)).toEqual({ ok: false, error: GONE, isLost: true });
   });
 
   test("a free calendar still takes visitors, and one who signs in halfway keeps the hold", async () => {
@@ -144,7 +144,9 @@ describe("a confirmation whose answer got lost", () => {
 
 describe("the record of open holds", () => {
   const hold = (over: Partial<OpenHold> = {}): OpenHold => ({
-    holdId: "h1", calendarId: "paid", start: T, end: at(1), expiresAt: 1_000, account: ANNA, more: [], ...over,
+    ...{ holdId: "h1", calendarId: "paid", start: T, end: at(1), expiresAt: 1_000, account: ANNA, more: [], label: "ref_1" },
+    ...{ heldAt: 0, cancel: { kind: "until", hours: 24 }, isPaying: false },
+    ...over,
   });
 
   test("survives a restart, so a deploy neither loses a hold nor resets the limit", () => {
@@ -154,7 +156,16 @@ describe("the record of open holds", () => {
     before.open(hold({ holdId: "h2" }));
     const after = openOpenHolds(path, { now: () => 0 });
     expect(after.get("h1")).toEqual(hold());
-    expect(after.open(hold({ holdId: "h3" }))).toEqual({ ok: false, why: "holds", freeAt: 1_000 });
+    expect(after.open(hold({ holdId: "h3" }))).toEqual({ ok: false, why: "site", freeAt: 1_000 });
+  });
+
+  test("a hold from before the rules asks for nothing it did not ask then", async () => {
+    const path = tmpPath(`open_holds_${crypto.randomUUID()}`);
+    const { label: _label, heldAt: _heldAt, cancel: _cancel, more: _more, isPaying: _isPaying, ...older } = hold();
+    await Bun.write(path, JSON.stringify({ rows: [older, hold({ holdId: "h2", cancel: { kind: "never" } })] }));
+    const holds = openOpenHolds(path, { now: () => 0 });
+    expect(holds.get("h1")).toEqual({ ...older, more: [], label: expect.stringMatching(/^ref_/), heldAt: 0, cancel: { kind: "always" }, isPaying: false });
+    expect(holds.get("h2")?.cancel).toEqual({ kind: "never" });
   });
 
   test("forgets a hold the moment it runs out", () => {
@@ -164,8 +175,9 @@ describe("the record of open holds", () => {
     holds.open(hold({ holdId: "h2", expiresAt: 2_000 }));
     clock.now = 1_000;
     expect(holds.get("h1")).toBeUndefined();
-    expect(holds.open(hold({ holdId: "h3", expiresAt: 3_000 }))).toMatchObject({ ok: true, mine: [{ holdId: "h3" }, { holdId: "h2" }] });
-    expect(holds.open(hold({ holdId: "h4", expiresAt: 3_000 }))).toEqual({ ok: false, why: "holds", freeAt: 2_000 });
+    expect(holds.open(hold({ holdId: "h3", expiresAt: 3_000 }))).toEqual({ ok: true });
+    expect(holds.on(["paid"]).map((h) => h.holdId)).toEqual(["h2", "h3"]);
+    expect(holds.open(hold({ holdId: "h4", expiresAt: 3_000 }))).toEqual({ ok: false, why: "site", freeAt: 2_000 });
   });
 
   test("a damaged file starts empty: open holds must be placed again, none is handed to the wrong person", async () => {

@@ -232,7 +232,8 @@ export function fakeDeltaT() {
 /** One calendar, "cal1", owned by OWNER, in the given booking mode, with a service over it. */
 export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?: string } = {}) {
   const clock = { now: NOW };
-  const registry = openBookableRegistry(tmpPath(`registry_${crypto.randomUUID()}`));
+  const registryPath = tmpPath(`registry_${crypto.randomUUID()}`);
+  const registry = openBookableRegistry(registryPath);
   registry.register({ id: "cal1", name: "Simon's week", slotMinutes: 30, timezone: "Europe/Berlin", owner: OWNER });
   registry.updateOwned("cal1", OWNER, { bookingMode: opts.mode ?? "request" });
   const paths = { requests: tmpPath(`requests_${crypto.randomUUID()}`), details: tmpPath(`details_${crypto.randomUUID()}`) };
@@ -255,11 +256,14 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
     site: "https://tap.test",
     now: () => clock.now,
   });
+  const now = () => clock.now;
+  const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`), { now });
   const service = createMeetingService({
     dt,
     registry,
     store,
     details,
+    openHolds,
     mail,
     notify: async (n) => {
       notices.push(n);
@@ -269,10 +273,9 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   });
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
-  const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
-  const stillTaken = createStillTaken({ dt, details, registry, now: () => clock.now });
-  const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, details, stillTaken, now: () => clock.now });
-  return { registry, store, paths, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, stillTaken, cancelling, payments: noPayments };
+  const stillTaken = createStillTaken({ dt, details, registry, now });
+  const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, details, stillTaken, now });
+  return { registry, registryPath, store, requests: store, paths, service, state, notices, mail, mailed, clock, now, dt, ask, details, openHolds, stillTaken, cancelling, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */

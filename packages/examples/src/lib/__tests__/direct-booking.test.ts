@@ -15,6 +15,7 @@ function setup(bookingBase: string | null = "https://tap.test") {
     dt: f.dt,
     registry: f.registry,
     openHolds: f.openHolds,
+    requests: f.requests,
     details: f.details,
     payments,
     meetings: f.service,

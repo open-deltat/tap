@@ -4,12 +4,14 @@ import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import type { Price } from "@open-deltat/examples/lib/agreed-price";
+import type { Asked, CancelRule, Refusal } from "@open-deltat/examples/lib/booking-rules";
 import type { MailReach } from "@open-deltat/examples/lib/guest-mail";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
 import type { Slot } from "./slots";
 import type { Confirmed } from "./booked-next";
+import { useGuestForm } from "./guest-form";
 import type { Prefill } from "./prefill";
 import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
@@ -25,6 +27,8 @@ export interface Wanted extends Slot {
 export interface Held extends Wanted {
   readonly holdId: string;
   readonly expiresAt: number;
+  /** Until when they will be able to cancel it by themselves. */
+  readonly cancel: CancelRule;
   /** Who a confirmation can go to. */
   readonly mail: MailReach;
   /** The price this visitor saw first, when the owner has raised it since. */
@@ -37,12 +41,15 @@ const secondsUntil = (at: number): number => Math.max(0, Math.ceil((at - Date.no
 
 export function useHold({
   pageId,
+  asked,
   prefill,
   reload,
   onBooked,
 }: {
   /** The calendar the page shows. A hold is noted under it, and giving one back works with any of the page's ids. */
   pageId: string;
+  /** What the calendar asks of whoever books. */
+  asked: Asked;
   prefill: Prefill;
   /** Read what is free again. */
   reload: () => Promise<void>;
@@ -54,13 +61,11 @@ export function useHold({
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
   /** Seconds left on the current hold, so the visitor can see their time running out. Only of use while there is one. */
   const [secondsLeft, setSecondsLeft] = useState(0);
-  const [name, setName] = useState(prefill.name);
-  /** Optional. Kept app-side for the owner (booking-details), never in deltat, never shown publicly. */
-  const [email, setEmail] = useState(prefill.email);
-  const resetForm = useCallback(() => {
-    setName(prefill.name);
-    setEmail(prefill.email);
-  }, [prefill.name, prefill.email]);
+  /**
+   * Who books and what they answer. Kept app-side for the owner (booking-details), never in deltat, never
+   * shown publicly. It stays when a hold ends or another time is picked, and starts over once it is booked.
+   */
+  const form = useGuestForm(asked, prefill);
   const [pending, start] = useTransition();
 
   // The hold that still owes a release, in a ref rather than state so the teardown listener and the
@@ -118,14 +123,13 @@ export function useHold({
       if (remaining === 0) {
         dropHold();
         setHeld(null);
-        resetForm();
         toast.info("That hold expired. Pick a time again.");
         void refresh();
       }
     };
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [held, dropHold, refresh, resetForm]);
+  }, [held, dropHold, refresh]);
 
   // A hold this tab placed before a reload or a crash. The teardown beacon below usually got there
   // first and release is idempotent, so this costs a round trip in the common case and is the only
@@ -190,60 +194,14 @@ export function useHold({
         void refresh();
         return;
       }
-      const { holdId, expiresAt, mail } = result.value;
+      const { holdId, expiresAt, cancel, mail } = result.value;
       void giveBack();
       // Recorded before the render, so a teardown one tick later already finds it.
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
       setSecondsLeft(secondsUntil(expiresAt));
-      setHeld({ ...wanted, holdId, expiresAt, mail, before: null });
-    });
-  };
-
-  const confirm = () => {
-    if (!held) return;
-    start(async () => {
-      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null, held.price);
-      if (!result.ok) {
-        const refused = refusalOf(result.error);
-        toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
-        return;
-      }
-      if (result.value.kind === "costs_more") {
-        // Still held. The form asks again with the new price, and the rest of the page learns it too.
-        setHeld({ ...held, price: result.value.price, before: held.before ?? held.price });
-        router.refresh();
-        return;
-      }
-      // Drop, never release: committing spends the hold id, so anything that swept it later would
-      // be a round trip that can only fail.
-      dropHold();
-      setHeld(null);
-      resetForm();
-      onBooked({ ...held, ...result.value, email: email.trim() });
-      void refresh();
-    });
-  };
-
-  /** Pay for the held time: with the saved card, at the price shown here, or on Stripe's page, which shows its own. */
-  const pay = (withSavedCard: boolean) => {
-    if (!held) return;
-    start(async () => {
-      const result = await startPayment(held.ids[0], held.holdId, name.trim(), email.trim() || null, withSavedCard ? held.price : null).catch(
-        () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
-      );
-      if (!result.ok) {
-        const refused = refusalOf(result.error);
-        toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
-        return;
-      }
-      // Leaving this page gives a held time back, and this one has to outlive it.
-      dropHold();
-      paying.current = true;
-      // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
-      window.history.replaceState(null, "", `/b/${held.ids[0]}/payment/${held.holdId}`);
-      window.location.assign(result.value.url);
+      setHeld({ ...wanted, holdId, expiresAt, cancel, mail, before: null });
     });
   };
 
@@ -257,8 +215,65 @@ export function useHold({
     }
     setHeld(null);
     setSignInFor(null);
-    resetForm();
   };
 
-  return { held, signInFor, secondsLeft, pending, lettingGo, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
+  /** At the fields when it is about them, else as a message. What they typed stays, also for another time. */
+  const showRefusal = (refusal: Refusal) => {
+    form.refused(refusal);
+    if (refusal.fields) return;
+    const refused = refusalOf(refusal.error);
+    toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+    if (!refusal.isLost) return;
+    letGo();
+    // The owner may have changed how this calendar books, and picking again would meet the same refusal.
+    router.refresh();
+  };
+
+  const confirm = () => {
+    const filled = held && form.check();
+    if (!filled) return;
+    start(async () => {
+      const result = await commitPublicHold(held.ids[0], held.holdId, filled, held.price);
+      if (!result.ok) {
+        showRefusal(result);
+        return;
+      }
+      if (result.value.kind === "costs_more") {
+        // Still held. The form asks again with the new price, and the rest of the page learns it too.
+        setHeld({ ...held, price: result.value.price, before: held.before ?? held.price });
+        router.refresh();
+        return;
+      }
+      // Drop, never release: committing spends the hold id, so anything that swept it later would
+      // be a round trip that can only fail.
+      dropHold();
+      setHeld(null);
+      form.reset();
+      onBooked({ ...held, ...result.value, email: filled.email ?? "" });
+      void refresh();
+    });
+  };
+
+  /** Pay for the held time: with the saved card, at the price shown here, or on Stripe's page, which shows its own. */
+  const pay = (withSavedCard: boolean) => {
+    const filled = held && form.check();
+    if (!filled) return;
+    start(async () => {
+      const result = await startPayment(held.ids[0], held.holdId, filled, withSavedCard ? held.price : null).catch(
+        () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
+      );
+      if (!result.ok) {
+        showRefusal(result);
+        return;
+      }
+      // Leaving this page gives a held time back, and this one has to outlive it.
+      dropHold();
+      paying.current = true;
+      // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
+      window.history.replaceState(null, "", `/b/${held.ids[0]}/payment/${held.holdId}`);
+      window.location.assign(result.value.url);
+    });
+  };
+
+  return { held, signInFor, secondsLeft, pending, lettingGo, form, refresh, pick, confirm, pay, letGo };
 }

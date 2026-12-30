@@ -6,6 +6,7 @@ import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { myImports } from "@open-deltat/examples/actions/my-imports";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { whyNobodyCanBook } from "@open-deltat/examples/lib/booking-rules";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
@@ -22,8 +23,7 @@ import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
 import { liveBookings } from "@/components/dashboard/live-booking";
 import { LiveSchedule } from "@/components/dashboard/live-schedule";
 import { ShareLinks } from "@/components/dashboard/share-links";
-import { BookingAccess } from "@/components/dashboard/booking-access";
-import { BookingMode } from "@/components/dashboard/booking-mode";
+import { BookingRulesForm } from "@/components/dashboard/booking-rules-form";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
@@ -47,14 +47,15 @@ export default async function ManageCalendarPage({
   const time = Date.parse(String(at));
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, holds, closed } = result.value;
+  const { record, turnoverMinutes, holds, closed } = result.value;
+  const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, Date.now());
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
-  const showRequests = record.bookingMode === "request" || requests.length > 0;
+  const showRequests = record.bookingMode !== "instant" || requests.length > 0;
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
@@ -107,8 +108,11 @@ export default async function ManageCalendarPage({
 
       {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
 
+      {/* Above the tabs, because the rules are under one of them and the hours under another. */}
+      {nobodyCanBook ? <p className="max-w-xl text-sm text-pretty text-destructive">{nobodyCanBook}</p> : null}
+
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" ? "requests" : "bookings")}>
+      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings")}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -179,14 +183,11 @@ export default async function ManageCalendarPage({
           />
         </TabsContent>
 
-        <TabsContent value="settings" className="flex flex-col gap-6 pt-2">
-          <div className="flex flex-col gap-2">
-            <h3 className="text-sm font-medium">How visitors book</h3>
-            <BookingMode id={id} initial={record.bookingMode} />
-          </div>
-          <div className="flex flex-col gap-2 border-t pt-6">
-            <h3 className="text-sm font-medium">Who can book</h3>
-            <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
+        {/* Kept like the plan, so that half-written questions are not lost. */}
+        <TabsContent value="settings" forceMount className="flex flex-col gap-6 pt-2 data-[state=inactive]:hidden">
+          <div className="flex flex-col gap-5">
+            <h2 className="text-lg font-semibold tracking-tight">Booking rules</h2>
+            <BookingRulesForm record={record} turnoverMinutes={turnoverMinutes} />
           </div>
           {record.example ? (
             <div id="search" className="flex scroll-mt-20 flex-col gap-3 border-t pt-6">
@@ -211,7 +212,7 @@ export default async function ManageCalendarPage({
           ) : seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
-              <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
+              <CardPayments calendarId={id} state={seller} price={price} mode={record.bookingMode} />
             </div>
           )}
           {cameFrom?.open ? (

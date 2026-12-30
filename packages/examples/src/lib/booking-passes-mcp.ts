@@ -2,8 +2,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseInstant } from "@open-deltat/client";
 import type { AvailabilitySlot } from "@open-deltat/client";
+import { AnswersInput, YourEmail, askedView, cancelView, emailOf, refusalView } from "./asking-mcp";
 import { HOLD_TTL_MS, type Outcome } from "./bookable-service";
-import { describeInstant, describeSpan } from "./meeting-request-service";
+import { describeInstant, describeSpan } from "./describe-time";
 import {
   DEFAULT_PASS_MINUTES,
   MAX_LENGTHS_PER_PASS,
@@ -57,6 +58,7 @@ function describeScope(scope: PassScope) {
     bookings_left: scope.usesLeft,
     pass_expires_at: iso(scope.expiresAt),
     pass_expires: describeInstant(scope.expiresAt, zone),
+    asks_for: askedView(scope.asked),
   };
 }
 
@@ -103,11 +105,11 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
     {
       title: "Create a booking pass",
       description:
-        `Use this when you own a calendar and want someone's agent to book a time on it directly, without sending a meeting request. It returns a booking pass (a code starting dtp_) exactly once and never again: send it to that person yourself, however you like (Δt never sends it). The first agent whose hold succeeds claims it; nobody else can use it after that. It allows bookings only inside the window [from, to): one continuous window; the whole meeting must fit inside it. For two separate mornings, make two passes. It allows only the lengths you allow, for \`uses\` bookings (default 1, at most ${MAX_PASS_USES}), and stops working after expires_in_minutes (default ${DEFAULT_PASS_MINUTES}; short is normal for a one-off, at most 7 days). Revoke it any time with revoke_booking_pass.`,
+        `Use this when you own a calendar and want someone's agent to book a time on it directly, without sending a meeting request. It returns a booking pass (a code starting dtp_) exactly once and never again: send it to that person yourself, however you like (Δt never sends it). The first agent whose hold succeeds claims it; nobody else can use it after that. It allows bookings only inside the window [from, to): one continuous window; the whole meeting must fit inside it. For two separate mornings, make two passes. It allows only the lengths you allow, for \`uses\` bookings (default 1, at most ${MAX_PASS_USES}), and stops working after expires_in_minutes (default ${DEFAULT_PASS_MINUTES}; short is normal for a one-off, at most 7 days). A pass is your yes in advance: your approval, how short before the start people can book, and your limits per person, day and week do not stop it. Your questions, a required email and until when guests can cancel still apply. Revoke it any time with revoke_booking_pass.`,
       inputSchema: {
         calendar_id: z.string().max(64).describe("The calendar's id; list_my_calendars shows yours"),
         from: Instant.describe("Start of the window the booking must fall in (RFC 3339 with an offset)"),
-        to: Instant.describe("End of the window (RFC 3339 with an offset); within the next 60 days"),
+        to: Instant.describe("End of the window (RFC 3339 with an offset); no further ahead than the calendar can be booked"),
         lengths_minutes: z
           .array(z.number().int().min(MIN_LENGTH_MINUTES).max(MAX_LENGTH_MINUTES))
           .min(1)
@@ -186,7 +188,7 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
     {
       title: "Find times a pass can book",
       description:
-        `Use this first when someone gave you a booking pass (a code starting dtp_): it lists the free windows on that calendar inside what the pass allows, the meeting lengths it allows, and how many bookings it has left. Then call hold_with_pass, then book_with_pass. Free now does not mean yours until it is held. A pass that is wrong, expired, used up, revoked or claimed by another agent gets the one answer "${PASS_NOT_VALID}"`,
+        `Use this first when someone gave you a booking pass (a code starting dtp_): it lists the free windows on that calendar inside what the pass allows, the meeting lengths it allows, how many bookings it has left, and under asks_for what the person has to tell to book. Then call hold_with_pass, then book_with_pass. Free now does not mean yours until it is held. A pass that is wrong, expired, used up, revoked or claimed by another agent gets the one answer "${PASS_NOT_VALID}"`,
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         pass: Pass,
@@ -233,7 +235,7 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
         name: async () => (await caller.contact())?.name ?? null,
       });
       if (!held.ok) return refused(held.error);
-      const { scope, holdId, end, expiresAt } = held.value;
+      const { scope, holdId, end, expiresAt, cancel } = held.value;
       const zone = scope.calendar.timezone;
       return ok({
         hold_id: holdId,
@@ -242,6 +244,8 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
         when: describeSpan(held.value.start, end, zone),
         hold_expires_at: iso(expiresAt),
         hold_expires: describeInstant(expiresAt, zone),
+        cancelling: cancelView(cancel),
+        asks_for: askedView(scope.asked),
         booked: false,
         next: "Held, not booked. Call book_with_pass with this hold_id before the hold expires.",
       });
@@ -253,20 +257,23 @@ export function registerBookingPassTools(server: McpServer, passes: BookingPassS
     {
       title: "Book a held time with a pass",
       description:
-        "Use this to book a time you held with hold_with_pass: pass the same booking pass and the hold_id. This books it on the owner's calendar under your name and spends one of the pass's bookings; when none are left the pass stops working and its other holds are given back. Only holds made with this same pass can be booked. If the hold expired first, nothing is booked and the pass still works: hold the time again.",
+        "Use this to book a time you held with hold_with_pass: pass the same booking pass and the hold_id. This books it on the owner's calendar under your name and spends one of the pass's bookings; when none are left the pass stops working and its other holds are given back. Only holds made with this same pass can be booked. If the calendar has questions (asks_for), ask the person and pass their answers; a refusal names each one that is missing, books nothing and spends nothing. If the hold expired first, nothing is booked and the pass still works: hold the time again.",
       inputSchema: {
         pass: Pass,
         hold_id: z.string().max(64),
         name: z.string().max(60).optional().describe("Pass `name` as your human gave it, at most 60 characters; otherwise your sign-in name is used. Shown to the owner"),
         note: z.string().max(500).optional().describe("What the meeting is about, for the owner; at most 500 characters"),
+        answers: AnswersInput.optional(),
+        your_email: YourEmail,
       },
     },
-    async ({ pass, hold_id, name, note }) => {
+    async ({ pass, hold_id, name, note, answers, your_email }) => {
       const typed = name?.trim();
-      const bookedBy = typed || (await caller.contact())?.name;
+      const contact = await caller.contact();
+      const bookedBy = typed || contact?.name;
       if (!bookedBy) return refused("Your sign-in shared no name. Ask the person for their name and pass it as name.");
-      const booked = await passes.book({ token: pass, caller: caller.principalId, holdId: hold_id, bookedBy, note: note ?? null });
-      if (!booked.ok) return refused(booked.error);
+      const booked = await passes.book({ token: pass, caller: caller.principalId, holdId: hold_id, bookedBy, email: emailOf(contact, your_email), answers, note: note ?? null });
+      if (!booked.ok) return refusalView(booked);
       const { scope, bookingId, start, end, usesLeft } = booked.value;
       return ok({
         booked: true,

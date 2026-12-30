@@ -9,12 +9,17 @@
  * A raw newline, an ANSI escape, or a right-to-left override lets one field impersonate the output
  * around it. Deleting them would weld neighbouring words together and hide that anything was
  * removed; a space keeps the text readable and the tampering visible.
+ *
+ * Some letters and symbols show nothing either: Hangul fillers, variation selectors, a braille cell
+ * without dots. Inside a text they belong to it (a red heart is a black one with a selector). A text
+ * made of nothing else is empty.
  */
 export function collapseDisplayText(raw: string): string {
-  return raw
+  const text = raw
     .replace(/[\p{Cc}\p{Cf}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+  return /^[\p{Default_Ignorable_Code_Point}\u2800\s]*$/u.test(text) ? "" : text;
 }
 
 /** Collapse, then insist the result is a usable one-line label. Throws with a message meant for the person typing. */

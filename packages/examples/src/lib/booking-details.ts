@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { StoredAnswers, type Answer } from "./booking-questions";
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 import { listFile, type StoreFile } from "./move-files";
 import { storedRows } from "./stored-rows";
 
 /**
- * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
+ * Who booked: account, name, email, note and what they answered to the owner's questions, kept by the app against the kernel's booking id.
  *
  * deltat is a timeline database and holds time only (NOT-02, GAP-02). A booking's kernel label is an
  * opaque reference (`opaqueRef`), never a person's name, so the WAL holds nothing to erase. These
@@ -16,10 +18,10 @@ import { storedRows } from "./stored-rows";
  *   own row, and writes this one before it says that the time is booked (purchase-service.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent
- *   has the address too (`GuestMail.erase`, guest-mail.ts), and an old calendar that is not switched
- *   over yet has the entries that were not copied (`Imports.erase`, import/imports.ts, which also
- *   finds a name); erase it there as well.
+ *   Meeting requests keep the requester's contact and answers in their own store (`MeetingRequestStore.erase`),
+ *   a message that waits to be sent has the address too (`GuestMail.erase`, guest-mail.ts), and an old
+ *   calendar that is not switched over yet has the entries that were not copied (`Imports.erase`,
+ *   import/imports.ts, which also finds a name); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -61,6 +63,10 @@ export interface BookingDetails {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
+  /** What they answered to the owner's questions. Absent on bookings from before there were any, and none is none. */
+  readonly answers?: readonly Answer[];
+  /** Until when they can cancel it, as it was shown when they booked. Absent is until it starts. */
+  readonly cancel?: CancelRule;
   readonly source: BookingSource;
   readonly createdAt: number;
   /**
@@ -71,8 +77,16 @@ export interface BookingDetails {
   readonly oldEntry?: OldEntry;
 }
 
-/** At rest: rows written before bookings had an account lack the field, and read as null. */
-type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
+/** At rest: rows written before bookings had an account lack the field, and read as null. The rest is read on load. */
+type StoredDetails = Omit<BookingDetails, "account" | "answers" | "cancel"> & { readonly account?: string | null; readonly answers?: unknown; readonly cancel?: unknown };
+
+/** Whatever the two hold, the booking they belong to is kept. */
+const readDetails = (d: StoredDetails, canonicalAccount: (account: string) => string): BookingDetails => ({
+  ...d,
+  account: d.account ? canonicalAccount(d.account) : null,
+  answers: d.answers === undefined ? undefined : StoredAnswers.parse(d.answers),
+  cancel: StoredCancelRule.safeParse(d.cancel).data,
+});
 
 export interface BookingDetailsStore {
   /** All of these or none, so nobody has half of what was booked or copied in one go. Throws DetailsFull where there is no room. */
@@ -130,6 +144,8 @@ export interface Who {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
+  /** Their words, for the calendar's owner and themselves only. */
+  readonly answers: readonly Answer[];
   /** Read from an old kernel label, written before names left the kernel. */
   readonly legacy: boolean;
   /** No message goes to this address about a cancel (BookingDetails). */
@@ -138,9 +154,9 @@ export interface Who {
 
 /** Who booked, for the owner: the details row, else a legacy name in the label, else nobody known. */
 export function whoBooked(booking: { label: string | null }, details: BookingDetails | undefined): Who | null {
-  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false, guestUntold: details.guestUntold ?? false };
+  if (details) return { name: details.name, email: details.email, note: details.note, answers: details.answers ?? [], legacy: false, guestUntold: details.guestUntold ?? false };
   const label = booking.label?.trim();
-  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true, guestUntold: false } : null;
+  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, answers: [], legacy: true, guestUntold: false } : null;
 }
 
 /** A kernel booking as an authorized reader sees it: its time, and who booked it. The label stays behind. */
@@ -198,7 +214,7 @@ export async function oldEntriesWithWho(
     if (!oldEntry) return [];
     const { start, end, label, lacks } = oldEntry;
     const pieces = bookings.filter((b) => b.resourceId === calendarId && b.label === label).map((b) => b.id);
-    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
+    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, answers: [], legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
   });
 }
 
@@ -248,7 +264,7 @@ export function openBookingDetailsStore(
 ): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
   const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
-  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ? canonicalAccount(row.account) : null } : null));
+  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? readDetails(row, canonicalAccount) : null));
 
   return {
     async put(...details) {
@@ -283,7 +299,7 @@ export function openBookingDetailsStore(
         const email = emailIn(row);
         return typeof email === "string" && sameEmail(email, match.email);
       });
-      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...row, account: row.account ?? null, name: "Text deleted", email: null, note: null }] as const] : []));
+      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...readDetails(row, canonicalAccount), name: "Text deleted", email: null, note: null, answers: undefined }] as const] : []));
       const keptIds = new Set(kept.map(([id]) => id));
       rows.change(kept, theirs.map(([id]) => id).filter((id) => !keptIds.has(id)));
       return theirs.length;
