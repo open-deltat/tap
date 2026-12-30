@@ -1,9 +1,13 @@
+import { stillSignedIn } from "./accounts-live";
 import { authConfig, mcpAudience, mcpVerifier } from "./auth-config";
 import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
 import { imports } from "./import/imports-live";
 import { searchAs } from "./calendar-search-live";
+import { directBookings } from "./direct-booking-live";
+import { keepAddress } from "./guest-mail";
+import { guestMail } from "./guest-mail-live";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { fetchVerifiedContact } from "./userinfo";
@@ -25,7 +29,7 @@ function buildDeps(): McpEndpointDeps | null {
   return {
     // One person, one id, whichever of the provider's issuers signed the token: an MCP client's token
     // and the site's session come from different WorkOS issuers for the same user (auth-config.ts).
-    verify: mcpVerifier(config, mcpAudience()),
+    verify: stillSignedIn(mcpVerifier(config, mcpAudience())),
     resourceMetadataUrl: `${publicBaseUrl}${METADATA_PATH}`,
     service: meetings,
     passes: bookingPasses,
@@ -33,11 +37,15 @@ function buildDeps(): McpEndpointDeps | null {
     imports,
     calendarOf: (id) => publicRegistry.get(id),
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+    direct: directBookings,
     bookingBase: publicBaseUrl,
-    contactFor: (token, principal) =>
-      principal.sub
-        ? fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub })
-        : Promise.resolve(null),
+    contactFor: async (token, principal) => {
+      if (!principal.sub) return null;
+      const contact = await fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub });
+      // So that what this agent books is confirmed to them in full (guest-mail.ts).
+      keepAddress(guestMail, principal.principalId, contact);
+      return contact;
+    },
     // A signed-in agent may be chatty; this bounds a runaway one, not a person.
     limiter: createRateLimiter({ limit: 600, windowMs: 3_600_000 }),
   };
@@ -58,6 +66,7 @@ export function liveMcpDeps(): McpEndpointDeps {
       imports,
       calendarOf: () => undefined,
       searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+      direct: directBookings,
       bookingBase: null,
       contactFor: async () => null,
       limiter: createRateLimiter({ limit: 0, windowMs: 1 }),

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Sql } from "postgres";
 import { Bookings } from "../bookings.js";
 import { Holds } from "../holds.js";
+import { Resources } from "../resources.js";
 
 // A caller that stores an id before it sends a write can find out afterwards whether the write
 // happened, even when the answer never arrived. These pin that the caller's id is the one on the wire.
@@ -67,6 +68,13 @@ describe("holds", () => {
     expect(calls).toEqual([{ query: "SELECT * FROM holds WHERE id = ?", params: ["h1"] }]);
     expect(await new Holds(stubSql().sql).find("gone")).toBeNull();
   });
+});
+
+test("a resource is made under the caller's id, or one made here", async () => {
+  const { sql, calls } = stubSql();
+  expect(await new Resources(sql).create({ id: "my-room", name: "Room" })).toMatchObject({ id: "my-room" });
+  expect(calls[0].params[0]).toBe("my-room");
+  expect((await new Resources(sql).create({ name: "Room" })).id).toMatch(ULID);
 });
 
 describe("bookings", () => {

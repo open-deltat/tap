@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
-import { commitHold, holdSlot, listSlots, releaseHold } from "../src/lib/bookable-service";
+import { commitHold, holdSlot, openTime, releaseHold } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { MAX_RESULTS, searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
 import { kmBetween } from "../src/lib/geo-grid";
+import { noGuestNotes } from "../src/lib/guest-mail";
 import { KIND_NAMES, kindMatches } from "../src/lib/listings";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
@@ -57,8 +58,8 @@ function site() {
   const dt = connect();
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments };
-  const calendars = createMyCalendars({ dt, registry, details: booking.details, payments: noPayments, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
+  const calendars = createMyCalendars({ ...booking, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const create = async (name: string) =>
     must(await calendars.create(OWNER, { name, timezone: "Europe/Berlin", slotMinutes: 60, week: { 0: allDay, 1: allDay, 2: allDay, 3: allDay, 4: allDay, 5: allDay, 6: allDay } })).id;
@@ -127,7 +128,7 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const court = await create("Court");
     must(await calendars.setListing(OWNER, court, COURT));
     const now = Date.now();
-    const page = sliceIntoSlots(await listSlots(booking, court, slotReadStart(now), now + 61 * DAY), HOUR, now).map((s) => s.start);
+    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY)).spans, HOUR, now).map((s) => s.start);
     const [hit] = (await search()).hits;
     expect(hit?.slots.map((s) => s.start)).toEqual(page.slice(0, hit?.slots.length));
     expect(new Date(page[0] ?? 0).getUTCMinutes()).toBe(0);

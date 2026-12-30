@@ -3,10 +3,11 @@ import { z } from "zod";
 import { dateRangeInZone } from "../examples/builder/schedule";
 import { HORIZON_DAYS, type Outcome } from "./bookable-service";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
-import type { FloorItem } from "./floor-plan";
-import { freeAtEach, isPlace, timesBetween, turnoverMs } from "./place-times";
+import { tablesFor, type FloorItem } from "./floor-plan";
+import { freeTime, type Shape } from "./free-time";
+import { freeAtEach, isPlace, shapesOf, timesOf } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
-import { sliceIntoSlots, slotReadStart, type Slot } from "./slots";
+import { slotReadStart, type Slot } from "./slots";
 
 // "What, where, how far, when": the calendars their owners listed for search that are near a point,
 // of the asked kind and price, with the times that are free right now. The registry says where things
@@ -46,7 +47,7 @@ export const SearchInput = z
     kind: z.enum(KIND_FILTERS, `Pick a kind from the list: ${KIND_FILTERS.join(", ")}.`).nullable(),
     /** The most one slot may cost, in the calendar's own currency. 0 finds only what is free; null, any price. */
     maxPriceCents: z.number("The price is a number.").int("The price is in whole cents.").min(0, "A price is 0 or more.").max(100_000_000, "That price is too high.").nullable(),
-    /** How many people one table or seat has to be for. Calendars without a plan do not say, so they stay in. */
+    /** How many people there has to be room for (`tablesFor`, floor-plan.ts). Calendars without a plan do not say, so they stay in. */
     people: z.number("The people are a whole number.").int("The people are a whole number.").min(1, "Search for at least one person.").max(1_000, "That is too many people.").nullable().default(null),
     /** The first day. null: today, where the calendar is. */
     day: z.iso.date("A day is written YYYY-MM-DD.").nullable(),
@@ -62,9 +63,17 @@ export type SearchQuery = z.infer<typeof SearchInput>;
 /** A table or seat, with its own booking page at /b/<id>. */
 export type Spot = Pick<FloorItem, "id" | "name" | "people"> & { readonly priceCents: number | null };
 
+/**
+ * What is free then for the people asked about: `each` of so many tables or seats is large enough, the
+ * smallest named first; or none is, but these `together` are, and one booking takes them all.
+ */
+export type FreeSpots =
+  | { readonly kind: "each"; readonly free: number; readonly first: readonly Spot[] }
+  | { readonly kind: "together"; readonly spots: readonly Spot[] };
+
 export interface FreeSlot extends Slot {
-  /** On a calendar with a plan: which fitting tables or seats are free then. Null where the calendar itself is booked. */
-  readonly spots: { readonly free: number; readonly first: readonly Spot[] } | null;
+  /** On a calendar with a plan. Null where the calendar itself is booked. */
+  readonly spots: FreeSpots | null;
 }
 
 export interface SearchHit {
@@ -76,7 +85,7 @@ export interface SearchHit {
   readonly km: number;
   readonly timezone: string;
   readonly slotMinutes: number;
-  /** Per slot, the lowest where tables or seats cost different amounts; null is free of charge. */
+  /** Per slot and per table or seat, the lowest where they cost different amounts; null is free of charge. */
   readonly priceCents: number | null;
   /** Some of its fitting tables or seats cost more than that. */
   readonly pricesDiffer: boolean;
@@ -103,7 +112,7 @@ export interface SearchDeps {
 }
 
 /** The asked hours on the asked days, in a calendar's own time zone. */
-function windowsIn(timeZone: string, query: SearchQuery, now: number): Slot[] {
+export function windowsIn(timeZone: string, query: SearchQuery, now: number): Slot[] {
   const first = query.day ?? dateRangeInZone(now, timeZone, 0).fromDate;
   const last = new Date(Date.parse(first) + (query.days - 1) * DAY_MS).toISOString().slice(0, 10);
   return expandRecurrence({ daysOfWeek: EVERY_DAY, startTime: query.from, endTime: query.to, fromDate: first, toDate: last, timeZone });
@@ -120,24 +129,24 @@ function inReach(query: SearchQuery, now: number): Outcome<null> {
   return { ok: true, value: null };
 }
 
-/** A calendar near enough, with the tables or seats on it that fit the question. `spots` is null without a plan. */
+/** A calendar near enough, with the tables or seats on it that fit the price, smallest first. `spots` is null without a plan. */
 interface Candidate extends ListedNear {
   readonly spots: readonly Spot[] | null;
 }
 
 const idsOf = ({ record, spots }: Candidate): string[] => [record.id, ...(spots ?? []).map((s) => s.id)];
 
-/** The calendar as a candidate, or nothing when neither it nor any table on it fits the price and the people. */
+/** The calendar as a candidate, or nothing when it is too dear, or its tables are, or have no room for the people even when all are free. */
 function candidate(found: ListedNear, { maxPriceCents, people }: SearchQuery): Candidate[] {
   const { record } = found;
   const affordable = (cents: number | null) => maxPriceCents === null || (cents ?? 0) <= maxPriceCents;
   if (!record.floor) return affordable(record.priceCents) ? [{ ...found, spots: null }] : [];
   const spots = record.floor.items
     .map(({ id, name, people, priceCents }): Spot => ({ id, name, people, priceCents: priceCents ?? record.priceCents }))
-    .filter((s) => affordable(s.priceCents) && s.people >= (people ?? 1))
+    .filter((s) => affordable(s.priceCents))
     // The smallest that fits first, so two people are not offered the table for ten.
     .sort((a, b) => a.people - b.people);
-  return spots.length > 0 ? [{ ...found, spots }] : [];
+  return tablesFor(people ?? 1, spots, record.floor.items.length) ? [{ ...found, spots }] : [];
 }
 
 /** Groups to read together, nearest first, within the budget. A calendar that does not fit any more ends it. */
@@ -165,30 +174,39 @@ interface Asked extends Candidate {
   readonly windows: readonly Slot[];
 }
 
-function freeSlots({ record, spots, windows }: Asked, free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
-  if (!isPlace(record) || !spots) return sliceIntoSlots(free[record.id] ?? [], record.slotMinutes * 60_000, now).map((s) => ({ ...s, spots: null }));
+/** `free`, smallest first, for this many people. */
+function spotsFor(people: number, free: readonly Spot[], itemsOnPlan: number): FreeSpots | null {
+  const group = tablesFor(people, free, itemsOnPlan);
+  if (!group) return null;
+  if (group.length > 1) return { kind: "together", spots: group };
+  const each = free.filter((s) => s.people >= people);
+  return { kind: "each", free: each.length, first: each.slice(0, SPOTS_PER_SLOT) };
+}
+
+function freeSlots({ record, spots, windows }: Asked, people: number, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  const times = windows.flatMap((w) => timesOf(record, shapes, free, { start: Math.max(now, w.start), end: w.end }));
+  if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null }));
   const byId = new Map(spots.map((s) => [s.id, s]));
-  const times = windows.flatMap((w) => timesBetween(record, Math.max(now, w.start), w.end));
-  return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) =>
-    ids.length === 0 ? [] : [{ ...time, spots: { free: ids.length, first: ids.slice(0, SPOTS_PER_SLOT).flatMap((id) => byId.get(id) ?? []) } }]
-  );
+  return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) => {
+    const found = spotsFor(people, ids.flatMap((id) => byId.get(id) ?? []), record.floor.items.length);
+    return found ? [{ ...time, spots: found }] : [];
+  });
 }
 
 async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
   const asked = near.map((found): Asked => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
-  const ends = asked.flatMap(({ record, windows }) => windows.map((w) => w.end + (isPlace(record) ? turnoverMs(record) : 0)));
-  const free = await deps.dt.availability.getMany({
-    resourceIds: asked.flatMap(idsOf),
-    start: slotReadStart(now),
-    end: Math.max(now, ...ends),
-  });
+  const shapes = (await Promise.all(asked.map(({ record, spots }) => shapesOf(deps.dt, record, (spots ?? []).map((s) => s.id))))).flat();
+  const end = Math.max(now, ...asked.flatMap(({ windows }) => windows.map((w) => w.end)));
+  const free = await freeTime(deps.dt, shapes, { start: slotReadStart(now), end }, now);
   return asked.flatMap((one) => {
     const { record, listing, km, windows, spots } = one;
-    const slots = freeSlots(one, free, now)
+    const slots = freeSlots(one, query.people ?? 1, shapes, free, now)
       .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
       .sort((a, b) => a.start - b.start);
     if (slots.length === 0) return [];
-    const prices = spots ? spots.map((s) => s.priceCents ?? 0) : [record.priceCents ?? 0];
+    // Of the tables these people would sit at: the ones that are large enough, or all where none is.
+    const large = spots?.filter((s) => s.people >= (query.people ?? 1)) ?? [];
+    const prices = spots ? (large.length > 0 ? large : spots).map((s) => s.priceCents ?? 0) : [record.priceCents ?? 0];
     const lowest = Math.min(...prices);
     return [
       {

@@ -5,13 +5,17 @@ import {
   PROFILE_COOKIE,
   REFRESH_COOKIE,
   SESSION_COOKIE,
+  addressFromGrant,
   authConfig,
   contactCookieValue,
   cookieSecure,
   exchangeCode,
+  principalOf,
   profileFromGrant,
   safeReturnTo,
 } from "@open-deltat/examples/lib/auth-session";
+import { keepAddress } from "@open-deltat/examples/lib/guest-mail";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { siteOrigin } from "@open-deltat/examples/lib/public-base-url";
 import { liveRefreshDeps } from "@open-deltat/examples/lib/session-refresh-live";
 import { SESSION_LIFETIME_MS, sealRefresh } from "@open-deltat/examples/lib/session-refresh";
@@ -75,7 +79,11 @@ export async function GET(req: NextRequest) {
       maxAge: Math.floor(SESSION_LIFETIME_MS / 1000),
     });
   }
-  //
+  // Where they hear about their bookings, and an owner about their guests' (guest-mail.ts).
+  if (guestMail.on) {
+    const person = await principalOf(grant.access_token).catch(() => null);
+    if (person) keepAddress(guestMail, person.principalId, addressFromGrant(grant));
+  }
   // Display-only, readable by the server-rendered nav to draw the avatar. Carries just an initial
   // and an optional picture URL, never a token or anything sensitive.
   res.cookies.set(PROFILE_COOKIE, JSON.stringify(profileFromGrant(grant)), {

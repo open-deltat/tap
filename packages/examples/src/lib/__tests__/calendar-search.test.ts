@@ -21,6 +21,7 @@ function setup() {
   const asked: { resourceIds: string[]; start: number; end: number }[] = [];
   const state = { down: false };
   const dt = {
+    resources: { find: async (id: string) => ({ id, parentId: null, name: null, capacity: 1, bufferAfter: null }) },
     availability: {
       getMany: async (q: { resourceIds: string[]; start: number; end: number }) => {
         asked.push(q);
@@ -129,6 +130,25 @@ describe("what a search finds", () => {
     const { hits } = await search();
     expect(hits[0]?.slots).toHaveLength(SLOTS_PER_RESULT);
     expect(hits[0]?.moreSlots).toBe(10 - SLOTS_PER_RESULT);
+  });
+
+  test("at a place for eight people, only while there is room for eight, at one table or several", async () => {
+    const { add, registry, free, search } = setup();
+    const [nine, eleven] = [berlin(8, 9), berlin(8, 11)];
+    add("cafe", { kind: "food/restaurant-table", free: [{ start: nine, end: eleven }] });
+    const table = (id: string, people: number, x: number) => ({ id, name: id, people, priceCents: people * 100, shape: "rect" as const, x, y: 0, width: 1, height: 1, turn: 0 });
+    const items = [table("eight", 8, 0), table("six", 6, 2), table("two", 2, 4), table("two more", 2, 6)];
+    registry.updateOwned("cafe", OWNER, { floor: { width: 20, height: 20, marks: [], items, turnoverMinutes: 0, revision: 1 } });
+    for (const { id } of items) free.set(id, [{ start: nine, end: eleven }]);
+    const found = async (people: number) => (await search({ people })).hits.map((h) => ({ from: h.priceCents, at: h.slots.map((s) => [s.start, s.spots?.kind === "together" ? s.spots.spots.map((t) => t.id) : s.spots?.free]) }));
+    expect(await found(8)).toEqual([{ from: 800, at: [[nine, 1], [nine + HOUR, 1]] }]);
+    // The table for eight goes at nine: six and two do together, and at ten it is still there.
+    free.set("eight", [{ start: nine + HOUR, end: eleven }]);
+    expect(await found(8)).toEqual([{ from: 800, at: [[nine, ["six", "two"]], [nine + HOUR, 1]] }]);
+    // One booking takes two of these four, so with the six gone as well nobody is sent there for eight.
+    free.set("six", []);
+    expect(await found(8)).toEqual([{ from: 800, at: [[nine + HOUR, 1]] }]);
+    expect(await found(15)).toEqual([]);
   });
 
   test("says when the owner answers each request", async () => {

@@ -57,6 +57,10 @@ Two bookings at the same time where only one fits: all of that time stays taken,
 
 Repeating bookings are copied for the year ahead, or until an earlier day that you pick, such as the end of your term. You see that day on the import and again when you switch over, where you can pick a later one. After it their times can be booked, so add a newer export before then. If a whole year is more than one account can bring over, Δt says which day is the last that fits.
 
+### Tables and seats on a plan
+
+An export doesn't say where a table stands or how many people it seats. So Δt draws a new plan with one table for each room in the file, all of them in rows. Put them where they really stand and set the seats afterwards, in the plan editor: the bookings stay on their tables. Bookings cannot be brought into a place that already has a plan here. Bring them over as a new one, or enter them by hand.
+
 ## Switching over
 
 Only one of the two calendars should take bookings at any time. So the copy stays closed, its booking page tells people so, and nothing opens by itself.
@@ -68,6 +72,12 @@ Only one of the two calendars should take bookings at any time. So the copy stay
 5. Say yes, and the calendar opens. If anything changed in the old one while you were looking, even one name or one end time, nothing happens and you see the new differences first.
 
 Δt never writes to the old calendar, and it forgets the link when it opens.
+
+Until then nobody can find or book the copy: it is not in the search, not shown on other sites, and assistants get no times for it.
+
+## The guests of your old calendar
+
+They never hear from Δt: not when their booking is copied, not when it moves, and not when you cancel it. They booked somewhere else, and a message from a site they don't know would only confuse them. So when you cancel a copied booking, tell the guest yourself. Δt reminds you before you press the button. Guests who book here afterwards get their emails as always.
 
 ## A newer export later
 
@@ -90,7 +100,7 @@ For a table, three things go together:
 
 Each number from 1 to `rows_in_old_table` has to be in one of the two lists. Otherwise nothing is copied, and the answer names the missing numbers.
 
-Your agent sees the names and titles of entries that are in question: what changed, what is there twice, and what could not be read. It does not get the other names. It always gets the full number and what each kind is, and pages through a long list with `show`.
+From these tools your agent gets the names and titles of entries that are in question: what changed, what is there twice, and what could not be read. The other names it gets only when it asks who booked, with `list_bookings`. It always gets the full number and what each kind is, and pages through a long list with `show`.
 
 ## Limits
 

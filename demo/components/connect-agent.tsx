@@ -1,10 +1,11 @@
+import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import { SITE } from "@/lib/seo";
 
 // How a calendar gets made: by the person's own agent, through the hosted MCP. The website only
 // brings one over from elsewhere (/dashboard/import), so this block is what stands where a create form would: on the dashboard, on
 // /new, and in the agent quickstart. One component, so the connect lines are written once.
 
-const MCP_URL = `${SITE.url}/mcp`;
+const MCP_URL = `${publicBaseUrl ?? SITE.url}/mcp`;
 
 export const EXAMPLE_ASK = "Create a calendar called Consultations, Berlin time, 30-minute slots, weekdays 9 to 5.";
 

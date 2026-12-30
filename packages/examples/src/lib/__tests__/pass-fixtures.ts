@@ -35,15 +35,19 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
       (async (n) => {
         meetings.notices.push(n);
       }),
+    mail: meetings.mail,
     now: () => meetings.clock.now,
   });
   const calendars = createMyCalendars({
     dt: meetings.dt,
     registry: meetings.registry,
-    details: meetings.details,
     bookingBase: BOOKING_BASE,
     revokePasses: (owner, calendarId) => passes.revokeAllOn(owner, calendarId),
     payments: meetings.payments,
+    meetings: meetings.service,
+    cancelling: meetings.cancelling,
+    details: meetings.details,
+    mail: meetings.mail,
     now: () => meetings.clock.now,
   });
   /** A pass on cal1 for [T, T + 4h), with the service's defaults unless overridden. */
@@ -58,9 +62,10 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     details: meetings.details,
     calendars,
     payments: meetings.payments,
+    mail: meetings.mail,
     imports: openImports(tmpPath(`imports_${crypto.randomUUID()}`)),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 3_600_000 }),
-    fetchLink: async () => ({ ok: false, error: "There is no internet in this test." }),
+    fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => meetings.clock.now,
   });
   return { ...meetings, passes, calendars, imports, store, storePath, mint };

@@ -1,0 +1,119 @@
+import { createHmac } from "node:crypto";
+import { exportJWK, generateKeyPair, importJWK } from "jose";
+import type { DeltaT } from "@open-deltat/client";
+import { z } from "zod";
+import { readJsonFile, writeJsonFile } from "./json-file";
+import { largestParty } from "./floor-plan";
+import type { Listing } from "./listings";
+import { FORMAT, FREE_DAYS, GOOD_FOR_MS, MAX_FREE_SPANS, MAX_LISTINGS, signListing, type ListingsDocument, type NetworkListing } from "./network-listing";
+import { freeTime, type Shape } from "./free-time";
+import { joined } from "./offered-times";
+import { freeAtEach, isPlace, shapesOf, timesOf } from "./place-times";
+import type { BookableRecord, BookableRegistry } from "./public-bookables";
+import { slotReadStart, type Slot } from "./slots";
+
+// This server's own listings, for other servers' searches. Only calendars whose owner put them in
+// search here and named the place's website: that is their yes to being shown elsewhere.
+
+const DAY_MS = 86_400_000;
+const READ_TOGETHER = 300;
+
+const SigningKey = z.object({ kty: z.literal("OKP"), crv: z.literal("Ed25519"), kid: z.string(), x: z.string(), d: z.string() });
+export type SigningKey = z.infer<typeof SigningKey>;
+
+/** Made when first needed, and kept: it says that today's listings and yesterday's come from the same server. */
+export async function openSigningKey(path: string): Promise<SigningKey> {
+  const stored = readJsonFile(path, SigningKey.nullable(), null);
+  if (stored) return stored;
+  const { privateKey } = await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
+  const key = SigningKey.parse({ ...(await exportJWK(privateKey)), kid: crypto.randomUUID() });
+  writeJsonFile(path, key);
+  return key;
+}
+
+export interface PublishDeps {
+  readonly dt: DeltaT;
+  readonly registry: Pick<BookableRegistry, "list" | "ownerOf">;
+  readonly key: SigningKey;
+  readonly address: string;
+  readonly name: string;
+  /** Whether people and their assistants can sign in here. */
+  readonly assistants: boolean;
+  /** Whether only its operators set up calendars here (maySetUpCalendars in accounts-live.ts). */
+  readonly operatorsOnly: boolean;
+  readonly now: () => number;
+}
+
+type Published = BookableRecord & { readonly listing: Listing & { readonly website: string } };
+const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined && !record.notOpenYet;
+
+const tablesOf = (record: BookableRecord) => (record.floor?.items ?? []).map((i) => i.id);
+
+/** `of` for every one of `all`, a few hundred at a time. */
+async function inParts<T, R>(all: readonly T[], of: (part: T[]) => Promise<R>): Promise<R[]> {
+  const done: R[] = [];
+  for (let i = 0; i < all.length; i += READ_TOGETHER) done.push(await of(all.slice(i, i + READ_TOGETHER)));
+  return done;
+}
+
+/**
+ * The times it offers that are free, as spans to cut where they begin: times that touch are one. At a
+ * place with a plan, a time counts as free while any one table is, and only times with room for equally
+ * many people are one.
+ */
+function spansOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): NetworkListing["free"] {
+  const times = timesOf(record, shapes, free, span);
+  if (!isPlace(record)) return joined(times).map(({ start, end }) => [start, end, null]);
+  const { items } = record.floor;
+  const byRoom = Map.groupBy(freeAtEach(record, times, tablesOf(record), free), (time) => largestParty(items.filter((i) => time.free.includes(i.id)), items.length));
+  return [...byRoom]
+    .flatMap(([people, same]) => (people > 0 ? joined(same).map(({ start, end }): NetworkListing["free"][number] => [start, end, people]) : []))
+    .sort(([a], [b]) => a - b);
+}
+
+export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocument> {
+  const { address, key, registry } = deps;
+  const now = deps.now();
+  const until = now + FREE_DAYS * DAY_MS;
+  const records = registry.list().filter(isPublished).slice(0, MAX_LISTINGS);
+  const shapes = (await inParts(records, (part) => Promise.all(part.map((r) => shapesOf(deps.dt, r, tablesOf(r)))))).flat(2);
+  const free: Record<string, Slot[]> = Object.assign({}, ...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
+  const signer = await importJWK(key, "EdDSA");
+  if (!(signer instanceof CryptoKey)) throw new Error("The key for listings is not a key pair.");
+  const listings = records.map((record): NetworkListing => {
+    const { listing } = record;
+    const prices = record.floor ? record.floor.items.map((i) => i.priceCents ?? record.priceCents ?? 0) : [record.priceCents ?? 0];
+    const lowest = Math.min(...prices);
+    return {
+      address,
+      id: record.id,
+      name: record.name,
+      place: listing.place,
+      kind: listing.kind,
+      lat: listing.lat,
+      lon: listing.lon,
+      timezone: record.timezone,
+      slotMinutes: record.slotMinutes,
+      priceCents: lowest || null,
+      pricesDiffer: prices.some((p) => p !== lowest),
+      currency: record.currency,
+      takesRequests: record.bookingMode === "request",
+      website: listing.website,
+      // Keyed, so that nobody can test whether an account they know of is behind it.
+      owner: createHmac("sha256", key.d).update(registry.ownerOf(record.id) ?? record.id).digest("base64url").slice(0, 22),
+      signedAt: now,
+      expires: now + GOOD_FOR_MS,
+      free: spansOf(record, shapes, free, { start: now, end: until }).slice(0, MAX_FREE_SPANS),
+    };
+  });
+  const { kty, crv, kid, x } = key;
+  return {
+    format: FORMAT,
+    address,
+    name: deps.name,
+    assistants: deps.assistants,
+    operatorsOnly: deps.operatorsOnly,
+    keys: { keys: [{ kty, crv, kid, x }] },
+    listings: await Promise.all(listings.map((l) => signListing(l, signer, kid))),
+  };
+}

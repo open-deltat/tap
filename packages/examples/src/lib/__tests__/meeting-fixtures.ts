@@ -1,12 +1,15 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { AvailabilitySlot, Booking, DeltaT } from "@open-deltat/client";
+import type { AvailabilitySlot, Booking, DeltaT, Rule } from "@open-deltat/client";
 import { openBookableRegistry } from "../public-bookables";
+import { openGuestMail } from "../guest-mail";
+import type { Mail } from "../mail-server";
 import { openMeetingRequestStore, type RequestContact } from "../meeting-requests";
 import { createMeetingService } from "../meeting-request-service";
 import type { OwnerNotice } from "../notify";
 import { openBookingDetailsStore } from "../booking-details";
+import { openCancelling } from "../cancelling";
 import { openOpenHolds } from "../open-holds";
 
 // Shared by the meeting-request tests: a calendar that takes requests, a fake deltat that records
@@ -60,6 +63,8 @@ export function fakeDeltaT() {
     resources: new Map<string, { id: string; parentId: string | null; name: string | null; capacity: number; bufferAfter: number | null }>(),
     /** Open-hour segments each resource was given by `rules.replaceOpenHours`. */
     openHours: new Map<string, { start: number; end: number }[]>(),
+    /** The rules made with `rules.create`: what is closed for once. */
+    blocked: [] as Rule[],
     /** The next `rules.replaceOpenHours` throws, as a kernel refusal would. */
     rulesFail: false,
     /** How long each `rules.replaceOpenHours` takes, one entry per call in order; it lands at the end. */
@@ -77,8 +82,8 @@ export function fakeDeltaT() {
    * next release on the connection; a read alone does not wait for it, which is exactly the trap.
    */
   const late: { apply: (() => void) | null } = { apply: null };
-  const applyCommit = (holdId: string, label: string | undefined) => {
-    const booking = { id: `booking${state.bookings.length + 1}`, label };
+  const applyCommit = (holdId: string, label: string | undefined, id = `booking${state.bookings.length + 1}`) => {
+    const booking = { id, label };
     state.bookings.push(booking);
     committed.set(holdId, booking.id);
     return booking;
@@ -96,8 +101,8 @@ export function fakeDeltaT() {
   };
   const dt = {
     resources: {
-      create: async (opts?: { parentId?: string | null; name?: string; capacity?: number; bufferAfter?: number | null }) => {
-        const id = `res${(ids.resources += 1)}`;
+      create: async (opts?: { id?: string; parentId?: string | null; name?: string; capacity?: number; bufferAfter?: number | null }) => {
+        const id = opts?.id ?? `res${(ids.resources += 1)}`;
         const resource = {
           id,
           parentId: opts?.parentId ?? null,
@@ -136,8 +141,15 @@ export function fakeDeltaT() {
         if (state.rulesFail) throw Object.assign(new Error("span is outside the parent's availability"), { code: "23514" });
         state.openHours.set(resourceId, segments);
       },
-      create: async (rules: object[]) => rules.map((rule) => ({ ...rule, id: crypto.randomUUID() })),
-      delete: async () => {},
+      get: async (resourceId: string) => state.blocked.filter((r) => r.resourceId === resourceId),
+      create: async (many: Omit<Rule, "id">[]) => {
+        const made = many.map((r, i) => ({ ...r, id: `rule${state.blocked.length + i + 1}` }));
+        state.blocked.push(...made);
+        return made;
+      },
+      delete: async (id: string) => {
+        state.blocked = state.blocked.filter((r) => r.id !== id);
+      },
     },
     availability: {
       get: async ({ start, end }: { start: number; end: number }) =>
@@ -156,19 +168,25 @@ export function fakeDeltaT() {
         state.placed.push({ id, resourceId: h.resourceId, start: h.start, end: h.end, expiresAt: h.expiresAt });
         return { id, expiresAt: h.expiresAt };
       },
+      placeMany: async (many: { id?: string; resourceId: string; start: number; end: number; expiresAt: number }[]) => Promise.all(many.map((h) => dt.holds.place(h))),
       commit: async (holdId: string, opts?: { label?: string }) => {
+        const [bookingId = ""] = (await dt.holds.commitMany([holdId], opts)).bookingIds;
+        return { bookingId, holdId };
+      },
+      commitMany: async (holdIds: string[], opts?: { label?: string; bookingIds?: string[] }) => {
         await pause();
         // A hold becomes one booking, once.
-        const used = committed.has(holdId) || state.released.includes(holdId);
+        const used = holdIds.some((id) => committed.has(id) || state.released.includes(id));
         if (state.commitFails || used) throw Object.assign(new Error("unknown hold (expired?)"), { code: "42704" });
         if (state.commitNotSent) throw connectionReset();
+        const apply = () => holdIds.map((id, i) => applyCommit(id, opts?.label, opts?.bookingIds?.[i]).id);
         if (state.commitLandsLate) {
-          late.apply = () => applyCommit(holdId, opts?.label);
+          late.apply = apply;
           throw connectionReset();
         }
-        const booking = applyCommit(holdId, opts?.label);
+        const bookingIds = apply();
         if (state.commitReplyLost) throw connectionReset();
-        return { bookingId: booking.id, holdId };
+        return { bookingIds };
       },
       release: async (holdId: string) => {
         landLateCommit();
@@ -193,8 +211,8 @@ export function fakeDeltaT() {
         state.cancelled.push(id);
         if (state.cancelFails === "reply_lost") throw connectionReset();
       },
-      getMany: async (resourceIds: string[]) =>
-        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.bookings.get(id)] as const))),
+      getMany: async (resourceIds: string[], filter?: { start?: number; end?: number }) =>
+        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.bookings.get(id, filter)] as const))),
       get: async (resourceId: string, filter?: { start?: number; end?: number }): Promise<Booking[]> => {
         readOrFail();
         const fromHolds = [...committed].flatMap(([holdId, bookingId]) => {
@@ -227,11 +245,25 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   // The registry entry's kernel twin, so a read of the calendar's resource finds it.
   state.resources.set("cal1", { id: "cal1", parentId: null, name: "Simon's week", capacity: 1, bufferAfter: null });
   const details = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => clock.now });
+  const mailed: Mail[] = [];
+  const mail = openGuestMail(tmpPath(`mail_${crypto.randomUUID()}`), {
+    server: {
+      from: "bookings@tap.test",
+      send: async (m) => {
+        mailed.push(m);
+        return "sent";
+      },
+    },
+    dt,
+    site: "https://tap.test",
+    now: () => clock.now,
+  });
   const service = createMeetingService({
     dt,
     registry,
     store,
     details,
+    mail,
     notify: async (n) => {
       notices.push(n);
     },
@@ -241,7 +273,8 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const ask = (overrides: Partial<Parameters<typeof service.request>[0]> = {}) =>
     service.request({ calendarId: "cal1", requester: ANNA, contact: annaContact, start: T, end: T + 30 * MIN, ...overrides });
   const openHolds = openOpenHolds(tmpPath(`open_holds_${crypto.randomUUID()}`));
-  return { registry, store, service, state, notices, clock, dt, ask, details, openHolds, payments: noPayments };
+  const cancelling = openCancelling(tmpPath(`cancelling_${crypto.randomUUID()}`), { dt, now: () => clock.now });
+  return { registry, store, service, state, notices, mail, mailed, clock, dt, ask, details, openHolds, cancelling, payments: noPayments };
 }
 
 /** Nobody takes card payments. purchase-service.test.ts has the ones who do. */

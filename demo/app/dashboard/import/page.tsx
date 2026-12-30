@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { whoAmI } from "@open-deltat/examples/actions/my-bookables";
-import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
+import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
+import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { AmbientBackground } from "@/components/ambient-background";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { ImportWizard } from "@/components/import/import-wizard";
@@ -10,11 +10,14 @@ import { ImportWizard } from "@/components/import/import-wizard";
 export const metadata = { title: "Bring your calendar over" };
 
 export default async function ImportPage() {
-  if (!(await whoAmI())) {
+  const person = await getSessionPrincipal();
+  if (!person) {
     if (!authEnabled()) redirect("/");
     if (!(await hasSessionCookie())) redirect("/auth/login?returnTo=/dashboard/import");
     return <SessionEnded title="Bring your calendar over" returnTo="/dashboard/import" />;
   }
+  // On somebody's own site only its owners have calendars, and they alone see the way here.
+  if (!maySetUpCalendars(person.principalId)) redirect("/dashboard");
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-10">
       <AmbientBackground />

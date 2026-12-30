@@ -3,11 +3,17 @@
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
+import { cancelling } from "../lib/cancelling-live";
+import { OWNER_MAIL, type OwnerMail, type OwnerSetting } from "../lib/guest-mail";
+import { guestMail } from "../lib/guest-mail-live";
+import { meetings } from "../lib/meetings";
 import { payments } from "../lib/payments-live";
 import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
+import * as closing from "../lib/closed-times";
+import type { ClosedTime, CloseInput } from "../lib/closed-times";
 import { setFloorPlan } from "../lib/place-service";
 import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
@@ -24,7 +30,7 @@ import { getSessionPrincipal } from "../lib/auth-session";
 // Saving availability expands a week into rules; cap it so a script cannot hammer replaceOpenHours.
 const perPrincipalSaves = createRateLimiter({ limit: 120, windowMs: 3_600_000 });
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, payments };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, payments, meetings, cancelling, mail: guestMail };
 
 async function owner(): Promise<string | null> {
   return (await getSessionPrincipal())?.principalId ?? null;
@@ -70,24 +76,48 @@ export async function setBookingMode(id: string, mode: string): Promise<Outcome<
   return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
 }
 
-/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). Taking a plan away again is only in set_floor_plan. */
+/** Close the calendar or some of its tables for once; bookings already made stay (closed-times.ts). */
+export async function closeForOnce(id: string, close: CloseInput): Promise<Outcome<{ closed: ClosedTime[]; stillBooked: number }>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to close a time." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return closing.closeForOnce(deps, { id, owner: o, close });
+}
+
+export async function openAgain(id: string, closedId: string): Promise<Outcome<null>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to open it again." };
+  return closing.openAgain(deps, { id, owner: o, closedId });
+}
+
+/** Take the plan away, so that people book the calendar itself. `revision` is the plan the owner was looking at. */
+export async function removeFloorPlan(id: string, revision: number): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change the plan." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return setFloorPlan(deps, { id, owner: o, plan: null, revision });
+}
+
+/** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). */
 export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change the plan." };
   if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  // Null would take the plan away, which removeFloorPlan does with the revision it needs.
+  if (plan === null) return { ok: false, error: "That is not a plan." };
   return setFloorPlan(deps, { id, owner: o, plan });
 }
 
 /** Let search find the calendar: what it is, the words for its place, and where that is (a city or coordinates). */
 export async function listCalendarInSearch(
   id: string,
-  input: { kind: string; place: string; where: string }
+  input: { kind: string; place: string; where: string; website: string }
 ): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
   const at = placeFrom(input.where);
   if (!at) return { ok: false, error: PLACE_NOT_KNOWN };
-  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: { kind: input.kind, place: input.place, lat: at.lat, lon: at.lon } });
+  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: { kind: input.kind, place: input.place, lat: at.lat, lon: at.lon, website: input.website } });
 }
 
 export async function removeCalendarFromSearch(id: string): Promise<Outcome<BookableRecord>> {
@@ -102,7 +132,7 @@ export async function renameCalendar(id: string, name: string): Promise<Outcome<
   return owned.renameOwnedCalendar(deps, { id, owner: o, name });
 }
 
-export async function cancelCalendarBooking(id: string, bookingId: string): Promise<Outcome<null>> {
+export async function cancelCalendarBooking(id: string, bookingId: string): Promise<Outcome<{ guestIsMailed: boolean }>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to cancel a booking." };
   return owned.cancelOwnedBooking(deps, { id, owner: o, bookingId });
@@ -119,6 +149,22 @@ export async function myBookables(): Promise<BookableRecord[]> {
   const o = await owner();
   if (!o) return [];
   return publicRegistry.listOwned(o);
+}
+
+/** How the signed-in owner hears about bookings, or null when they are signed out or this site sends no mail. */
+export async function myOwnerMail(): Promise<OwnerSetting | null> {
+  const o = await owner();
+  return o && guestMail.on ? guestMail.owners.get(o) : null;
+}
+
+export async function chooseOwnerMail(when: OwnerMail): Promise<Outcome<null>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  // An action takes whatever is posted to it.
+  if (!OWNER_MAIL.includes(when)) return { ok: false, error: "That is not one of the choices." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  guestMail.owners.choose(o, when);
+  return { ok: true, value: null };
 }
 
 /** Who is signed in, for the dashboard header. Null when signed out. */

@@ -19,8 +19,8 @@ export function RequestStatus({ status }: { status: RequestView["status"] }) {
 }
 
 /** "Sun 6 Oct, 11:00 to 11:30", in the calendar's zone. */
-export function spanLabel(start: number, end: number, timeZone: string): string {
-  const day = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", timeZone }).format(start);
-  const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone });
+export function spanLabel(start: number, end: number, timeZone: string, locale: string): string {
+  const day = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short", timeZone }).format(start);
+  const time = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone });
   return `${day}, ${time.format(start)} to ${time.format(end)}`;
 }

@@ -280,9 +280,11 @@ async function book(dt: DeltaT, items: readonly NewBooking[]): Promise<number> {
  */
 export async function applyChanges({ dt, details, now }: CopyDeps, calendarId: string, changes: readonly Change[]): Promise<{ refused: number }> {
   const createdAt = now();
-  await details.putMany(
-    changes.flatMap(({ resourceId, add, update }) =>
-      [...add, ...update.map(({ id, after }) => ({ id, said: after }))].map(({ id, said }): BookingDetails => ({ ...said, bookingId: id, calendarId: resourceId, account: null, source: "import", createdAt }))
+  await details.put(
+    ...changes.flatMap(({ resourceId, add, update }) =>
+      [...add, ...update.map(({ id, after }) => ({ id, said: after }))].map(
+        ({ id, said }): BookingDetails => ({ ...said, bookingId: id, calendarId: resourceId, account: null, source: "import", createdAt, guestUntold: true })
+      )
     )
   );
   const added = changes.flatMap((change) => {
@@ -298,7 +300,7 @@ export async function applyChanges({ dt, details, now }: CopyDeps, calendarId: s
       await dt.bookings.cancel(id);
     }
     // In one go, and by the sweep if this is cut off.
-    await details.eraseMany(changes.flatMap((c) => c.remove.map((b) => b.id)));
+    await details.erase({ bookingId: changes.flatMap((c) => c.remove.map((b) => b.id)) });
   };
   if (added.length === 0) {
     await remove();

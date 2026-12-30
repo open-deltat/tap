@@ -29,7 +29,7 @@ export default async function PaymentPage({ params }: { params: Promise<{ id: st
         purchaseId={purchase}
         calendarId={id}
         // An owner may have deleted the calendar since. The payment is still theirs to look at.
-        calendar={record ? { name: record.name, timezone: record.timezone } : null}
+        calendar={record ? { timezone: record.timezone } : null}
         initial={payment.value}
       />
     </main>

@@ -146,8 +146,8 @@ export class Holds {
 
   /** Holds for many resources in one round-trip, grouped by resource id. Every requested id is
    *  present in the result (empty array if it has none). Ids are positional ($N) params, never
-   *  spliced into the SQL. */
-  async getMany(resourceIds: string[]): Promise<Record<string, Hold[]>> {
+   *  spliced into the SQL. With a `window`, only those that overlap it, filtered as in {@link get}. */
+  async getMany(resourceIds: string[], window?: { start: number; end: number }): Promise<Record<string, Hold[]>> {
     const grouped: Record<string, Hold[]> = {};
     for (const id of resourceIds) grouped[id] = [];
     if (resourceIds.length === 0) return grouped;
@@ -155,15 +155,17 @@ export class Holds {
     const batches = await Promise.all(
       chunk(resourceIds, MAX_IN_CLAUSE_IDS).map((ids) => {
         const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
+        const overlap = window ? ` AND start < $${ids.length + 1} AND "end" > $${ids.length + 2}` : "";
         return this.sql.unsafe(
-          `SELECT * FROM holds WHERE resource_id IN (${placeholders})`,
-          [...ids]
+          `SELECT * FROM holds WHERE resource_id IN (${placeholders})${overlap}`,
+          [...ids, ...(window ? [window.end, window.start] : [])]
         );
       })
     );
     for (const rows of batches) {
       for (const row of rows) {
         const h = mapHold(row);
+        if (window && !(h.start < window.end && h.end > window.start)) continue;
         (grouped[h.resourceId] ??= []).push(h);
       }
     }

@@ -5,6 +5,7 @@ import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { myImports } from "@open-deltat/examples/actions/my-imports";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
@@ -31,7 +32,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const { id } = await params;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, bookings, holds } = result.value;
+  const { record, bookings, holds, closed } = result.value;
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
@@ -102,7 +103,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
 
         <TabsContent value="bookings" className="pt-2">
           {isPlace(record) ? (
-            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} />
+            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} initialClosed={closed} mailOn={guestMail.on} />
           ) : (
             <LiveSchedule
               calendarId={id}
@@ -110,6 +111,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               week={record.week}
               initialBookings={bookings.map(liveBooking)}
               initialHolds={holds}
+              initialClosed={closed}
+              mailOn={guestMail.on}
             />
           )}
         </TabsContent>
@@ -142,7 +145,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           </div>
           <div className="flex flex-col gap-2 border-t pt-6">
             <h3 className="text-sm font-medium">Search</h3>
-            <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} />
+            <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} open={!record.notOpenYet} />
           </div>
           {seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
@@ -166,7 +169,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               Removes the calendar and every booking on it. This cannot be undone.
               {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
             </p>
-            <DeleteCalendarButton id={id} name={record.name} />
+            <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
           </div>
         </TabsContent>
       </Tabs>

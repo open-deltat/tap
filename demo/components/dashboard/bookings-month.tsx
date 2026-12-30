@@ -11,6 +11,7 @@ import {
   type Feature,
 } from "@open-deltat/examples/components/ui/kibo-ui/calendar";
 import { dayKeyIn, keyOfPickerDate, pickerDateOf, type DayKey } from "@/components/booking/open-days";
+import { useLocale } from "@/lib/use-locale";
 
 // The month overview: every booking as an item in its day cell, Google-Calendar style. Clicking a
 // day drops into that day's timeline, so this is the "where is my month at a glance" view and the
@@ -35,9 +36,10 @@ export function BookingsMonth({
   timezone: string;
   onSelectDay: (day: DayKey) => void;
 }) {
+  const locale = useLocale();
   const time = useMemo(
-    () => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: timezone }),
-    [timezone]
+    () => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: timezone }),
+    [locale, timezone]
   );
 
   const features: Feature[] = useMemo(

@@ -1,6 +1,7 @@
 import { HORIZON_DAYS, ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { MAX_BUFFER_MINUTES, MAX_CAPACITY, MAX_CALENDARS_PER_OWNER } from "./my-calendars";
 import { DISPLAY_NAMES, DISPLAYS, NOT_YET } from "./calendar-displays";
+import { MAX_TOGETHER } from "./floor-plan";
 import { restaurantPlan, screenPlan } from "./example-plans";
 import type { ExampleId } from "../examples/config";
 import type { DaySchedule } from "../actions/schedule-window";
@@ -97,7 +98,7 @@ function restaurantGuide(): ExampleGuide {
       `The bar is a label with a row of ${restaurant.BAR.capacity} stools, each for one person.`,
     ],
     settings: `${restaurant.SEATING_MINUTES}-minute seatings, ${restaurant.TURNOVER_MINUTES} minutes to reset a table, open every day 11:00 to 22:00.`,
-    mcp_can_build: "partly",
+    mcp_can_build: "yes",
     steps: [
       create({
         name: restaurant.NAME,
@@ -107,7 +108,7 @@ function restaurantGuide(): ExampleGuide {
         floor_plan: restaurantPlan(),
       }),
     ],
-    cannot_yet: "One booking takes one table or stool: a party at the bar books its stools one by one. Closing one table for an evening is not possible yet.",
+    cannot_yet: `A party books up to ${MAX_TOGETHER} tables or stools together, never more than a quarter of the place, and picks them itself: which tables go well together cannot be set.`,
   };
 }
 
@@ -176,7 +177,7 @@ function meetGuide(): ExampleGuide {
       })
     ),
     cannot_yet:
-      "The calendars can be created, but finding the time all of them share is not a tool on the MCP yet (find_meeting_times looks at one calendar). Part-evening commitments and one-off evenings away cannot be set either.",
+      "The calendars can be created, but finding the time all of them share is not a tool on the MCP yet (find_meeting_times looks at one calendar). Evenings away are set afterwards with close_for_once.",
   };
 }
 
@@ -195,9 +196,6 @@ function hotelGuide(): ExampleGuide {
     cannot_yet: `The MCP cannot build this shape yet: a stay lasts nights, and the longest booking create_calendar offers is ${Math.max(...ALLOWED_SLOT_MINUTES)} minutes. Room types under a hotel (sub-calendars) are not available either.`,
   };
 }
-
-/** One seat per booking; everything else a seat map needs is there. */
-const ONE_SEAT_EACH = "One booking takes one seat, so friends who sit together book one after the other.";
 
 /** Every screen of the cinema: its own calendar, its own showings, the same seats. */
 const screenSteps = (screens: typeof cinema.SCREENS): GuideStep[] =>
@@ -235,7 +233,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     settings: `${availability.SLOT_MINUTES}-minute appointments, Monday to Friday 09:00 to 17:00, with ${availability.DAYS_OFF.length} whole days off.`,
     mcp_can_build: "yes",
     steps: [create({ name: availability.NAME, slot_minutes: availability.SLOT_MINUTES, weekly_hours: weeklyHours(availability.OFFICE_HOURS) })],
-    cannot_yet: "A single day off cannot be set through the MCP yet.",
+    cannot_yet: "Days off are not part of create_calendar: set them afterwards with close_for_once.",
   }),
   builder: () => ({
     example: "builder",
@@ -245,7 +243,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     settings: `${builder.SLOT_MINUTES}-minute slots, weekday hours to start with.`,
     mcp_can_build: "yes",
     steps: [create({ name: "Weekly hours", slot_minutes: builder.SLOT_MINUTES, weekly_hours: fromWeek(builder.DEFAULT_WEEK) })],
-    cannot_yet: "Changing the hours later is done on the dashboard; the MCP cannot change hours yet.",
+    cannot_yet: null,
   }),
   meet: meetGuide,
   gym: gymGuide,
@@ -302,7 +300,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     settings: `${cinema.RUNTIME}-minute showings, ${cinema.BUFFER_MINUTES} minutes to clean between them.`,
     mcp_can_build: "partly",
     steps: screenSteps(cinema.SCREENS),
-    cannot_yet: `${ONE_SEAT_EACH} The screens are calendars side by side, with no page for the whole cinema.`,
+    cannot_yet: "The screens are calendars side by side, with no page for the whole cinema.",
   }),
   live: () => ({
     example: "live",
@@ -312,7 +310,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     settings: "On the example, holds and bookings show up for everyone looking the moment they happen.",
     mcp_can_build: "partly",
     steps: screenSteps(cinema.SCREENS.slice(0, 1)),
-    cannot_yet: `The booking page of a created calendar looks again every few seconds instead. ${ONE_SEAT_EACH}`,
+    cannot_yet: "The booking page of a created calendar looks again every few seconds instead.",
   }),
 };
 
@@ -323,7 +321,7 @@ export function calendarGuide() {
     choosing: [
       "Make separate calendars when people choose which one they want (a named practitioner, a specific room), or when the things are not interchangeable.",
       `Use one calendar with capacity when the places are identical and people only need one of them: a class of 12 is capacity 12, five identical e-bikes are capacity 5 (up to ${MAX_CAPACITY}).`,
-      "Use one calendar with a floor_plan when people pick their own table, seat or spot: a restaurant is one calendar, a cinema is one per screen. Each table or seat on the plan is booked by itself, and all of them share the calendar's hours, slot length and turnover.",
+      "Use one calendar with a floor_plan when people pick their own table, seat or spot: a restaurant is one calendar, a cinema is one per screen. People book one table or seat, or several together, and all of them share the calendar's hours, slot length and turnover.",
       "The examples on delt.at also use calendars under calendars (a studio above its classes). The MCP cannot build that yet; each example below says what it builds instead.",
     ],
     turnover: `buffer_minutes keeps time free after each booking, for cleaning, resetting a table or charging (0 to ${MAX_BUFFER_MINUTES} minutes).`,
@@ -351,7 +349,7 @@ export function calendarGuide() {
       not_yet: NOT_YET,
     },
     changing_and_undoing:
-      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
+      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. close_for_once closes a day, some hours or a table without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
     limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };

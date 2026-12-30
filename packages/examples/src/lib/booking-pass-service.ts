@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { AvailabilitySlot, DeltaT } from "@open-deltat/client";
+import type { DeltaT } from "@open-deltat/client";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { RateLimiter } from "./rate-limit";
 import type { Notifier, OwnerNotice } from "./notify";
@@ -9,6 +9,10 @@ import { requireDisplayText } from "./display-text";
 import { CHANGED_BY_OWNER, HOLD_TTL_MS, HORIZON_DAYS, MAX_QUERY_WINDOW_MS, holdRefusalText, type Outcome } from "./bookable-service";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
+import { freeTimeOf } from "./free-time";
+import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
+import { covered } from "./offered-times";
+import type { Slot } from "./slots";
 import { passStatus, usesLeft, type BookingPass, type BookingPassStore, type PassAction, type PassStatus } from "./booking-passes";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 
@@ -38,6 +42,7 @@ export interface PassDeps {
   lookups: RateLimiter;
   /** Tells the owner when a pass books. Best effort: it never fails or undoes the booking. */
   notify: Notifier;
+  mail: GuestNotes;
   now?: () => number;
 }
 
@@ -151,7 +156,7 @@ export interface BookingPassService {
    * revoking none, while a booking with one of them is going through in this process.
    */
   revokeAllOn(owner: string, calendarId: string): Promise<Outcome<number>>;
-  findTimes(input: { token: string; caller: string; from?: number; to?: number }): Promise<Outcome<{ scope: PassScope; free: AvailabilitySlot[] }>>;
+  findTimes(input: { token: string; caller: string; from?: number; to?: number }): Promise<Outcome<{ scope: PassScope; free: Slot[] }>>;
   /**
    * The first hold on a pass claims it for the caller; `name` is their sign-in name, asked only then,
    * for the owner's list.
@@ -168,9 +173,6 @@ const calendarOf = (calendarId: string, record: BookableRecord | undefined): Pas
 });
 
 const liveHolds = (pass: BookingPass, at: number) => pass.holds.filter((h) => h.outcome.status === "live" && h.expiresAt > at);
-
-const covers = (slots: readonly AvailabilitySlot[], start: number, end: number) =>
-  slots.some((slot) => slot.start <= start && slot.end >= end);
 
 export function createBookingPassService(deps: PassDeps): BookingPassService {
   const now = () => deps.now?.() ?? Date.now();
@@ -408,9 +410,9 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       const start = Math.max(pass.from, from ?? pass.from, now());
       const end = Math.min(pass.to, to ?? pass.to, start + MAX_QUERY_WINDOW_MS);
       const shortest = Math.min(...pass.lengthsMinutes) * MIN;
-      const slots = end > start ? await deps.dt.availability.get({ resourceId: pass.calendarId, start, end }).catch(() => null) : [];
-      if (!slots) return refuse(pass, caller, "The calendar could not be read just now. Try again.");
-      const free = slots
+      const read = end > start ? await freeTimeOf(deps.dt, pass.calendarId, { start, end }, now()).catch(() => null) : { spans: [] };
+      if (!read) return refuse(pass, caller, "The calendar could not be read just now. Try again.");
+      const free = read.spans
         .map((s) => ({ start: Math.max(s.start, start), end: Math.min(s.end, end) }))
         .filter((s) => s.end - s.start >= shortest);
       audit(pass, caller, "find");
@@ -452,8 +454,8 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
 
       adjustPlacing(pass.id, 1);
       try {
-        const free = await deps.dt.availability.get({ resourceId: pass.calendarId, start, end }).catch(() => null);
-        if (!free || !covers(free, start, end)) return refuseAndGiveBack("That time is not free. Pick another from find_times_with_pass.");
+        const free = await freeTimeOf(deps.dt, pass.calendarId, { start, end }, now()).catch(() => null);
+        if (!covered(free?.spans, { start, end })) return refuseAndGiveBack("That time is not free. Pick another from find_times_with_pass.");
         // Ours to set, and never past the pass: a hold that outlived its pass would squat on a time
         // nobody can book with it any more.
         const expiresAt = Math.min(now() + HOLD_TTL_MS, pass.expiresAt);
@@ -495,10 +497,19 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
       // The compare-and-set: from here until the commit answers, no other booking can start on it.
       if (!deps.store.beginSpend(pass.id)) return refuse(pass, caller, BUSY);
       spendingHere.add(pass.id);
+      const { calendarId } = pass;
+      const { start, end } = hold;
+      const label = opaqueRef();
+      const message = deps.mail.begin({
+        ...{ kind: "booked", label, start, end, ...aboutCalendars(deps.registry, [calendarId]) },
+        guest: null,
+        owner: tellOwner(deps.registry.ownerOf(calendarId), { account: caller, name: name.value, email: null }),
+      });
       // commit-outcome.ts decides what the commit did, lost replies included; `unknown` keeps the pass spending.
-      const outcome = await commitAndConfirm(deps.dt, { resourceId: pass.calendarId, holdId, start: hold.start, end: hold.end, label: opaqueRef() }).finally(() =>
-        spendingHere.delete(pass.id)
-      );
+      const outcome = await commitAndConfirm(deps.dt, { resourceId: calendarId, holdId, start, end, label }).finally(() => {
+        spendingHere.delete(pass.id);
+        message.done();
+      });
       if (outcome.kind === "unknown") {
         // The safe direction: the pass stays `spending`, so it books nothing more; the owner can revoke it.
         return refuse(pass, caller, COULD_NOT_CONFIRM);

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { $ZodObject } from "zod/v4/core";
 import { parseInstant } from "@open-deltat/client";
 import type { MeetingService } from "./meeting-request-service";
 import { describeSpan, effectiveStatus } from "./meeting-request-service";
@@ -12,19 +13,25 @@ import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
 import type { ImportService } from "./import/import-service";
 import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
+import type { DirectBookings } from "./direct-booking";
+import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
+import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
 
-// The hosted MCP surface: the caller's own calendars, meeting requests and booking passes, nothing
-// else. Deliberately not the full deltat MCP server, which runs with a tenant's password and can
-// cancel any booking in it; exposing that to everyone who can sign in would hand the whole public
-// tenant to strangers. Every tool here acts as the verified caller, and the services decide what that
-// caller may do: anyone signed in may create their own calendars, look and ask, only a calendar's
-// owner may answer, and booking directly takes a pass the owner handed out (booking-passes-mcp.ts).
+// The hosted MCP surface: the caller's own calendars and bookings, meeting requests and booking
+// passes, nothing else. Deliberately not the full deltat MCP server, which runs with a tenant's
+// password and can cancel any booking in it; exposing that to everyone who can sign in would hand the
+// whole public tenant to strangers. Every tool here acts as the verified caller, and the services
+// decide what that caller may do: anyone signed in may create their own calendars, look and ask, and
+// book where the booking page would let them (direct-booking-mcp.ts); only a calendar's owner may
+// answer, and booking past the owner's approval takes a pass they handed out (booking-passes-mcp.ts).
 
-export const MEETINGS_MCP_VERSION = "0.4.0";
+export const MEETINGS_MCP_VERSION = "0.6.0";
 
 export interface MeetingsCaller {
   /** `iss#sub`, verified by the endpoint before this server is built. */
   readonly principalId: string;
+  /** Where the request came from, to count holds by (`addressOf`, address-block.ts). */
+  readonly address: string;
   /** The caller's name and email from the identity provider, fetched once, on first use. */
   readonly contact: () => Promise<RequestContact | null>;
 }
@@ -63,6 +70,19 @@ function describeRequest(request: MeetingRequest, timeZone: string, withContact:
   };
 }
 
+/**
+ * Every tool registered after this refuses a field it does not know. Zod would drop it without a word,
+ * and a misspelled `tables_or_seats` then closes everything. An object inside a field says so itself.
+ */
+function refuseUnknownFields(server: McpServer): void {
+  const register: McpServer["registerTool"] = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) => {
+    const tool = register(name, config, handler);
+    if (tool.inputSchema instanceof $ZodObject) tool.inputSchema = z.strictObject(tool.inputSchema._zod.def.shape);
+    return tool;
+  };
+}
+
 /** What the tools need to know about a calendar to phrase times and default a meeting's length. */
 export type CalendarLookup = (calendarId: string) => { timezone: string; slotMinutes: number } | undefined;
 
@@ -73,25 +93,30 @@ export function createMeetingsMcpServer(
   passes: BookingPassService,
   calendars: MyCalendarsService,
   search: CalendarSearch,
+  direct: DirectBookings,
+  imports: ImportService,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
-  bookingBase: string | null,
-  imports: ImportService
+  bookingBase: string | null
 ): McpServer {
   const zoneOf = (calendarId: string) => calendarOf(calendarId)?.timezone ?? "UTC";
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
+  refuseUnknownFields(server);
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {
     const memo: { value: Promise<RequestContact | null> | null } = { value: null };
     return () => (memo.value ??= caller.contact());
   })();
-  registerCalendarTools(server, calendars, { principalId: caller.principalId, contact: contactOnce });
-  registerBookingPassTools(server, passes, { principalId: caller.principalId, contact: contactOnce });
+  const askedOnce: MeetingsCaller = { ...caller, contact: contactOnce };
+  registerCalendarTools(server, calendars, askedOnce);
+  registerBookingPassTools(server, passes, askedOnce);
   registerSearchTool(server, search, bookingBase);
-  registerImportTools(server, imports, caller, bookingBase);
+  registerImportTools(server, imports, askedOnce, bookingBase);
+  registerDirectBookingTools(server, direct, askedOnce);
+  registerOwnerBookingTools(server, calendars, caller.principalId);
 
   server.registerTool(
     "find_meeting_times",
@@ -173,7 +198,7 @@ export function createMeetingsMcpServer(
     {
       title: "My meeting requests",
       description:
-        "Use this to see what happened to the meetings you asked for: each request with its status (pending, approved, declined, unavailable when the time was taken before the owner approved, withdrawn, cancelled when the requester cancelled it after it was booked, expired when the time came first, or unconfirmed when the owner approved but the booking could not be confirmed; ask the owner). Approved means booked.",
+        "Use this to see what happened to the meetings you asked for: each request with its status (pending, approved, declined, unavailable when the time was taken before the owner approved, withdrawn, cancelled when you or the owner cancelled it after it was booked, expired when the time came first, or unconfirmed when the owner approved but the booking could not be confirmed; ask the owner). Approved means booked.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: { calendar_id: z.string().max(64).optional() },
     },

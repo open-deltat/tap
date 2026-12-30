@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { z } from "zod";
+import { readJsonFile, writeJsonFile } from "../json-file";
 import { LABEL_KINDS } from "./source";
 import { ChoicesSchema } from "./understand";
 
@@ -53,25 +52,11 @@ export interface Imports {
   delete(id: string): void;
 }
 
-function load(path: string): ImportRecord[] {
-  if (!existsSync(path)) return [];
-  const rows = z.object({ rows: z.array(z.unknown()) }).parse(JSON.parse(readFileSync(path, "utf-8"))).rows;
-  return rows.flatMap((row) => {
-    const parsed = ImportRecord.safeParse(row);
-    if (!parsed.success) console.error("an import could not be read and is left out");
-    return parsed.success ? [parsed.data] : [];
-  });
-}
+const Stored = z.object({ rows: z.array(ImportRecord) });
 
 export function openImports(path: string): Imports {
-  const rows = new Map(load(path).map((r) => [r.id, r]));
-  // Sibling then rename, so a crash mid-write cannot truncate the file.
-  const flush = (): void => {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ rows: [...rows.values()] }));
-    renameSync(tmp, path);
-  };
+  const rows = new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, r]));
+  const flush = () => writeJsonFile(path, { rows: [...rows.values()] });
   return {
     list: () => [...rows.values()],
     get: (id) => rows.get(id),

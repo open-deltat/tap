@@ -8,6 +8,7 @@ import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables"
 import { AppointmentsView } from "@/components/booking/appointments-view";
 import { NotOpenYet } from "@/components/booking/not-open-yet";
 import { PlaceView } from "@/components/booking/place-view";
+import { SeenElsewhere } from "@/components/booking/seen-elsewhere";
 
 // Calendars made by people's agents are never indexed. Their titles are user-supplied text on our
 // domain, so indexing them would make creating calendars worth abusing for links rather than for
@@ -22,8 +23,9 @@ const VIEWS: Record<Display, (props: { record: BookableRecord }) => Promise<Reac
   appointments: AppointmentsView,
 };
 
-export default async function BookablePage({ params }: { params: Promise<{ id: string }> }) {
+export default async function BookablePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ seen?: string }> }) {
   const { id } = await params;
+  const { seen } = await searchParams;
   const record = await getPublicBookable(id);
   if (!record) notFound();
   // The link of one table or seat opens the whole place, with that one picked out.
@@ -32,5 +34,10 @@ export default async function BookablePage({ params }: { params: Promise<{ id: s
   if (notOpenYet) return <NotOpenYet name={name} />;
   if (isPlace(place)) return <PlaceView place={place} pickedId={record.partOf === null ? null : record.id} />;
   const View = VIEWS[record.display];
-  return <View record={record} />;
+  return (
+    <>
+      <SeenElsewhere seen={seen} priceCents={record.priceCents} currency={record.currency} />
+      <View record={record} />
+    </>
+  );
 }

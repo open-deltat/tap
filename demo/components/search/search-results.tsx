@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
-import type { SearchHit, SearchQuery } from "@open-deltat/examples/lib/calendar-search";
+import type { FreeSpots, SearchHit, SearchQuery } from "@open-deltat/examples/lib/calendar-search";
 import { searchAs } from "@open-deltat/examples/lib/calendar-search-live";
 import { callerIp } from "@open-deltat/examples/lib/caller";
 import { kindLabel } from "@open-deltat/examples/lib/listings";
@@ -8,6 +8,7 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { bookingHref } from "@/components/booking/booker-refusal";
 import { dayKeyIn } from "@/components/booking/open-days";
 import { formatPrice } from "@/components/booking/price";
+import { ElsewhereCard } from "@/components/search/elsewhere-card";
 import { widerSearches, type SearchForm } from "@/components/search/search-request";
 
 const CARD_LIST = "overflow-hidden rounded-3xl border border-dt-line bg-dt-surface shadow-dt-surface";
@@ -22,20 +23,25 @@ export async function SearchResults({ form, near, query }: { form: SearchForm; n
       </p>
     );
   }
-  const { hits, farther } = found.value;
-  if (hits.length === 0) return <NothingFree form={form} near={near} farther={farther} />;
+  const { hits, farther, elsewhere } = found.value;
+  const count = hits.length + elsewhere.length;
+  if (count === 0) return <NothingFree form={form} near={near} farther={farther} />;
+  const cards = [
+    ...hits.map((hit) => ({ key: hit.id, km: hit.km, card: <HitCard hit={hit} people={query.people} /> })),
+    ...elsewhere.map((hit) => ({ key: hit.bookingLink, km: hit.km, card: <ElsewhereCard hit={hit} /> })),
+  ].sort((a, b) => a.km - b.km);
   return (
     <section className="flex flex-col gap-4">
       <div role="status">
         <h2 className="text-lg font-semibold tracking-[-0.01em] text-dt-ink">
-          {hits.length} {hits.length === 1 ? "calendar" : "calendars"} with free times near {near}
+          {count} {count === 1 ? "calendar" : "calendars"} with free times near {near}
         </h2>
         <p className="text-sm text-dt-ink-3">Nearest first. Times are local to each place.</p>
       </div>
       <ul className={CARD_LIST}>
-        {hits.map((hit, i) => (
-          <li key={hit.id} className={i > 0 ? "border-t border-dt-line" : undefined}>
-            <HitCard hit={hit} people={query.people} />
+        {cards.map(({ key, card }, i) => (
+          <li key={key} className={i > 0 ? "border-t border-dt-line" : undefined}>
+            {card}
           </li>
         ))}
       </ul>
@@ -47,6 +53,10 @@ export async function SearchResults({ form, near, query }: { form: SearchForm; n
     </section>
   );
 }
+
+/** Seats of one booking need not be side by side, so nothing here says they are. */
+const countOf = (spots: FreeSpots) =>
+  spots.kind === "each" ? `${spots.free} free` : spots.spots.every((s) => s.people === 1) ? `${spots.spots.length} single places` : `at ${spots.spots.length} tables`;
 
 function HitCard({ hit, people }: { hit: SearchHit; people: number | null }) {
   const clock = new Intl.DateTimeFormat("en-GB", { timeZone: hit.timezone, hour: "2-digit", minute: "2-digit" });
@@ -85,7 +95,7 @@ function HitCard({ hit, people }: { hit: SearchHit; people: number | null }) {
         {days.map(([key, slots]) => (
           <div key={key} className="flex gap-3">
             <dt className="w-20 shrink-0 text-dt-ink-3">{date.format(slots[0]?.start)}</dt>
-            <dd className="text-dt-ink-2">{slots.map((slot) => `${clock.format(slot.start)}${slot.spots ? ` (${slot.spots.free} free)` : ""}`).join(", ")}</dd>
+            <dd className="text-dt-ink-2">{slots.map((slot) => `${clock.format(slot.start)}${slot.spots ? ` (${countOf(slot.spots)})` : ""}`).join(", ")}</dd>
           </div>
         ))}
       </dl>

@@ -2,6 +2,13 @@
 
 All notable changes to `@open-deltat/client` are documented here.
 
+## Unreleased
+
+### Added
+- **`resources.create({ id })`**: the caller's own id for the resource, as holds and bookings already
+  take one. Write the id down first, and a create whose answer never arrived can be looked up or
+  deleted.
+
 ## [0.4.0] - Unreleased
 
 Works against deltat 0.3.0. The fields marked deltat#42 below need a kernel with that change; on an

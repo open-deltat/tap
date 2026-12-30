@@ -16,6 +16,10 @@ TAP is the Time Allocation Protocol, an open standard for scheduling, booking, a
 
 This repo is TAP in practice: its typed TypeScript SDK (`@open-deltat/client`) and a set of demo apps (seat maps, calendars, capacity pools, recurring schedules, and hold-to-book flows with live updates). The SDK points at [deltat](https://github.com/open-deltat/deltat), the database built to speak TAP, which treats availability as collision detection on the Unix-time number line. The protocol does not depend on it: any backend that implements TAP can be talked to the same way.
 
+## Run your own booking site
+
+`self-host/setup.sh` sets up a whole site on your own server: sign-in, calendars, bookings, https and backups, with no account anywhere. The guide is [Your own booking site](https://delt.at/docs/self-host), and [The network](https://delt.at/docs/network) says how places on one server are found from others.
+
 ## Install
 
 ```bash

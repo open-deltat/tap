@@ -13,14 +13,24 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
-import { NOT_OPEN_YET, commitHold, holdSlot } from "../src/lib/bookable-service";
+import { NOT_OPEN_YET, commitHold, holdSlot, holdTogether } from "../src/lib/bookable-service";
 import { DetailsFull, openBookingDetailsStore } from "../src/lib/booking-details";
+import { searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
+import { openCancelling } from "../src/lib/cancelling";
+import { createDirectBookings } from "../src/lib/direct-booking";
+import { noGuestMail, type GuestMail, type GuestNote } from "../src/lib/guest-mail";
+import { createHoldBudget } from "../src/lib/hold-budget";
 import { createImportService, type ImportDeps, type Look, type Source } from "../src/lib/import/import-service";
 import { openImports } from "../src/lib/import/imports";
 import { MAX_BOOKINGS, type Choices, type Listed } from "../src/lib/import/understand";
 import type { Read } from "../src/lib/import/source";
 import { notCopied } from "../src/lib/import/unsure";
+import { createMeetingService } from "../src/lib/meeting-request-service";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { createMyCalendars } from "../src/lib/my-calendars";
+import { listMyBookings } from "../src/lib/my-bookings";
+import { listingsDocument, openSigningKey } from "../src/lib/network-publish";
+import type { PublicFetch } from "../src/lib/public-fetch";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, deleteOwnedCalendar, getOwnedCalendar, rollOpenHours, saveAvailability, setOwnedCalendarShape } from "../src/lib/owned-calendar-service";
 import { openBookableRegistry, resourceIdsOf } from "../src/lib/public-bookables";
@@ -107,9 +117,27 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
   const files = { registry: file("registry"), details: file("details"), imports: file("imports") };
   const registry = openBookableRegistry(files.registry);
   const details = openBookingDetailsStore(files.details);
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments };
-  const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
-  const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, imports: openImports(files.imports), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchLink: link, now };
+  /** Every message somebody would have got, had there been a mail server. */
+  const mailed: GuestNote[] = [];
+  const mail: GuestMail = {
+    ...noGuestMail,
+    on: true,
+    begin(note) {
+      if (note.guest || note.owner) mailed.push(note);
+      return { willSend: note.guest !== null, done: () => {} };
+    },
+  };
+  const notify = async () => {};
+  const cancelling = openCancelling(file("cancelling"), { dt });
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments, mail };
+  const meetings = createMeetingService({ dt, registry, store: openMeetingRequestStore(file("requests"), { now }), details, notify, mail, now });
+  const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, meetings, details, mail, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
+  const fetchPublic: PublicFetch = async (address) => {
+    const answer = await link(address);
+    return answer.ok ? { ok: true, url: new URL(address), body: answer.value } : { ok: false, why: "down" };
+  };
+  const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, mail, imports: openImports(files.imports), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
+  const direct = createDirectBookings({ ...booking, payments: { ...noPayments, start: async () => ({ ok: false, error: "nothing is paid here" }) }, meetings, cancelling, notify, holdBudget: createHoldBudget({ anybodySignsUp: () => false }), bookingBase: null, now });
   const service = createImportService(deps);
   /** Look, and say yes to what was seen. */
   const agree = async (id: string, look: Look, owner = OWNER) => {
@@ -136,7 +164,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     return held.ok ? commitHold(booking, id, held.value.holdId, "Walk-in", null, `https://issuer.test#${person}`) : held;
   };
   const booked = async (id: string) => (await dt.bookings.get(id)).sort((a, b) => a.start - b.start || a.end - b.end);
-  return { dt, registry, details, deps, service, agree, copyOf, bringFrom, bring, again, hold, book, booked, booking, files, calendars, mine: { dt, registry, details, payments: noPayments, now } };
+  return { dt, registry, details, deps, service, agree, copyOf, bringFrom, bring, again, hold, book, booked, booking, files, calendars, direct, mailed, mine: { dt, registry, details, payments: noPayments, cancelling, meetings, mail, now } };
 }
 
 /** Times people booked, enough of them to show the opening hours. */
@@ -572,7 +600,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     test("one that no longer answers keeps it closed and says why, unless the owner says nothing changed", async () => {
       const { s, old, made, view } = await setUp();
       old.answer = { ok: false, error: "That link does not open." };
-      expect(refusal(await s.service.look(OWNER, made.id, READ_IT))).toBe("That link does not open.");
+      expect(refusal(await s.service.look(OWNER, made.id, READ_IT))).toContain("Nothing answered at that link");
       expect(view().open).toBe(false);
       const { difference, import: opened } = await s.agree(made.id, NOTHING_CHANGED);
       expect([difference.from, opened.open]).toEqual(["copy", true]);
@@ -740,7 +768,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
 
   test("no room left for so many: the owner hears that, and nothing is left behind", async () => {
     const s = site();
-    const full = spyOn(s.details, "putMany").mockRejectedValue(new DetailsFull("full"));
+    const full = spyOn(s.details, "put").mockRejectedValue(new DetailsFull("full"));
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     expect(refusal(await s.bring(tenDays()))).toContain("no room");
     full.mockRestore();
@@ -759,6 +787,121 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports) }).cleanUp();
     expect(registry.list().map((r) => [r.id, r.notOpenYet])).toEqual([[the(whole.calendars[0]).id, "old calendar"]]);
     expect(await s.dt.resources.find(half.id)).toBeNull();
+  });
+
+  test.each(["before", "after"])("the site dies while deltat makes a calendar, %s it is made: the next start finds it and removes it", async (when) => {
+    const s = site();
+    const real = s.dt.resources.create.bind(s.dt.resources);
+    const reached = Promise.withResolvers<void>();
+    // The answer never comes: nothing after this line ever runs, as when the process is gone.
+    const create = spyOn(s.dt.resources, "create").mockImplementation(async (opts) => {
+      if (when === "after") await real(opts);
+      reached.resolve();
+      return new Promise(() => {});
+    });
+    // An owner of its own: this one waits for ever, and everything else they do waits behind it.
+    void s.copyOf(fromIcs(tenDays()), {}, `https://issuer.test#cut-off-${when}`);
+    await reached.promise;
+    create.mockRestore();
+    expect(await s.dt.resources.get()).toHaveLength(when === "after" ? 1 : 0);
+
+    const registry = openBookableRegistry(s.files.registry);
+    expect(registry.list().map((r) => r.notOpenYet)).toEqual(["loading"]);
+    await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports) }).cleanUp();
+    expect([registry.list(), await s.dt.resources.get()]).toEqual([[], []]);
+  });
+
+  test.each(["never got there", "answered too late"])("deltat %s: no calendar is left behind", async (how) => {
+    const s = site();
+    const real = s.dt.resources.create.bind(s.dt.resources);
+    const create = spyOn(s.dt.resources, "create").mockImplementation(async (opts) => {
+      if (how === "answered too late") await real(opts);
+      throw new Error("connection lost");
+    });
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    expect((await s.copyOf(fromIcs(tenDays()))).ok).toBe(false);
+    create.mockRestore();
+    quiet.mockRestore();
+    expect([s.registry.list(), await s.dt.resources.get()]).toEqual([[], []]);
+  });
+});
+
+describe.skipIf(!enabled)("closed to everybody until it is switched on, and then not", () => {
+  const LISTED = { kind: "sport/tennis-court", place: "Cologne", lat: 50.94, lon: 6.96, website: "studio.example" };
+  const AROUND: SearchQuery = { lat: 50.94, lon: 6.96, km: 5, kind: null, maxPriceCents: null, people: null, day: new Date(at(0, 0)).toISOString().slice(0, 10), days: 1, from: "00:00", to: "24:00" };
+  const anna = { account: "https://issuer.test#anna", address: "192.0.2.1" };
+
+  test.each([
+    ["the search", async (s: ReturnType<typeof site>, id: string) => must(await searchCalendars({ dt: s.dt, registry: s.registry, now: Date.now }, AROUND)).hits.some((h) => h.id === id)],
+    [
+      "what other servers are told",
+      async (s: ReturnType<typeof site>) => {
+        const key = await openSigningKey(join(scratchDir, `key-${randomUUID()}.json`));
+        return (await listingsDocument({ dt: s.dt, registry: s.registry, key, address: "https://here.example", name: "Here", assistants: true, operatorsOnly: true, now: Date.now })).listings.length === 1;
+      },
+    ],
+    ["the times an assistant is given", async (s: ReturnType<typeof site>, id: string) => (await s.direct.free(id, new Date(at(0, 0)).toISOString().slice(0, 10))).ok],
+    ["an assistant's hold", async (s: ReturnType<typeof site>, id: string) => (await s.direct.hold(anna, { calendarId: id, names: [], start: at(0, 13), agreedCents: null })).ok],
+  ])("%s", async (_name, isThere) => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY, slotMinutes: 60 })).import;
+    const id = the(made.calendars[0]).id;
+    must(await s.calendars.setListing(OWNER, id, LISTED));
+    expect(await isThere(s, id)).toBe(false);
+    await s.agree(made.id, NOTHING_CHANGED);
+    expect(await isThere(s, id)).toBe(true);
+  });
+
+  test("a hold on several tables in one go, also together with something that is open", async () => {
+    const s = site();
+    const rooms = fromIcs(["Room 1", "Room 2"].map((r, i): Old => ({ uid: r, start: at(0, 9), end: at(0, 10), title: `Class ${i}`, rooms: [r] })));
+    const made = must(await s.copyOf(rooms, { week: EVERY_DAY, slotMinutes: 60, splitBy: "room", as: "tables" })).import;
+    const tables = resourceIdsOf(the(s.registry.get(the(made.calendars[0]).id))).slice(1);
+    expect(tables).toHaveLength(2);
+    const both = () => holdTogether(s.booking, tables, at(0, 13), at(0, 14), anna.account);
+    expect(refusal(await both())).toBe(NOT_OPEN_YET);
+    expect(Object.values(await s.dt.holds.getMany(tables)).flat()).toEqual([]);
+    await s.agree(made.id, NOTHING_CHANGED);
+    must(await both());
+  });
+});
+
+describe.skipIf(!enabled)("the guests of the old calendar", () => {
+  const guests = () => Array.from({ length: 4 }, (_, d): Old => ({ uid: `g${d}`, start: at(d, 9), end: at(d, 10), title: "Lesson", guest: `Guest${d}` }));
+
+  test("hear nothing from this site, whatever is done, and the owner is told that they were not told", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(guests()), { week: EVERY_DAY, slotMinutes: 60 })).import;
+    const id = the(made.calendars[0]).id;
+    expect((await s.details.forCalendars([id])).map((d) => [d.email, d.guestUntold, d.account])).toEqual(guests().map((g) => [`${the(g.guest).toLowerCase()}@example.com`, true, null]));
+    const newer: Look = { source: fromIcs(guests().slice(1).map((g, i) => (i === 0 ? { ...g, start: at(1, 11), end: at(1, 12) } : g))), nothingChanged: false, gone: "remove", rooms: {}, until: null };
+    await s.agree(made.id, newer);
+    const [first] = await s.booked(id);
+    expect(must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: the(first).id }))).toEqual({ guestIsMailed: false, refunded: false });
+    must(await deleteOwnedCalendar(s.mine, { id, owner: OWNER }));
+
+    const other = must(await s.copyOf(fromIcs(guests()), { name: "Again" })).import;
+    must(await s.service.undo(OWNER, other.id));
+    expect(s.mailed).toEqual([]);
+  });
+
+  test("while somebody who booked here hears of it when that is cancelled", async () => {
+    const s = site();
+    const id = the(must(await s.bring(guests(), { week: EVERY_DAY, slotMinutes: 60 })).import.calendars[0]).id;
+    const anna = "https://issuer.test#anna";
+    const held = must(await holdSlot(s.booking, id, at(0, 13), at(0, 14), anna));
+    must(await commitHold(s.booking, id, held.holdId, "Anna", "anna@example.com", anna));
+    const hers = the((await s.booked(id)).find((b) => b.start === at(0, 13)));
+    s.mailed.length = 0;
+    expect(must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: hers.id })).guestIsMailed).toBe(true);
+    expect(s.mailed.map((m) => m.guest?.email)).toEqual(["anna@example.com"]);
+  });
+
+  test("a copied booking is nobody's own here, not even the owner's, and counts against nobody's holds", async () => {
+    const s = site();
+    const id = the(must(await s.bring(guests(), { week: EVERY_DAY, slotMinutes: 60 })).import.calendars[0]).id;
+    expect(must(await listMyBookings({ ...s.mine, openHolds: s.booking.openHolds }, OWNER))).toEqual([]);
+    for (const hour of [13, 14]) must(await s.hold(id, at(0, hour), at(0, hour + 1), "guest0"));
   });
 });
 

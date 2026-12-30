@@ -24,14 +24,12 @@ import { Verbs } from "@/components/landing/verbs";
 import { DeltatMark } from "@/components/deltat-mark";
 import { Faq, FAQ } from "@/components/landing/faq";
 import { SiteFooter } from "@/components/site-footer";
+import { OwnHome } from "@/components/own-site/home";
+import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { PILOT_MAILTO, ENTERPRISE_MAILTO } from "@/lib/contact";
 
-export const metadata = pageMetadata({
-  title: SITE.defaultTitle,
-  description: SITE.description,
-  path: "/",
-  absoluteTitle: true,
-});
+export const generateMetadata = () =>
+  ownSite() ? {} : pageMetadata({ title: SITE.defaultTitle, description: SITE.description, path: "/", absoluteTitle: true });
 
 type UseCase = { icon: LucideIcon; title: string; body: string; demo?: { href: string; label: string } };
 
@@ -123,6 +121,11 @@ const PLANS: readonly Plan[] = [
 ];
 
 export default function Home() {
+  const own = ownSite();
+  return own ? <OwnHome site={own} /> : <Landing />;
+}
+
+function Landing() {
   const all = enabledExamples();
   // Group bookings has its own section above the gallery, so the gallery does not repeat it.
   const meet = all.find((e) => e.id === "meet");

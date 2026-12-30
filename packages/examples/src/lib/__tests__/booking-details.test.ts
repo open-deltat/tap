@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
+import { mkdirSync, rmdirSync } from "node:fs";
+import { DetailsFull, isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
 import { tmpPath } from "./meeting-fixtures";
 
 // deltat holds time only. Who booked (name, email, note) is app data keyed by the kernel booking id,
@@ -48,6 +49,35 @@ describe("the booking-details store", () => {
     expect(await store.forCalendar("cal1")).toEqual([]);
   });
 
+  test("several rows in one put, or several ids in one erase, are one write: a disk that fails leaves all as it was", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const store = openBookingDetailsStore(path, { now: () => NOW });
+    await store.put(row(), row({ bookingId: "b2" }));
+    const both = async () => [store, openBookingDetailsStore(path)].map((s) => s.forCalendar("cal1").then((all) => all.map((d) => [d.bookingId, d.name])));
+    const before = [["b1", "Anna Example"], ["b2", "Anna Example"]];
+    // A folder where the new file is written first, so that no write can succeed.
+    mkdirSync(`${path}.tmp`);
+    await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
+    await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
+    expect(await Promise.all(await both())).toEqual([before, before]);
+    rmdirSync(`${path}.tmp`);
+    expect(await store.erase({ bookingId: ["b1", "b2", "none"] })).toBe(2);
+    expect(await Promise.all(await both())).toEqual([[], []]);
+  });
+
+  test("calendars brought over fill half the store at most, and people can still book then", async () => {
+    const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => NOW });
+    const copied = (n: number, from: number) => Array.from({ length: n }, (_, i) => row({ bookingId: `i${from + i}`, source: "import", account: null }));
+    await store.put(...copied(49_999, 0));
+    await expect(store.put(...copied(2, 49_999))).rejects.toThrow(DetailsFull);
+    expect(await store.get("i49999")).toBeUndefined();
+    await store.put(...copied(1, 49_999));
+    await store.put(row({ bookingId: "walk-in" }));
+    // Bringing one up to date adds nothing.
+    await store.put({ ...row({ bookingId: "i0", source: "import", account: null }), name: "Newer" });
+    expect((await store.get("i0"))?.name).toBe("Newer");
+  });
+
   test("the sweep drops rows whose booking the kernel no longer has, once they are past the grace period", async () => {
     const clock = { now: NOW };
     const store = openBookingDetailsStore(tmpPath(`details_${crypto.randomUUID()}`), { now: () => clock.now });
@@ -72,11 +102,11 @@ describe("who booked, as the owner reads it", () => {
   const booking = (label: string | null) => ({ id: "b1", label });
 
   test("the details row wins", () => {
-    expect(whoBooked(booking(opaqueRef()), row())).toEqual({ name: "Anna Example", email: "anna@example.com", note: null, legacy: false });
+    expect(whoBooked(booking(opaqueRef()), row())).toEqual({ name: "Anna Example", email: "anna@example.com", note: null, legacy: false, guestUntold: false });
   });
 
   test("an old booking with only a name in its label is read as a legacy name", () => {
-    expect(whoBooked(booking("Dana R."), undefined)).toEqual({ name: "Dana R.", email: null, note: null, legacy: true });
+    expect(whoBooked(booking("Dana R."), undefined)).toEqual({ name: "Dana R.", email: null, note: null, legacy: true, guestUntold: false });
   });
 
   test("an opaque label is never shown as a name, and no label is nobody", () => {

@@ -78,6 +78,18 @@ function readNotOpenYet(stored: unknown): NotOpenYet | null {
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
 export const resourceIdsOf = (record: BookableRecord): string[] => [record.id, ...(record.floor?.items ?? []).map((i) => i.id)];
 
+/** What several of these are called together: "Trattoria, Table 4, Table 5". The place is named once. */
+export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: readonly string[]): string {
+  const names = ids.flatMap((id) => {
+    const record = registry.get(id);
+    const place = record?.partOf ? registry.get(record.partOf) : undefined;
+    const item = place?.floor?.items.find((i) => i.id === id);
+    if (place && item) return [place.name, item.name];
+    return record ? [record.name] : [];
+  });
+  return [...new Set(names)].join(", ");
+}
+
 export const BOOKING_MODES = ["instant", "request"] as const;
 export type BookingMode = (typeof BOOKING_MODES)[number];
 
@@ -151,7 +163,7 @@ export interface BookableRegistry {
   list(): BookableRecord[];
   /** Every bookable a signed-in principal created, newest first. */
   listOwned(owner: string): BookableRecord[];
-  /** The calendars their owners listed for search within `km` of a point, nearest first. */
+  /** The calendars their owners listed for search within `km` of a point, nearest first, without those nobody can book on yet. */
   listedNear(center: LatLon, km: number): ListedNear[];
   /** The calendar if this principal owns it, otherwise undefined. A table or seat is managed through its calendar. */
   authorizeOwner(id: string, owner: string): BookableRecord | undefined;
@@ -380,7 +392,7 @@ export function openBookableRegistry(
       return grid.near(center, km).flatMap(({ item, km }) => {
         const stored = records.get(item.id);
         const record = stored && toPublic(stored);
-        return record?.listing ? [{ record, listing: record.listing, km }] : [];
+        return record?.listing && !record.notOpenYet ? [{ record, listing: record.listing, km }] : [];
       });
     },
 

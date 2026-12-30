@@ -1,0 +1,73 @@
+# Your own booking site: the site, the Δt that keeps the calendars, and Caddy for https.
+# Made to be started by setup.sh, which writes the .env file next to this one.
+# The guide: https://delt.at/docs/self-host
+name: booking-site
+
+x-logs: &logs
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" } # logs without an end are what usually fills a small disk
+
+services:
+  deltat:
+    # The same release as in ../docker-compose.yaml; scripts/kernel-pin.test.ts keeps them equal.
+    image: ghcr.io/open-deltat/deltat:0.5.0@sha256:211161d189b278d6a9490f8093934e955bf53f70fffd732284df43f655abdccc
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      DELTAT_PASSWORD: ${DELTAT_PASSWORD:?run setup.sh first}
+      DELTAT_BIND: 0.0.0.0
+    volumes:
+      - ./data/deltat:/data
+
+  site:
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    restart: unless-stopped
+    logging: *logs
+    # Everything in .env reaches the site, so any setting from the guide can be added there.
+    env_file: .env
+    environment:
+      DELTAT_HOST: deltat
+      DELTAT_PORT: "5433"
+      DELTAT_DB: demo
+      DELTAT_PUBLIC_DB: public
+      PORT: "3000"
+    # Only this computer. The world comes in through Caddy, or through your own https server.
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data/site:/app/demo/data
+    depends_on:
+      - deltat
+    healthcheck:
+      test: ["CMD", "bun", "-e", "process.exit((await fetch('http://127.0.0.1:3000/robots.txt')).ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  https:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    logging: *logs
+    # Gets a certificate from Let's Encrypt for the name, and renews it.
+    command: caddy reverse-proxy --from ${SITE_DOMAIN:-localhost} --to site:3000
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./data/caddy:/data
+    depends_on:
+      - site
+
+  # Not a server. backup.sh and restore.sh read and write files with it, because the files above
+  # belong to the containers' user and not to you.
+  files:
+    image: ghcr.io/open-deltat/deltat:0.5.0@sha256:211161d189b278d6a9490f8093934e955bf53f70fffd732284df43f655abdccc
+    profiles: [tools]
+    network_mode: none
+    volumes:
+      - .:/all

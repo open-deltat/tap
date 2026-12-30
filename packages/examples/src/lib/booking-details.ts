@@ -13,7 +13,8 @@ import { dirname } from "node:path";
  *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store; erase that there as well.
+ *   Meeting requests keep the requester's contact in their own store, and a message that waits to be
+ *   sent has the address too (`GuestMail.erase`, guest-mail.ts); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -37,24 +38,26 @@ export interface BookingDetails {
   readonly note: string | null;
   readonly source: BookingSource;
   readonly createdAt: number;
+  /**
+   * The owner entered it or brought it over, and no message went to this address, so none goes there
+   * when it is cancelled: nothing shows that whoever has the address knows of it.
+   */
+  readonly guestUntold?: boolean;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */
 type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
 
 export interface BookingDetailsStore {
-  put(details: BookingDetails): Promise<void>;
-  /** All of them in one write, or none. Refused where it would leave too little room for people booking. */
-  putMany(details: readonly BookingDetails[]): Promise<void>;
+  /** All of these or none, so nobody has half of what was booked or copied in one go. Throws DetailsFull where there is no room. */
+  put(...details: BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   forCalendars(calendarIds: readonly string[]): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
-  /** Delete the rows for one booking, or every row with this email (case-insensitive). Returns how many. */
-  erase(match: { bookingId: string } | { email: string }): Promise<number>;
-  /** Delete the rows of these bookings in one write. */
-  eraseMany(bookingIds: readonly string[]): Promise<void>;
+  /** Delete the rows of one booking or of several, or every row with this email (case-insensitive), in one write. Returns how many. */
+  erase(match: { bookingId: string | readonly string[] } | { email: string }): Promise<number>;
   /**
    * Remove rows whose booking the kernel no longer has. `liveIds` answers one calendar's current
    * booking ids, or null when it cannot tell (that calendar's rows are kept). Rows younger than the
@@ -67,9 +70,9 @@ export interface BookingDetailsStore {
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
 const MAX_ROWS = 100_000;
 /** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
-const MAX_ROWS_FROM_MANY = MAX_ROWS / 2;
+const MAX_ROWS_WITH_IMPORT = MAX_ROWS / 2;
 
-/** `putMany` had no room for all of them, and stored none. */
+/** There was no room for all of them, and none was stored. */
 export class DetailsFull extends Error {}
 
 const REF_PREFIX = "ref_";
@@ -79,19 +82,32 @@ export const opaqueRef = (): string => `${REF_PREFIX}${crypto.randomUUID().repla
 
 export const isOpaqueRef = (label: string): boolean => label.startsWith(REF_PREFIX) && !label.includes(" ");
 
+/**
+ * What was booked in one go with this booking, itself included. The label ties them together, and it is
+ * the only thing that does: no list of a group can disagree with the bookings there are.
+ */
+export const bookedTogether = <B extends { readonly id: string; readonly label: string | null }>(all: readonly B[], one: B): B[] =>
+  one.label !== null && isOpaqueRef(one.label) ? all.filter((b) => b.label === one.label) : [one];
+
+/** What the guest's own calendar knows the booking by, wherever the file came from: one entry for a group. */
+export const calendarUid = (booking: { readonly id: string; readonly label: string | null }): string =>
+  `${booking.label !== null && isOpaqueRef(booking.label) ? booking.label : booking.id}@deltat`;
+
 export interface Who {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
   /** Read from an old kernel label, written before names left the kernel. */
   readonly legacy: boolean;
+  /** No message goes to this address about a cancel (BookingDetails). */
+  readonly guestUntold: boolean;
 }
 
 /** Who booked, for the owner: the details row, else a legacy name in the label, else nobody known. */
 export function whoBooked(booking: { label: string | null }, details: BookingDetails | undefined): Who | null {
-  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false };
+  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false, guestUntold: details.guestUntold ?? false };
   const label = booking.label?.trim();
-  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true } : null;
+  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true, guestUntold: false } : null;
 }
 
 /** A kernel booking as an authorized reader sees it: its time, and who booked it. The label stays behind. */
@@ -101,6 +117,8 @@ export interface BookingWithWho {
   readonly start: number;
   readonly end: number;
   readonly who: Who | null;
+  /** The other calendars, tables or seats booked in one go with it, by id. They are cancelled together. */
+  readonly alongWith: readonly string[];
 }
 
 /**
@@ -111,6 +129,7 @@ export async function withWho(
   store: BookingDetailsStore,
   bookings: readonly { id: string; resourceId: string; start: number; end: number; label: string | null }[]
 ): Promise<BookingWithWho[]> {
+  const groups = Map.groupBy(bookings.filter((b) => b.label !== null && isOpaqueRef(b.label)), (b) => b.label);
   return Promise.all(
     bookings.map(async (b) => ({
       id: b.id,
@@ -118,6 +137,7 @@ export async function withWho(
       start: b.start,
       end: b.end,
       who: whoBooked(b, await store.get(b.id).catch(() => undefined)),
+      alongWith: (groups.get(b.label) ?? []).filter((o) => o.id !== b.id).map((o) => o.resourceId),
     }))
   );
 }
@@ -157,34 +177,32 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const rows = load(path);
+  let rows = load(path);
 
-  // Sibling then rename, so a crash mid-write cannot truncate every row at once.
-  const flush = (): void => {
+  // Sibling then rename, so a crash mid-write cannot truncate every row at once. The rows change here
+  // only once they are on the disk: after a write that failed, both have what was there before.
+  const save = (next: Map<string, BookingDetails>): void => {
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...rows.values()] }));
+    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...next.values()] }));
     renameSync(tmp, path);
+    rows = next;
   };
-  const remove = (ids: readonly string[]): number => {
-    ids.forEach((id) => rows.delete(id));
-    if (ids.length > 0) flush();
-    return ids.length;
+  const remove = (ids: ReadonlySet<string>): number => {
+    const next = new Map([...rows].filter(([id]) => !ids.has(id)));
+    const gone = rows.size - next.size;
+    if (gone > 0) save(next);
+    return gone;
   };
 
   return {
-    async put(details) {
-      if (!rows.has(details.bookingId) && rows.size >= MAX_ROWS) throw new Error("Too many booking details are stored right now.");
-      rows.set(details.bookingId, details);
-      flush();
-    },
-    async putMany(details) {
+    async put(...details) {
       if (details.length === 0) return;
-      const added = details.filter((d) => !rows.has(d.bookingId)).length;
-      if (added > 0 && rows.size + added > MAX_ROWS_FROM_MANY) throw new DetailsFull(`no room for ${added} more booking details from an import`);
-      details.forEach((d) => rows.set(d.bookingId, d));
-      flush();
+      const added = details.filter((d) => !rows.has(d.bookingId));
+      const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
+      if (added.length > 0 && rows.size + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      save(new Map([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
     },
     async get(bookingId) {
       return rows.get(bookingId);
@@ -200,13 +218,7 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       return [...rows.values()].filter((d) => d.account === account);
     },
     async erase(match) {
-      const ids = [...rows.values()]
-        .filter((d) => ("bookingId" in match ? d.bookingId === match.bookingId : sameEmail(d.email, match.email)))
-        .map((d) => d.bookingId);
-      return remove(ids);
-    },
-    async eraseMany(bookingIds) {
-      remove(bookingIds);
+      return remove(new Set("bookingId" in match ? [match.bookingId].flat() : [...rows.values()].filter((d) => sameEmail(d.email, match.email)).map((d) => d.bookingId)));
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
@@ -219,7 +231,7 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })
         .map((d) => d.bookingId);
-      return remove(orphans);
+      return remove(new Set(orphans));
     },
   };
 }

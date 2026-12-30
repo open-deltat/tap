@@ -45,9 +45,10 @@
     "date-fns": "^4.4.0",
     "fflate": "0.8.4",
     "ical.js": "2.2.1",
-    "ipaddr.js": "2.5.0",
     "jotai": "^2.18.0",
     "lucide-react": "^0.563.0",
+    "nodemailer": "10.6.1",
+    "oidc-provider": "^9.16.4",
     "papaparse": "5.7.2",
     "radix-ui": "^1.6.0",
     "react-day-picker": "^10.0.1",
@@ -59,10 +60,11 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/oidc-provider": "^9",
     "@types/papaparse": "^5.5.3",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "jose": "^6.0.11",
+    "jose": "^6.3.1",
     "temporal-spec": "^1.0.1"
   },
   "scripts": {

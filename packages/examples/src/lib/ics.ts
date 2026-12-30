@@ -1,4 +1,4 @@
-/** RFC 5545 (iCalendar) serializer for publishing deltat spans as a subscribable feed.
+/** RFC 5545 (iCalendar) serializer: deltat spans as a subscribable feed, and one booking as a file.
  *  deltat Spans are half-open [start, end) in Unix ms, and RFC 5545 §3.8.2.2 defines DTEND as
  *  non-inclusive, so `end` maps to DTEND directly, with no ±1s adjustment (a classic importer bug). */
 
@@ -55,7 +55,7 @@ export function renderCalendar(opts: {
   events: IcsEvent[];
   now?: number;
 }): string {
-  const stamp = formatUtc(opts.now ?? Date.now());
+  const now = opts.now ?? Date.now();
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -67,21 +67,38 @@ export function renderCalendar(opts: {
   ];
   if (opts.description) lines.push(`X-WR-CALDESC:${escapeText(opts.description)}`);
 
-  for (const e of opts.events) {
-    if (e.end <= e.start) continue;
-    lines.push(
-      "BEGIN:VEVENT",
-      `UID:${e.uid}`,
-      `DTSTAMP:${stamp}`,
-      `DTSTART:${formatUtc(e.start)}`,
-      `DTEND:${formatUtc(e.end)}`,
-      `SUMMARY:${escapeText(e.summary)}`,
-      "TRANSP:OPAQUE",
-      "STATUS:CONFIRMED",
-      "END:VEVENT"
-    );
-  }
-  lines.push("END:VCALENDAR");
+  lines.push(...opts.events.filter((e) => e.end > e.start).flatMap((e) => eventLines(e, now, ["STATUS:CONFIRMED"])), "END:VCALENDAR");
+  return written(lines);
+}
 
-  return lines.map(fold).join("\r\n") + "\r\n";
+const written = (lines: readonly string[]) => lines.map(fold).join("\r\n") + "\r\n";
+
+const eventLines = (e: IcsEvent, now: number, status: readonly string[]) => [
+  "BEGIN:VEVENT",
+  `UID:${e.uid}`,
+  `DTSTAMP:${formatUtc(now)}`,
+  `DTSTART:${formatUtc(e.start)}`,
+  `DTEND:${formatUtc(e.end)}`,
+  `SUMMARY:${escapeText(e.summary)}`,
+  "TRANSP:OPAQUE",
+  ...status,
+  "END:VEVENT",
+];
+
+/**
+ * One booking as a file for the guest's own calendar: to put it in, or, cancelled, to take the entry
+ * with the same uid out again. `organizer` is the address a message comes from; RFC 5546 wants one for
+ * a cancellation, and there is none where no messages go out.
+ */
+export function renderBooking(event: IcsEvent, opts: { cancelled: boolean; organizer: string | null; now?: number }): string {
+  const status = opts.cancelled ? ["SEQUENCE:1", "STATUS:CANCELLED"] : ["SEQUENCE:0", "STATUS:CONFIRMED"];
+  return written([
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//open-deltat//deltat//EN",
+    "CALSCALE:GREGORIAN",
+    `METHOD:${opts.cancelled ? "CANCEL" : "PUBLISH"}`,
+    ...eventLines(event, opts.now ?? Date.now(), [...(opts.organizer ? [`ORGANIZER:mailto:${opts.organizer}`] : []), ...status]),
+    "END:VCALENDAR",
+  ]);
 }

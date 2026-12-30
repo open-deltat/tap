@@ -35,6 +35,13 @@ export const DOCS_SECTIONS: DocsSection[] = [
     ],
   },
   {
+    title: "Your own site",
+    links: [
+      { href: "/docs/self-host", label: "Run a booking site", demo: "availability" },
+      { href: "/docs/network", label: "The network", demo: "availability" },
+    ],
+  },
+  {
     title: "Agents",
     links: [
       { href: "/docs/guides/ai-agent-scheduling", label: "Scheduling for AI agents", demo: "live" },
@@ -48,7 +55,7 @@ export const DOCS_SECTIONS: DocsSection[] = [
       { href: "/docs/sdk/quickstart", label: "TypeScript quickstart", demo: "stadium" },
       { href: "/docs/sdk/reference", label: "SDK reference", demo: "stadium" },
       { href: "/docs/guides/postgres-wire", label: "Any Postgres client", demo: "availability" },
-      { href: "/docs/sdk/self-host", label: "Self-host", demo: "availability" },
+      { href: "/docs/sdk/self-host", label: "Δt on its own", demo: "availability" },
     ],
   },
   {

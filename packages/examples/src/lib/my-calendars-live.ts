@@ -1,8 +1,12 @@
-import { bookingDetails } from "./booking-details-live";
+import { maySetUpCalendars } from "./accounts-live";
 import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
+import { bookingDetails } from "./booking-details-live";
 import { bookingPasses } from "./booking-passes-live";
+import { cancelling } from "./cancelling-live";
+import { guestMail } from "./guest-mail-live";
+import { meetings } from "./meetings";
 import { createMyCalendars, type MyCalendarsService } from "./my-calendars";
 import { payments } from "./payments-live";
 
@@ -17,5 +21,9 @@ export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= c
   bookingBase: publicBaseUrl,
   revokePasses: (owner, calendarId) => bookingPasses.revokeAllOn(owner, calendarId),
   payments,
+  meetings,
+  cancelling,
   details: bookingDetails,
+  mail: guestMail,
+  mayCreate: maySetUpCalendars,
 }));

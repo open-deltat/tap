@@ -3,8 +3,8 @@ import { z } from "zod";
 import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { calendarGuide } from "./calendar-guide";
 import { FloorPlanArg, describeFloorPlan, toFloorPlanInput } from "./floor-plan-mcp";
-import { describeSpan } from "./meeting-request-service";
-import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
+import { describeInstant, describeSpan } from "./meeting-request-service";
+import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
 import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -25,7 +25,7 @@ export const CALENDAR_INSTRUCTIONS =
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
-const Block = z.object({
+const Block = z.strictObject({
   from: z.string().max(5).describe("Opening time, HH:MM in the calendar's time zone, e.g. 09:00"),
   to: z
     .string()
@@ -34,7 +34,7 @@ const Block = z.object({
 });
 const Day = z.array(Block).max(6).optional();
 export const WeeklyHours = z
-  .object({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
+  .strictObject({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
 
 /** The tool's day names to the week shape the owned-calendar path stores (0 = Sunday). */
@@ -67,11 +67,19 @@ const describeCalendar = (c: MyCalendar) => ({
   price: c.price && { amount: c.price.cents / 100, currency: c.price.currency },
   display: c.display,
   floor_plan: c.floor && { tables_or_seats: c.floor.items.length, revision: c.floor.revision },
-  search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon },
+  search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon, website: c.listing.website ?? null },
   booking_link: c.bookingLink,
-  // Only on one brought over from elsewhere that nobody can book on yet; open_import opens it.
+  // Only on one brought over from elsewhere that nobody can book on yet; switch_import opens it.
   ...(c.notOpenYet && { open: false }),
   created_at: new Date(c.createdAt).toISOString(),
+});
+
+const describeClosed = (c: ClosedView) => ({
+  closed_id: c.id,
+  // Both ends with their day: it can be a week long.
+  from: describeInstant(c.start, c.timezone),
+  until: describeInstant(c.end, c.timezone),
+  table_or_seat: c.table ?? "everything",
 });
 
 const Display = z
@@ -136,7 +144,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
       },
     },
     async ({ name, timezone, slot_minutes, weekly_hours, takes_meeting_requests, capacity, buffer_minutes, price, floor_plan, display }) => {
-      const made = await calendars.create(caller.principalId, {
+      const input = {
         name,
         timezone,
         slotMinutes: slot_minutes,
@@ -147,7 +155,8 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         price: price && toPrice(price),
         floor: floor_plan && toFloorPlanInput(floor_plan),
         display,
-      });
+      };
+      const made = await calendars.create(caller.principalId, input, caller.contact);
       if (!made.ok) return refused(made.error);
       if (made.value.floor) return ok({ ...describeCalendar(made.value), next: AFTER_PLAN });
       return ok({
@@ -193,7 +202,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Draw the tables or seats",
       description:
-        "Use this when you own a calendar where people pick their own table, seat or spot, to draw what there is and where it stands, or to change that drawing. People then see the plan on the booking page, coloured by what is free, and book one table or seat. The whole plan is replaced: call get_floor_plan first when there is one, and send everything back with your change. A table or seat keeps its bookings as long as its name (or id) stays. One that is left out is removed, which is refused while it is held or has future bookings. All of them share the calendar's opening hours, slot length and turnover. One booking takes one table or seat. Make it look like the real place: ask the person for the layout, or read it off a photo or sketch they give you. The same plan can be moved around by hand on the calendar's dashboard page. floor_plan null, with the revision from get_floor_plan, removes the plan, and people book the calendar itself again.",
+        "Use this when you own a calendar where people pick their own table, seat or spot, to draw what there is and where it stands, or to change that drawing. People then see the plan on the booking page, coloured by what is free, and book one table or seat, or several together. The whole plan is replaced: call get_floor_plan first when there is one, and send everything back with your change. A table or seat keeps its bookings as long as its name (or id) stays. One that is left out is removed, which is refused while it is held or has future bookings. All of them share the calendar's opening hours, slot length and turnover. Make it look like the real place: ask the person for the layout, or read it off a photo or sketch they give you. The same plan can be moved around by hand on the calendar's dashboard page. floor_plan null, with the revision from get_floor_plan, removes the plan, and people book the calendar itself again.",
       inputSchema: {
         calendar_id: CalendarId,
         floor_plan: FloorPlanArg.nullable(),
@@ -212,7 +221,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "See the tables or seats",
       description:
-        "Use this when you own a calendar with a floor plan and want to read or change it, or to see what is taken on a day. It returns the plan as set_floor_plan takes it, with the id of every table or seat and the revision. Rows come back seat by seat. With a day it also lists each time still to come that day, how many tables or seats are free then and the names of those that are not. Who booked is on the dashboard, not here.",
+        "Use this when you own a calendar with a floor plan and want to read or change it, or to see what is taken on a day. It returns the plan as set_floor_plan takes it, with the id of every table or seat and the revision. Rows come back seat by seat. With a day it also lists each time still to come that day, how many tables or seats are free then and the names of those that are not. list_bookings says who booked.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         calendar_id: CalendarId,
@@ -240,11 +249,61 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
   );
 
   server.registerTool(
+    "close_for_once",
+    {
+      title: "Close a day, some hours or a table for once",
+      description:
+        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, counting one that somebody is just booking, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
+      inputSchema: {
+        calendar_id: CalendarId,
+        day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),
+        last_day: z.iso.date().optional().describe("The last day when it is several whole days, for example a holiday"),
+        from: z.string().max(5).optional().describe("HH:MM, to close only some hours of the one day; give to as well. Left out: the whole day, an evening past midnight included"),
+        to: z.string().max(5).optional().describe("HH:MM. Earlier than from means the next day"),
+        tables_or_seats: z.array(z.string().max(60)).max(300).optional().describe("Only these, by their names on the floor plan. Left out: everything"),
+      },
+    },
+    async ({ calendar_id, day, last_day, from, to, tables_or_seats }) => {
+      if ((from === undefined) !== (to === undefined)) return refused("Give both from and to, or leave out both to close the whole day.");
+      const hours = from === undefined || to === undefined ? null : { from, to };
+      const closed = await calendars.close(caller.principalId, calendar_id, { tables: tables_or_seats ?? null, fromDay: day, toDay: last_day ?? day, hours });
+      return closed.ok ? ok({ closed: closed.value.closed.map(describeClosed), still_booked: closed.value.stillBooked }) : refused(closed.error);
+    }
+  );
+
+  server.registerTool(
+    "list_closed_times",
+    {
+      title: "See what is closed for once",
+      description: "Use this when you own a calendar and want to see the days, hours or tables closed with close_for_once that are not over, each with the closed_id open_again takes.",
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: { calendar_id: CalendarId },
+    },
+    async ({ calendar_id }) => {
+      const closed = await calendars.closedTimes(caller.principalId, calendar_id);
+      return closed.ok ? ok({ closed: closed.value.map(describeClosed) }) : refused(closed.error);
+    }
+  );
+
+  server.registerTool(
+    "open_again",
+    {
+      title: "Open again what was closed for once",
+      description: "Use this when you own a calendar and something closed with close_for_once can be booked after all. The weekly hours count for that time again.",
+      inputSchema: { calendar_id: CalendarId, closed_id: z.string().max(64).describe("From close_for_once or list_closed_times") },
+    },
+    async ({ calendar_id, closed_id }) => {
+      const opened = await calendars.openAgain(caller.principalId, calendar_id, closed_id);
+      return opened.ok ? ok({ open_again: true }) : refused(opened.error);
+    }
+  );
+
+  server.registerTool(
     "delete_calendar",
     {
       title: "Delete a calendar",
       description:
-        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled on the dashboard first. It is also refused for the few minutes in which somebody is booking a time on it. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
+        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled first, with cancel_booking or on the dashboard. It is also refused for the few minutes in which somebody is booking a time on it. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
       annotations: { destructiveHint: true },
       inputSchema: { calendar_id: CalendarId },
     },
@@ -276,17 +335,22 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Let people find a calendar",
       description:
-        "Use this when a calendar's owner wants strangers to find it on the search page and through search_bookable. A new calendar is not in search: only people with its booking_link reach it. Listing it publishes its name, place, price and free times to anyone, so do it only when the person asked for it, and tell them what becomes public. Take it out again with remove_calendar_from_search. Only the calendar's owner can do this.",
+        "Use this when a calendar's owner wants strangers to find it on the search page and through search_bookable. A new calendar is not in search: only people with its booking_link reach it. Listing it publishes its name, place, price and free times to anyone, so do it only when the person asked for it, and tell them what becomes public. One brought over from an old calendar is found once switch_import has opened it. Take it out again with remove_calendar_from_search. Only the calendar's owner can do this.",
       inputSchema: {
         calendar_id: CalendarId,
         kind: z.enum(KIND_NAMES).describe("What people book there; pick the closest. A restaurant with a floor plan is food/restaurant-table"),
         place: z.string().max(MAX_PLACE_LENGTH).describe("Where it is, in the words people read, e.g. \"Sporthalle Süd, Cologne\""),
         latitude: z.number().describe("Its position; kept to about 100 m. For a home address, the middle of the neighbourhood is enough"),
         longitude: z.number(),
+        website: z
+          .string()
+          .max(260)
+          .optional()
+          .describe("The place's own website, e.g. tennisclub.de. Only with it do searches on other servers show the calendar, and only once that website's front page links to the booking_link. Leave out to be found on this site alone"),
       },
     },
-    async ({ calendar_id, kind, place, latitude, longitude }) => {
-      const listed = await calendars.setListing(caller.principalId, calendar_id, { kind, place, lat: latitude, lon: longitude });
+    async ({ calendar_id, kind, place, latitude, longitude, website }) => {
+      const listed = await calendars.setListing(caller.principalId, calendar_id, { kind, place, lat: latitude, lon: longitude, website });
       return listed.ok ? ok(describeCalendar(listed.value)) : refused(listed.error);
     }
   );

@@ -1,3 +1,6 @@
+// First, before anything reads the sign-in settings it fills in.
+import "@open-deltat/examples/lib/own-sign-in-env";
+import "@open-deltat/examples/lib/data-files";
 import { createServer } from "node:http";
 import { parse } from "node:url";
 import next from "next";
@@ -10,9 +13,16 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
+import { addressBlock } from "@open-deltat/examples/lib/address-block";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
+import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { imports } from "@open-deltat/examples/lib/import/imports-live";
+import { networkCopies } from "@open-deltat/examples/lib/network-live";
+import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
+import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -26,7 +36,7 @@ function clientFor(database: string | undefined) {
 // unauthenticated stranger could name any resource id — they are visible in every /b/<id> share
 // link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
-  if (database !== "public") return true;
+  if (database !== "public") return ownSite() === null;
   return publicRegistry.get(resourceId) !== undefined;
 }
 
@@ -52,6 +62,9 @@ const TRUST_PROXY = process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY =
 const wsIp = new WeakMap<WebSocket, string>();
 const perIp = new Map<string, number>();
 let wsTotal = 0;
+
+// Read here, before anybody is answered: an address in NETWORK_SERVERS that is none stops the start.
+const network = networkCopies();
 
 const app = next({ dev });
 const handle = app.getRequestHandler();
@@ -112,8 +125,9 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
         throw new Error("Sign in to book this time.");
       }
+      if (holdBudget.ask({ account: null, address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         msg.resourceId,
         msg.start,
         msg.end,
@@ -148,7 +162,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail },
         state.resourceId,
         holdId,
         msg.label ?? "",
@@ -197,9 +211,23 @@ async function handleClose(state: WsState) {
 }
 
 await app.prepare();
+const signIn = await startOwnSignIn(clientIp);
 
-const server = createServer((req, res) => {
-  handle(req, res, parse(req.url ?? "/", true));
+const server = createServer(async (req, res) => {
+  // Where anybody can sign up, limits by address are what holds (hold-budget.ts), and the pages know
+  // the address from this header alone: without a proxy that sets it, a visitor could write their own.
+  if (signIn) req.headers["x-forwarded-for"] = clientIp(req);
+  const url = parse(req.url ?? "/", true);
+  const pathname = url.pathname ?? "/";
+  // Our docs, demos and prices are not part of a site somebody else runs.
+  if (ownSite() && notOnOwnSite(pathname)) return handle(req, res, parse("/not-on-this-site", true));
+  const answered = await signIn?.handle(req, res, pathname).catch((err: unknown) => {
+    console.error("[sign-in]", err);
+    if (!res.headersSent) res.writeHead(500);
+    res.end("Sign-in is not working just now. Try again in a minute.");
+    return true;
+  });
+  if (!answered) return handle(req, res, url);
 });
 
 const wss = new WebSocketServer({ noServer: true });
@@ -215,7 +243,7 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
   if (pathname !== "/ws") return;
-  const ip = clientIp(req);
+  const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {
     socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
     socket.destroy();
@@ -345,6 +373,30 @@ async function settlePayments(): Promise<void> {
   setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
 }
 void settlePayments();
+
+// Groups of tables or seats whose cancel a restart, or an outage of deltat, left halfway.
+async function finishCancels(): Promise<void> {
+  await cancelling.finish().catch((err: unknown) => console.error(`cancels could not be finished: ${String(err)}`));
+  setTimeout(() => void finishCancels(), SETTLE_EVERY_MS);
+}
+void finishCancels();
+
+// Messages to guests that a restart, or a mail server that was down, left waiting.
+async function sendGuestMail(): Promise<void> {
+  await guestMail.run().catch((err: unknown) => console.error(`messages to guests could not be sent: ${String(err)}`));
+  setTimeout(() => void sendGuestMail(), SETTLE_EVERY_MS);
+}
+void sendGuestMail();
+
+// The listings of the servers this search was told about. Every search looks at the copies, never at them.
+const READ_NETWORK_EVERY_MS = 300_000;
+async function readNetwork(): Promise<void> {
+  await network.refresh();
+  const troubled = network.states().filter((s) => s.trouble !== null || s.withheld.length > 0);
+  troubled.forEach((s) => console.log(`network: ${s.address} ${s.trouble ?? `withheld ${JSON.stringify(s.withheld)}`}`));
+  setTimeout(() => void readNetwork(), READ_NETWORK_EVERY_MS);
+}
+void readNetwork();
 
 // A refund can still fail weeks after Stripe accepted it, for example when the owner's balance is empty.
 async function recheckRefunds(): Promise<void> {

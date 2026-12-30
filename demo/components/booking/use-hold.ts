@@ -3,10 +3,13 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import type { Price } from "@open-deltat/examples/lib/agreed-price";
+import type { MailReach } from "@open-deltat/examples/lib/guest-mail";
 import { commitPublicHold, holdPublicSlot, releasePublicHold } from "@open-deltat/examples/actions/public-booking";
 import { startPayment } from "@open-deltat/examples/actions/payments";
 import { beaconReleaseHold, forgetHold, rememberHold, takeAbandonedHold } from "@open-deltat/examples/lib/hold-release";
 import type { Slot } from "./slots";
+import type { Confirmed } from "./booked-next";
 import type { Prefill } from "./prefill";
 import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
@@ -14,36 +17,42 @@ import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 // book a calendar and the ones that book a table or seat on a plan.
 
 export interface Wanted extends Slot {
-  /** What is held: the calendar, or the table or seat on its plan. */
-  readonly id: string;
+  /** What is held: the calendar, or the tables or seats picked on its plan. */
+  readonly ids: readonly [string, ...string[]];
+  /** What the page says all of it costs together. */
+  readonly price: Price;
 }
 export interface Held extends Wanted {
   readonly holdId: string;
   readonly expiresAt: number;
+  /** Who a confirmation can go to. */
+  readonly mail: MailReach;
+  /** The price this visitor saw first, when the owner has raised it since. */
+  readonly before: Price | null;
 }
 
 export type Hold = ReturnType<typeof useHold>;
 
+const secondsUntil = (at: number): number => Math.max(0, Math.ceil((at - Date.now()) / 1000));
+
 export function useHold({
   pageId,
   prefill,
-  signedIn,
   reload,
   onBooked,
 }: {
   /** The calendar the page shows. A hold is noted under it, and giving one back works with any of the page's ids. */
   pageId: string;
   prefill: Prefill;
-  signedIn: boolean;
   /** Read what is free again. */
   reload: () => Promise<void>;
-  onBooked?: (held: Held) => void;
+  onBooked: (confirmed: Confirmed) => void;
 }) {
   const router = useRouter();
   const [held, setHeld] = useState<Held | null>(null);
   /** What a signed-out visitor picked on a calendar that books only for signed-in people. */
   const [signInFor, setSignInFor] = useState<Wanted | null>(null);
-  /** Seconds left on the current hold, so the visitor can see their time running out. */
+  /** Seconds left on the current hold, so the visitor can see their time running out. Only of use while there is one. */
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [name, setName] = useState(prefill.name);
   /** Optional. Kept app-side for the owner (booking-details), never in deltat, never shown publicly. */
@@ -102,12 +111,9 @@ export function useHold({
   // hold, so this only catches the UI up: forget the id (releasing it would be a wasted call) and
   // reload so the slot reappears for whoever wants it next.
   useEffect(() => {
-    if (!held) {
-      setSecondsLeft(0);
-      return;
-    }
+    if (!held) return;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((held.expiresAt - Date.now()) / 1000));
+      const remaining = secondsUntil(held.expiresAt);
       setSecondsLeft(remaining);
       if (remaining === 0) {
         dropHold();
@@ -117,7 +123,6 @@ export function useHold({
         void refresh();
       }
     };
-    tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [held, dropHold, refresh, resetForm]);
@@ -173,7 +178,7 @@ export function useHold({
   /** Hold this. Whatever the visitor held before is given back once the new hold stands. */
   const pick = (wanted: Wanted) => {
     start(async () => {
-      const result = await holdPublicSlot(wanted.id, wanted.start, wanted.end);
+      const result = await holdPublicSlot(wanted.ids, wanted.start, wanted.end);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         // Signing in is a way forward, so it is shown in place of the form, not flashed as a toast.
@@ -185,23 +190,30 @@ export function useHold({
         void refresh();
         return;
       }
-      const { holdId, expiresAt } = result.value;
+      const { holdId, expiresAt, mail } = result.value;
       void giveBack();
       // Recorded before the render, so a teardown one tick later already finds it.
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
-      setHeld({ ...wanted, holdId, expiresAt });
+      setSecondsLeft(secondsUntil(expiresAt));
+      setHeld({ ...wanted, holdId, expiresAt, mail, before: null });
     });
   };
 
   const confirm = () => {
     if (!held) return;
     start(async () => {
-      const result = await commitPublicHold(held.id, held.holdId, name.trim(), email.trim() || null);
+      const result = await commitPublicHold(held.ids[0], held.holdId, name.trim(), email.trim() || null, held.price);
       if (!result.ok) {
         const refused = refusalOf(result.error);
         toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        return;
+      }
+      if (result.value.kind === "costs_more") {
+        // Still held. The form asks again with the new price, and the rest of the page learns it too.
+        setHeld({ ...held, price: result.value.price, before: held.before ?? held.price });
+        router.refresh();
         return;
       }
       // Drop, never release: committing spends the hold id, so anything that swept it later would
@@ -209,23 +221,16 @@ export function useHold({
       dropHold();
       setHeld(null);
       resetForm();
-      if (onBooked) onBooked(held);
-      else {
-        // Only an account's booking is on that page; a visitor's belongs to nobody.
-        toast.success(
-          "Booked! You're confirmed.",
-          signedIn ? { action: { label: "Your bookings", onClick: () => router.push("/dashboard/bookings") } } : undefined
-        );
-      }
+      onBooked({ ...held, ...result.value, email: email.trim() });
       void refresh();
     });
   };
 
-  /** Pay for the held time. `agreed` is the price a saved card may be charged, or null to pay on Stripe's page. */
-  const pay = (agreed: { amountCents: number; currency: string } | null) => {
+  /** Pay for the held time: with the saved card, at the price shown here, or on Stripe's page, which shows its own. */
+  const pay = (withSavedCard: boolean) => {
     if (!held) return;
     start(async () => {
-      const result = await startPayment(held.id, held.holdId, name.trim(), email.trim() || null, agreed).catch(
+      const result = await startPayment(held.ids[0], held.holdId, name.trim(), email.trim() || null, withSavedCard ? held.price : null).catch(
         () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
       );
       if (!result.ok) {
@@ -237,18 +242,23 @@ export function useHold({
       dropHold();
       paying.current = true;
       // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
-      window.history.replaceState(null, "", `/b/${held.id}/payment/${held.holdId}`);
+      window.history.replaceState(null, "", `/b/${held.ids[0]}/payment/${held.holdId}`);
       window.location.assign(result.value.url);
     });
   };
 
+  /** Until what was let go has been read as free again, the page would show it as taken by somebody. */
+  const [lettingGo, setLettingGo] = useState(false);
   /** Give back what is held and start over. */
   const letGo = () => {
-    void giveBack();
+    if (outstanding.current) {
+      setLettingGo(true);
+      void giveBack().finally(() => setLettingGo(false));
+    }
     setHeld(null);
     setSignInFor(null);
     resetForm();
   };
 
-  return { held, signInFor, secondsLeft, pending, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
+  return { held, signInFor, secondsLeft, pending, lettingGo, name, setName, email, setEmail, refresh, pick, confirm, pay, letGo };
 }

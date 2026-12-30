@@ -2,6 +2,7 @@ import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { openMeetingRequestStore } from "./meeting-requests";
 import { createMeetingService, type MeetingService } from "./meeting-request-service";
+import { guestMail } from "./guest-mail-live";
 import { ownerNotifier } from "./owner-notifier";
 import { publicBaseUrl } from "./public-base-url";
 import { canonicalPrincipalId } from "./auth-config";
@@ -21,5 +22,6 @@ export const meetings: MeetingService = (shared.__deltatMeetings ??= createMeeti
   }),
   details: bookingDetails,
   notify: ownerNotifier,
+  mail: guestMail,
   reviewBase: publicBaseUrl,
 }));

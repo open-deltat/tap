@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WeekHours } from "@open-deltat/examples/builder/schedule";
-import { dayFromToday, dayView, offsetFromToday } from "./day-view";
+import { dayFromToday, dayView, offsetFromToday, without } from "./day-view";
 
 // The owner's day timeline placed everything by the numbers on the clock. On the night the clocks go
 // back that hid a booking from the first 02:00 to the second, and stretched or shrank the others.
@@ -70,6 +70,14 @@ test("an ordinary day looks as it did: half an hour of margin, every second hour
   expect(view.ticks.map((t) => t.label)).toEqual(["9:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00"]);
   const long = dayView("2027-06-09", "America/New_York", daily("00:00", "23:59"), [], []);
   expect(long.ticks.map((t) => t.label)).toEqual(["0:00", "2:00", "4:00", "6:00", "8:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00", "22:00", "24:00"]);
+});
+
+test("what is closed for once is cut out of the opening", () => {
+  const day = { start: 0, end: 100 };
+  expect(without([day], [])).toEqual([day]);
+  expect(without([day], [{ start: 20, end: 30 }, { start: 90, end: 200 }])).toEqual([{ start: 0, end: 20 }, { start: 30, end: 90 }]);
+  expect(without([day], [{ start: 0, end: 100 }])).toEqual([]);
+  expect(without([day], [{ start: 100, end: 120 }])).toEqual([day]);
 });
 
 test("a booking past midnight is on both days, and a closed day has no opening", () => {

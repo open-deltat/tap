@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { holdSlot } from "../bookable-service";
-import { MIN, T } from "./meeting-fixtures";
+import { BEN, MIN, T } from "./meeting-fixtures";
 import { GUEST, setupPasses } from "./pass-fixtures";
 
 // The booking page and the booking-pass tools once answered every refused hold with "someone else is
@@ -31,10 +31,10 @@ const cases: [string, Error, string][] = [
 
 describe("a refused hold", () => {
   test.each(cases)("on the booking page: %s", async (_, err, error) => {
-    const { dt, registry, openHolds, payments } = setupPasses();
-    registry.register({ id: "open", name: "Open desk", slotMinutes: 30, timezone: "UTC" });
+    const { dt, registry, openHolds, details, payments } = setupPasses();
+    registry.updateOwned("cal2", BEN, { slotMinutes: 30 });
     dt.holds.place = () => Promise.reject(err);
-    expect(await holdSlot({ dt, registry, openHolds, payments },"open", T, T + 30 * MIN, GUEST)).toEqual({ ok: false, error });
+    expect(await holdSlot({ dt, registry, openHolds, details, payments }, "cal2", T, T + 30 * MIN, GUEST)).toEqual({ ok: false, error });
   });
 
   test.each(cases)("with a booking pass: %s", async (_, err, error) => {

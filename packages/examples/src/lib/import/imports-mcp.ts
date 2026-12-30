@@ -241,7 +241,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         split_by: z.enum([...LABEL_KINDS, "none"]).optional().describe("What tells rooms, courts or people apart, so that each is booked by itself; can_split_by in the answer lists what this source offers"),
         rooms_in_a_cell: ChoicesSchema.shape.together.describe('When asked: what each cell means, e.g. {"Courts 1-3": ["Court 1", "Court 2", "Court 3"], "Tea room, 1st floor": "one", "anyone": "any"}'),
         repeating_until: ChoicesSchema.shape.until.describe("The last day repeating bookings are copied for, e.g. 2027-06-30. A year ahead when left out, which is the most. Single bookings are always copied"),
-        as: z.enum(["calendars", "tables"]).optional().describe("Several rooms as calendars of their own, or as tables on the plan of one calendar"),
+        as: z.enum(["calendars", "tables"]).optional().describe("Several rooms as calendars of their own, or as tables on the plan of one new calendar, drawn in rows for the person to move. Nothing is brought into a plan that is there already"),
         whole_days: z.enum(["close", "leave out"]).optional().describe("Whether entries over whole days, such as holidays, close the calendar. Defaults to close"),
         show: Show,
       },
@@ -273,7 +273,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         }
         return ok({ created: false, questions: seen.value.asks.map((q) => ({ ...q, what_to_do: ASKED[q.ask] })) });
       }
-      const made = await imports.create(caller.principalId, { source, choices, browserZone: null });
+      const made = await imports.create(caller.principalId, { source, choices, browserZone: null }, caller.contact);
       return made.ok
         ? ok({ created: true, import: describeImport(made.value.import), understood: describeSummary(made.value.summary), next: "It is closed. When the person is ready to move, they stop the old calendar from taking bookings, and then you call switch_import." })
         : refused(made.error);

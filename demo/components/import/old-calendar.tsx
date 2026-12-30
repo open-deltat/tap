@@ -10,10 +10,6 @@ import { MainButton, QuietButton, Refusal } from "./controls";
 import { Differences, type Decided } from "./differences";
 import { FILE_TYPES, NO_ANSWER, send, type OldCalendar as From } from "./send";
 
-/** In the calendar's own zone: the server draws this first, and it sits in another one than the browser. */
-const sayAt = (at: number, timeZone: string): string =>
-  new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(at);
-
 /** What the old calendar is compared by: a newer file, its link read again, or the owner's word that nothing changed. */
 type Newer = { readonly from: From | null; readonly nothingChanged: boolean };
 
@@ -39,7 +35,7 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   const [accepted, setAccepted] = useState<string | null>(null);
   const free = compared ? notCopied(compared.difference.unsure.lines) : 0;
   const all = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
-  const readAt = sayAt(view.readAt, view.zone);
+  const readAt = view.readAtSays;
   const isUndecided = compared !== null && compared.with !== decided;
 
   const look = async (newer: Newer, decisions: Decided) => {

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
+import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import {
   scheduleChanges,
   type HeldSpan,
@@ -19,8 +21,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { pickerDateOf } from "@/components/booking/open-days";
 import { BookingsMonth } from "@/components/dashboard/bookings-month";
-import { dayFromToday, dayView, offsetFromToday } from "@/components/dashboard/day-view";
+import { CancelBooking } from "@/components/dashboard/cancel-booking";
+import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
+import { dayFromToday, dayView, offsetFromToday, without } from "@/components/dashboard/day-view";
 import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
+import { useLocale } from "@/lib/use-locale";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
 // (grey), bookings (green), and active holds (amber) on an hour axis, plus a real-time activity
@@ -92,15 +97,21 @@ export function LiveSchedule({
   week,
   initialBookings,
   initialHolds,
+  initialClosed,
+  mailOn,
 }: {
   calendarId: string;
   timezone: string;
   week: WeekHours;
   initialBookings: LiveBooking[];
   initialHolds: HeldSpan[];
+  initialClosed: ClosedTime[];
+  /** This site sends messages to guests. */
+  mailOn: boolean;
 }) {
   const [bookings, setBookings] = useState<LiveBooking[]>(initialBookings);
   const [holds, setHolds] = useState<HeldSpan[]>(initialHolds);
+  const [closed, setClosed] = useState<ClosedTime[]>(initialClosed);
   const [log, setLog] = useState<LogLine[]>([]);
   const [dayOffset, setDayOffset] = useState(0);
   const [windowMs, setWindowMs] = useState<number>(WINDOWS[1].ms);
@@ -122,19 +133,20 @@ export function LiveSchedule({
     [calendarId]
   );
 
+  const locale = useLocale();
   const clock = useCallback(
     (ms: number) => {
       try {
-        return new Intl.DateTimeFormat(undefined, { timeStyle: "medium", timeZone: timezone }).format(ms);
+        return new Intl.DateTimeFormat(locale, { timeStyle: "medium", timeZone: timezone }).format(ms);
       } catch {
         return new Date(ms).toISOString();
       }
     },
-    [timezone]
+    [locale, timezone]
   );
   const timeOnly = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: timezone }).format(ms),
-    [timezone]
+    (ms: number) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: timezone }).format(ms),
+    [locale, timezone]
   );
 
   const push = useCallback((line: Omit<LogLine, "key" | "at">) => {
@@ -190,6 +202,7 @@ export function LiveSchedule({
           shownSnapshot.current = next;
           setBookings(nextBookings);
           setHolds(nextHolds);
+          setClosed(fresh.value.closed);
         })
         .catch(() => {}); // keep what is shown; the next tick reads again
     }, 200);
@@ -202,6 +215,13 @@ export function LiveSchedule({
     },
     [calendarId]
   );
+
+  const router = useRouter();
+  /** The page too, because a cancelled meeting also changes what the Requests tab says. */
+  const cancelled = () => {
+    reread();
+    router.refresh();
+  };
 
   // Owned calendars live in the public tenant; tell the bridge so it LISTENs on the right one.
   const { status } = useWebSocket({ type: "subscribe", resourceId: calendarId, database: "public", onChange: reread });
@@ -229,13 +249,13 @@ export function LiveSchedule({
   // The selected day, and everything on it, in the calendar's timezone.
   const day = dayFromToday(Date.now(), timezone, dayOffset);
   // A date, not an instant: its parts are formatted as they are, in no zone.
-  const dayLabel = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" }).format(pickerDateOf(day));
+  const dayLabel = new Intl.DateTimeFormat(locale, { weekday: "long", month: "short", day: "numeric" }).format(pickerDateOf(day));
 
   const view = useMemo(() => {
     const { axisStart, axisEnd, ticks, open, bookings: dayBookings, holds: dayHolds } = dayView(day, timezone, week, shown, holds);
 
     const rows: TimelineRow[] = [];
-    rows.push({ label: "Open", boxes: open.map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
+    rows.push({ label: "Open", boxes: without(open, closed).map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
       boxes: dayBookings.map((b) => ({
@@ -258,8 +278,8 @@ export function LiveSchedule({
       })),
     });
 
-    return { axisStart, axisEnd, rows, ticks, count: dayBookings.length, open: open.length > 0 };
-  }, [week, shown, holds, day, timezone]);
+    return { axisStart, axisEnd, rows, ticks, bookings: [...dayBookings].sort((a, b) => a.start - b.start), open: open.length > 0 };
+  }, [week, shown, holds, closed, day, timezone]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -316,7 +336,7 @@ export function LiveSchedule({
         />
       ) : (
         <>
-          {view.open || view.count > 0 ? (
+          {view.open || view.bookings.length > 0 ? (
             <LabeledTimeline axisStart={view.axisStart} axisEnd={view.axisEnd} rows={view.rows} ticks={view.ticks} labelWidth={56} />
           ) : (
             <div className="text-muted-foreground rounded-lg border border-dashed px-4 py-10 text-center text-sm">
@@ -329,6 +349,26 @@ export function LiveSchedule({
             <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-dt-accent" /> Booked</span>
             <span className="flex items-center gap-1.5"><i className="size-2.5 rounded-sm bg-dt-held" /> Hold</span>
           </div>
+
+          {view.bookings.length > 0 ? (
+            <ul aria-label={`Bookings on ${dayLabel}`} className="divide-y divide-dt-line border-y border-dt-line text-sm">
+              {view.bookings.map((b) => (
+                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <p className="font-medium tabular-nums text-dt-ink">
+                      {timeOnly(b.start)} to {timeOnly(b.end)}
+                    </p>
+                    <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                  </div>
+                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {view.open ? (
+            <ClosedForOnce key={day} calendarId={calendarId} timezone={timezone} item={null} day={day} time={null} closed={closed} onChanged={reread} />
+          ) : null}
         </>
       )}
 

@@ -1,0 +1,11 @@
+# What must not get into the image: secrets, people's data, and what is built inside it.
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules
+**/.next
+**/dist
+.git
+demo/data
+calendar/data
+self-host

@@ -2,6 +2,7 @@ import { createAutoPay, type AutoPay } from "./auto-pay";
 import { dtPublic } from "./deltat";
 import { bookingDetails } from "./booking-details-live";
 import { stripePayments, type CardPayments } from "./card-payments";
+import { guestMail } from "./guest-mail-live";
 import { openHolds } from "./open-holds-live";
 import { publicRegistry } from "./public-registry";
 import { createPurchases, type Purchases } from "./purchase-service";
@@ -37,6 +38,7 @@ function open(): { payments: Purchases; autoPay: AutoPay } {
     sellers: openSellerAccountStore(process.env.SELLER_ACCOUNTS_PATH?.trim() || "./data/seller-accounts.json"),
     autoPay,
     cards,
+    mail: guestMail,
     now: Date.now,
   });
   return { payments, autoPay };

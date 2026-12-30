@@ -2,11 +2,8 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import {
-  cancelCalendarBooking,
-  deleteCalendar,
-  renameCalendar,
-} from "@open-deltat/examples/actions/my-bookables";
+import { deleteCalendar, renameCalendar } from "@open-deltat/examples/actions/my-bookables";
+import { AskFirst } from "./ask-first";
 
 export function RenameField({ id, initialName }: { id: string; initialName: string }) {
   const router = useRouter();
@@ -42,61 +39,19 @@ export function RenameField({ id, initialName }: { id: string; initialName: stri
   );
 }
 
-export function CancelBookingButton({ id, bookingId }: { id: string; bookingId: string }) {
+export function DeleteCalendarButton({ id, name, mailOn, broughtOver }: { id: string; name: string; mailOn: boolean; /** It has bookings from an old calendar. */ broughtOver: boolean }) {
   const router = useRouter();
-  const [pending, start] = useTransition();
+  const told = `Guests who booked with an email get a message. So do people you entered yourself, if they got a confirmation. ${broughtOver ? "Those copied from your old calendar don’t. " : ""}Call the others first.`;
   return (
-    <button
-      type="button"
-      disabled={pending}
-      onClick={() =>
-        start(async () => {
-          await cancelCalendarBooking(id, bookingId);
-          router.refresh();
-        })
-      }
-      className="text-xs text-destructive underline underline-offset-2 disabled:opacity-60"
-    >
-      {pending ? "cancelling…" : "cancel"}
-    </button>
-  );
-}
-
-export function DeleteCalendarButton({ id, name }: { id: string; name: string }) {
-  const router = useRouter();
-  const [pending, start] = useTransition();
-  const [armed, setArmed] = useState(false);
-
-  if (!armed) {
-    return (
-      <button
-        type="button"
-        onClick={() => setArmed(true)}
-        className="text-sm text-dt-ink-3 underline underline-offset-4 transition-colors hover:text-destructive"
-      >
-        Delete calendar
-      </button>
-    );
-  }
-  return (
-    <div className="flex items-center gap-2">
-      <span className="text-sm text-muted-foreground">Delete “{name}” and all its bookings?</span>
-      <button
-        type="button"
-        disabled={pending}
-        onClick={() =>
-          start(async () => {
-            const result = await deleteCalendar(id);
-            if (result.ok) router.push("/dashboard");
-          })
-        }
-        className="h-9 rounded-full bg-destructive px-4 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-      >
-        {pending ? "deleting…" : "Yes, delete"}
-      </button>
-      <button type="button" onClick={() => setArmed(false)} className="text-xs underline">
-        keep it
-      </button>
-    </div>
+    <AskFirst
+      label="Delete calendar"
+      question={`Delete “${name}” and all its bookings? ${mailOn ? told : "No message goes out, so tell your guests yourself."}`}
+      yes="Yes, delete it"
+      run={async () => {
+        const result = await deleteCalendar(id);
+        if (result.ok) router.push("/dashboard");
+        return result;
+      }}
+    />
   );
 }

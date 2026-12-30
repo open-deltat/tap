@@ -15,8 +15,10 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT, expandRecurrence } from "@open-deltat/client";
 import type { WeekHours } from "../src/examples/builder/schedule";
-import { PICK_FROM_PLAN, commitHold, holdSlot, releaseHold } from "../src/lib/bookable-service";
+import { PICK_FROM_PLAN, commitHold, holdSlot, holdTogether, openTime, releaseHold } from "../src/lib/bookable-service";
+import { offeredTimes, timesIn } from "../src/lib/offered-times";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
+import { openCancelling } from "../src/lib/cancelling";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
 import { openBookingPassStore } from "../src/lib/booking-passes";
 import { MAX_READS, searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
@@ -24,8 +26,11 @@ import { restaurantPlan, screenPlan } from "../src/lib/example-plans";
 import type { FloorPlan, FloorPlanInput } from "../src/lib/floor-plan";
 import { describeFloorPlan, toFloorPlanInput } from "../src/lib/floor-plan-mcp";
 import { createMeetingService } from "../src/lib/meeting-request-service";
+import { noGuestMail } from "../src/lib/guest-mail";
 import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { listMyBookings, cancelMyBooking } from "../src/lib/my-bookings";
+import { readDocument } from "../src/lib/network-listing";
+import { listingsDocument, openSigningKey } from "../src/lib/network-publish";
 import { createMyCalendars, type CreateCalendarInput } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, getOwnedCalendar, renameOwnedCalendar, rollOpenHours, saveAvailability } from "../src/lib/owned-calendar-service";
@@ -113,22 +118,29 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const openHolds = openOpenHolds(file("holds"));
   const passStore = openBookingPassStore(file("passes"), { now });
   const requests = openMeetingRequestStore(file("requests"), { now });
+  const cancelFile = file("cancelling");
   /** Everything the site does, over this deltat or one that is interrupted (atStep). */
   const over = (dt: DeltaT) => {
-    const booking = { dt, registry, openHolds, details, payments: noPayments };
+    const cancelling = openCancelling(cancelFile, { dt });
+    const booking = { dt, registry, openHolds, details, payments: noPayments, cancelling, mail: noGuestMail };
     const notify = async () => {};
-    const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, now });
-    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, now });
-    const calendars = createMyCalendars({ dt, registry, details, payments: noPayments, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
+    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestMail, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);
       return held.ok ? commitHold(booking, id, held.value.holdId, "Anna", null, account) : held;
     };
+    const holdAll = (ids: readonly string[], time: { start: number; end: number }, account = person()) => holdTogether(booking, ids, time.start, time.end, account);
+    const bookTogether = async (ids: readonly string[], time: { start: number; end: number }, account = person()) => {
+      const held = await holdAll(ids, time, account);
+      return held.ok ? commitHold(booking, ids[0] ?? "", held.value.holdId, "Anna", null, account) : held;
+    };
     const places = { dt, registry, now };
     /** Save this plan over the one that is there now, or with null take that one away. */
     const draw = (id: string, plan: FloorPlanInput | null, owner = OWNER) => setFloorPlan(places, { id, owner, plan, revision: registry.get(id)?.floor?.revision });
-    return { booking, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, notify, now }, hold, book, draw };
+    return { booking: { ...booking, meetings }, passes, meetings, calendars, places, mine: { dt, registry, details, meetings, payments: noPayments, cancelling, notify, mail: noGuestMail, now }, hold, book, holdAll, bookTogether, draw };
   };
   const services = over(dt);
   const { booking, calendars, places, hold } = services;
@@ -255,6 +267,107 @@ describe.skipIf(!enabled)("many at once", () => {
     }
     // Both ends have to be seen, or the race was not one.
     expect(new Set(played.map((p) => p.removed))).toEqual(new Set([true, false]));
+  }, 20_000);
+
+  test("groups that want overlapping seats, picked in any order: never two on a seat, never half a group", async () => {
+    const s = site();
+    const { id, table } = await s.place(seats(40));
+    const time = await s.firstTime(id);
+    // Group i wants S(i) to S(i+4), so each one overlaps its neighbours, and every other one picks backwards.
+    const wants = Array.from({ length: 36 }, (_, i) => {
+      const names = Array.from({ length: 5 }, (_, k) => table(`S${i + k + 1}`));
+      return i % 2 ? names.reverse() : names;
+    });
+    const groups = await Promise.all(wants.map(async (ids) => ({ ids, booked: await s.bookTogether(ids, time) })));
+    const winners = groups.filter((g) => g.booked.ok).flatMap((g) => g.ids);
+    expect(winners.length).toBeGreaterThan(0);
+    expect(new Set(winners).size).toBe(winners.length);
+    const { bookings } = must(await getOwnedCalendar(s.booking, { id, owner: OWNER }));
+    expect(bookings.map((b) => b.resourceId).sort()).toEqual(winners.toSorted());
+    expect(new Set(bookings.map((b) => b.alongWith.length))).toEqual(new Set([4]));
+    // Whoever lost gave everything back: the rest is free, and nothing is held.
+    expect((await s.readDay(id))[0]?.free).toHaveLength(40 - winners.length);
+  });
+
+  test("two people who want the same two tables, one of them in reverse: exactly one gets both", async () => {
+    const s = site();
+    const play = async (i: number, apart: number) => {
+      const { id, table } = await s.place(tables("A", "B"), {}, person());
+      const [a, b, time] = [table("A"), table("B"), await s.firstTime(id)];
+      const [one, two] = await Promise.all([s.holdAll([a, b], time), Bun.sleep(i * apart).then(() => s.holdAll([b, a], time))]);
+      const left = await Promise.all([a, b].map(async (t) => (await s.dt.holds.get(t)).length));
+      return { won: [one, two].filter((h) => h.ok).length, left };
+    };
+    expect(await waves(play)).toEqual(Array.from({ length: 18 }, () => ({ won: 1, left: [1, 1] })));
+  }, 20_000);
+
+  test("two tables booked while the owner removes one of them: both or neither", async () => {
+    const s = site();
+    const play = async (i: number, apart: number) => {
+      const owner = person();
+      const { id, table } = await s.place(tables("A", "B", "C"), {}, owner);
+      const [a, b, time] = [table("A"), table("B"), await s.firstTime(id)];
+      const remove = () => s.draw(id, tables("A", "C"), owner);
+      const later = Bun.sleep(i * apart);
+      const [visit, removal] = await Promise.all(
+        i % 2 ? [s.bookTogether([a, b], time), later.then(remove)] : [later.then(() => s.bookTogether([a, b], time)), remove()]
+      );
+      const left = (await Promise.all([a, b].map((t) => s.dt.bookings.get(t)))).map((x) => x.length);
+      return { visit: visit.ok, removed: removal.ok, left };
+    };
+    const played = await waves(play);
+    for (const p of played) {
+      expect(p.left).toEqual(p.visit ? [1, 1] : [0, 0]);
+      expect(p.visit && p.removed).toBe(false);
+    }
+    expect(new Set(played.map((p) => p.removed))).toEqual(new Set([true, false]));
+  }, 20_000);
+
+  test("the connection breaks at any step of booking or cancelling a group: never half of it, and what is left can be finished", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"));
+    const ids = ["A", "B", "C"].map(table);
+    const time = await s.firstTime(id);
+    const count = async () => (await Promise.all(ids.map((t) => s.dt.bookings.get(t)))).flat().length;
+    const steps = async (run: (dt: ReturnType<typeof atStep>["dt"]) => Promise<unknown>, after: (step: number) => Promise<void>) => {
+      for (let step = 1; step < 30; step += 1) {
+        const gone = { yet: false };
+        const broken = atStep(s.dt, step, async () => { gone.yet = true; }, () => gone.yet);
+        await run(broken.dt).catch(() => undefined);
+        await after(step);
+        if (!gone.yet) return step - 1;
+      }
+      throw new Error("never got through");
+    };
+    // Somebody new each time: what the broken site could not give back still counts for the last one.
+    const bookSteps = await steps(
+      (dt) => s.over(dt).bookTogether(ids, time),
+      async () => {
+        expect([0, 3]).toContain(await count());
+        // Such a hold runs out by itself. Here the seats are cleared at once.
+        for (const t of ids) {
+          for (const b of await s.dt.bookings.get(t)) await s.dt.bookings.cancel(b.id);
+          for (const h of await s.dt.holds.get(t)) await s.dt.holds.release(h.id);
+        }
+      }
+    );
+    expect(bookSteps).toBeGreaterThanOrEqual(2);
+
+    const cancelSteps = await steps(
+      async (dt) => {
+        if ((await count()) === 0) must(await s.bookTogether(ids, time, ANNA));
+        const [mine] = must(await listMyBookings(s.mine, ANNA));
+        await cancelMyBooking(s.over(dt).mine, ANNA, the(mine, "a booking").id);
+      },
+      async () => {
+        // The next start goes on where it stopped: all of them are gone, or none was touched.
+        await s.over(s.dt).booking.cancelling.finish();
+        expect([0, 3]).toContain(await count());
+        for (const b of must(await listMyBookings(s.mine, ANNA))) must(await cancelMyBooking(s.mine, ANNA, b.id));
+        expect(await count()).toBe(0);
+      }
+    );
+    expect(cancelSteps).toBeGreaterThanOrEqual(3);
   }, 20_000);
 
   test("of two saves drawn from the same revision, one wins and the other is told", async () => {
@@ -450,7 +563,7 @@ describe.skipIf(!enabled)("one after the other, at every step", () => {
     const ends = await Promise.all(plays);
     expect(ends.flatMap((e) => e.wrong)).toEqual([]);
     // A call nobody was stopped before would be a moment this test does not know.
-    expect(sides.map(({ ownerIsStopped }) => Math.max(...ends.filter((e) => e.ownerIsStopped === ownerIsStopped).map((e) => e.calls)))).toEqual([OWNER_ACTS[ownerAct].calls, OWNER_ACTS[ownerAct].before ? 3 : 2]);
+    expect(sides.map(({ ownerIsStopped }) => Math.max(...ends.filter((e) => e.ownerIsStopped === ownerIsStopped).map((e) => e.calls)))).toEqual([OWNER_ACTS[ownerAct].calls, 3]);
   }, 60_000);
 
   const SAVES = { "removes A": tables("B", "C"), "replaces A": tables("B", "New"), "removes the plan": null } as const;
@@ -709,6 +822,164 @@ describe.skipIf(!enabled)("times", () => {
   });
 });
 
+describe.skipIf(!enabled)("closed for once", () => {
+  const evening = { week: everyDay(["18:00", "24:00"], ["00:00", "02:00"]), slotMinutes: 90, bufferMinutes: 15 };
+  const day = { fromDay: SOON, toDay: SOON, hours: null };
+  const shut = async (s: ReturnType<typeof site>, id: string, tables: string[] | null, more = {}) =>
+    must(await s.calendars.close(OWNER, id, { ...day, tables, ...more }));
+
+  test("one table: the others stay on offer, and what is shown is what can be held", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"), evening);
+    await shut(s, id, ["a"], { hours: { from: "19:45", to: "21:15" } });
+    const free = (await s.readDay(id)).map((t) => [localTime(t.start, BERLIN), t.free.includes(table("A")), t.free.includes(table("B"))]);
+    expect(free).toEqual([["18:00", true, true], ["19:45", false, true], ["21:30", true, true], ["23:15", true, true]]);
+    expect(await s.disagreements(id)).toEqual([]);
+  });
+
+  test("a whole evening goes to its end after midnight, and the ones around it stay", async () => {
+    const s = site();
+    const { id } = await s.place(tables("A"), evening);
+    await shut(s, id, null);
+    expect(await s.readDay(id)).toEqual([]);
+    for (const other of [plusDays(SOON, -1), LATER]) {
+      expect((await s.readDay(id, other)).map((t) => localTime(t.start, BERLIN))).toEqual(["18:00", "19:45", "21:30", "23:15"]);
+      expect(await s.disagreements(id, other)).toEqual([]);
+    }
+  });
+
+  test("it holds through new hours, a redrawn plan and the daily roll, and opens again", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"));
+    await shut(s, id, ["B"]);
+    const { closed: [all] } = await shut(s, id, null, { fromDay: LATER, toDay: LATER });
+    must(await s.calendars.update(OWNER, id, { week: everyDay(["08:00", "20:00"]) }));
+    must(await s.draw(id, { ...tables("A", "B", "C"), revision: s.planOf(id).revision }));
+    expect((await rollOpenHours(s.places)).failed).toEqual([]);
+    expect(new Set((await s.readDay(id)).map((t) => t.free.includes(table("B"))))).toEqual(new Set([false]));
+    expect(await s.readDay(id, LATER)).toEqual([]);
+    must(await s.calendars.openAgain(OWNER, id, the(all, "a closed time").id));
+    expect((await s.readDay(id, LATER)).length).toBe(12);
+    expect(must(await s.calendars.closedTimes(OWNER, id)).map((c) => c.table)).toEqual(["B"]);
+  });
+
+  test("bookings stay, and one closed in the middle of booking is still finished", async () => {
+    const s = site();
+    const { id, table } = await s.place(tables("A", "B"));
+    const time = await s.firstTime(id);
+    must(await s.book(table("A"), time));
+    const held = must(await s.hold(table("B"), time, ANNA));
+    // The one who is just booking gets their table as well, so the owner has to know.
+    expect((await shut(s, id, null)).stillBooked).toBe(2);
+    must(await commitHold(s.booking, table("B"), held.holdId, "Anna", null, ANNA));
+    expect(must(await getOwnedCalendar(s.booking, { id, owner: OWNER })).bookings).toHaveLength(2);
+  });
+
+  test("forty people booking while it closes: whoever got in before keeps the booking, nobody gets in after", async () => {
+    const s = site();
+    const { id } = await s.place(seats(40));
+    const { items } = s.planOf(id);
+    const time = await s.firstTime(id);
+    const [, ...tried] = await Promise.all([shut(s, id, null), ...items.map((i) => s.book(i.id, time))]);
+    const after = await Promise.all(items.map((i) => s.book(i.id, time)));
+    expect(after.filter((b) => b.ok)).toEqual([]);
+    expect(must(await getOwnedCalendar(s.booking, { id, owner: OWNER })).bookings).toHaveLength(tried.filter((b) => b.ok).length);
+  });
+
+  test("a calendar without a plan: no page, search or pass offers the closed hours", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["10:00", "14:00"]) });
+    must(await s.calendars.setListing(OWNER, id, { kind: "sport/tennis-court", place: "Court", lat: 50.94, lon: 6.96 }));
+    await shut(s, id, null, { hours: { from: "11:00", to: "13:00" } });
+    const hit = must(await searchCalendars(s.places, { lat: 50.94, lon: 6.96, km: 5, kind: null, maxPriceCents: null, people: null, day: SOON, days: 1, from: "00:00", to: "24:00" })).hits[0];
+    expect(hit?.slots.map((t) => localTime(t.start, BERLIN))).toEqual(["10:00", "13:00"]);
+    expect((await s.hold(id, { start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) })).ok).toBe(false);
+  });
+
+  test("nobody else's calendar", async () => {
+    const s = site();
+    const [mine, other] = [await s.place(tables("A")), await s.place(tables("A"), {}, ANNA)];
+    const { closed: [theirs] } = must(await s.calendars.close(ANNA, other.id, { ...day, tables: null }));
+    expect(refusal(await s.calendars.close(OWNER, other.id, { ...day, tables: null }))).not.toBeNull();
+    expect(refusal(await s.calendars.closedTimes(OWNER, other.id))).not.toBeNull();
+    expect(refusal(await s.calendars.openAgain(OWNER, mine.id, the(theirs, "a closed time").id))).not.toBeNull();
+    expect(must(await s.calendars.closedTimes(ANNA, other.id))).toHaveLength(1);
+  });
+});
+
+describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
+  /** A calendar whose hours were changed after people had booked it at times that do not fit the new ones. */
+  const changed = async (capacity: number) => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["08:00", "20:00"]), slotMinutes: 30, bufferMinutes: 20, capacity });
+    const busy = [["10:10", "10:40"], ["11:30", "12:00"], ["14:05", "14:35"], ["18:00", "19:00"]] as const;
+    // Straight into deltat: nobody can book a time that is not on offer.
+    await s.dt.bookings.create(busy.flatMap(([from, to]) => Array.from({ length: capacity }, () => ({ resourceId: id, start: at(SOON, from, BERLIN), end: at(SOON, to, BERLIN) }))));
+    must(await s.book(id, { start: at(SOON, "08:00", BERLIN), end: at(SOON, "08:30", BERLIN) }));
+    must(await saveAvailability(s.places, { id, owner: OWNER, week: everyDay(["08:00", "14:00"], ["16:00", "17:50"]), slotMinutes: 30, priceCents: null }));
+    const record = the(s.registry.get(id), "a calendar");
+    const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
+    const offered = async () => {
+      const { spans, turnoverMinutes } = await openTime(s.places, id, day.start, day.end);
+      return timesIn(spans, record, turnoverMinutes, day);
+    };
+    return { ...s, id, offered, all: offeredTimes({ ...record, turnoverMinutes: 20, fromDay: SOON, toDay: SOON }) };
+  };
+
+  for (const capacity of [1, 2]) {
+    test(`with room for ${capacity}, exactly the times that are offered can be held, also beside a booking the new hours leave outside`, async () => {
+      const s = await changed(capacity);
+      const offered = new Set((await s.offered()).map((t) => t.start));
+      const held = await Promise.all(s.all.map(async (time) => {
+        // One after the other would be the same: each hold is let go, and no two of these times touch.
+        const got = await s.hold(s.id, time);
+        if (got.ok) await releaseHold(s.booking, s.id, got.value.holdId);
+        return got.ok ? [localTime(time.start, BERLIN)] : [];
+      }));
+      expect(held.flat()).toEqual(s.all.filter((t) => offered.has(t.start)).map((t) => localTime(t.start, BERLIN)));
+      expect(held.flat().length).toBeGreaterThan(2);
+      expect(offered.size).toBeLessThan(s.all.length);
+    });
+  }
+
+  test("nothing beside the offered times is held: shifted, longer, closed or over already", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["00:00", "24:00"]), slotMinutes: 60 });
+    const { start, end } = { start: at(SOON, "17:00", BERLIN), end: at(SOON, "18:00", BERLIN) };
+    const hour = end - start;
+    const over = Math.floor(Date.now() / hour) * hour - 3 * hour;
+    await s.dt.rules.create([{ resourceId: id, start: end, end: end + hour, blocking: true }]);
+    const odd = [[start + 7 * 60_000, end + 7 * 60_000], [start, end + 10 * hour], [start, start + hour / 2], [end, end + hour], [over, over + hour]] as const;
+    for (const [from, to] of odd) expect(refusal(await s.hold(id, { start: from, end: to }))).not.toBeNull();
+    expect(await s.dt.holds.get(id)).toEqual([]);
+    must(await s.hold(id, { start, end }));
+  });
+
+  test("every time of the day can be booked, whatever the order", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
+    const record = the(s.registry.get(id), "a calendar");
+    const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
+    const read = await openTime(s.places, id, day.start, day.end);
+    const times = timesIn(read.spans, record, read.turnoverMinutes, day);
+    expect(times.map((t) => localTime(t.start, BERLIN))).toEqual(["09:00", "10:15", "11:30", "12:45", "14:00", "15:15"]);
+    const booked = await Promise.all([...times].reverse().map((t) => s.book(id, t)));
+    expect(booked.flatMap((b) => refusal(b) ?? [])).toEqual([]);
+  });
+
+  test("an assistant with a pass, or one that asks for a meeting, is offered the same room", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
+    await s.dt.bookings.create([{ resourceId: id, start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) }]);
+    const window = { from: at(SOON, "09:00", BERLIN), to: at(SOON, "17:00", BERLIN) };
+    const { token } = must(s.passes.create({ owner: OWNER, calendarId: id, ...window, lengthsMinutes: [60], maxBookings: 1 }));
+    const { free } = must(await s.passes.findTimes({ token, caller: ANNA }));
+    expect(free.map((f) => [localTime(f.start, BERLIN), localTime(f.end, BERLIN)])).toEqual([["09:00", "10:45"], ["12:15", "17:00"]]);
+    expect(refusal(await s.passes.hold({ token, caller: ANNA, start: at(SOON, "10:00", BERLIN) }))).toContain("not free");
+    must(await s.passes.hold({ token, caller: ANNA, start: at(SOON, "09:45", BERLIN) }));
+  });
+});
+
 describe.skipIf(!enabled)("limits", () => {
   const took = async <T>(what: () => Promise<T>): Promise<{ ms: number; value: T }> => {
     const began = performance.now();
@@ -899,6 +1170,10 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     must(await calendars.update(OWNER, id, { week: everyDay(["10:15", "14:15"]) }));
     // 10:15 to 11:15 fits by itself, but its turnover runs into the booking at 11:30.
     expect(await disagreements(id)).toEqual([]);
+    // Now that booking is after closing, and still in the way.
+    must(await calendars.update(OWNER, id, { week: everyDay(["10:15", "11:15"]) }));
+    expect((await readDay(id)).map((t) => t.free.includes(table("B")))).toEqual([false]);
+    expect(await disagreements(id)).toEqual([]);
   });
 
   test("the one who booked sees the seat in their bookings and can cancel, and so can the owner", async () => {
@@ -916,6 +1191,30 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     must(await cancelOwnedBooking(booking, { id, owner: OWNER, bookingId: second.bookingId }));
     expect(must(await listMyBookings(mine, ANNA))).toEqual([]);
     expect((await readDay(id))[0]?.free).toHaveLength(3);
+  });
+
+  test("the owner's agent lists a full cinema in pages, and cancels one group of it", async () => {
+    const s = site();
+    const { id } = await s.place(seats(300));
+    const time = await s.firstTime(id);
+    const all = s.planOf(id).items.map((i) => i.id);
+    const pairs = Array.from({ length: 150 }, (_, i) => all.slice(i * 2, i * 2 + 2));
+    const booked = await Promise.all(pairs.map(async (pair) => must(await s.bookTogether(pair, time)).bookingId));
+    const pages = async () => {
+      const seen: { id: string; what: string }[] = [];
+      for (let after: string | null | undefined; after !== null; ) {
+        const page = must(await s.calendars.bookings(OWNER, { fromDay: TODAY, toDay: LATER, limit: 60, after }));
+        seen.push(...page.bookings);
+        after = page.next;
+      }
+      return seen;
+    };
+    const seen = await pages();
+    expect(seen).toHaveLength(150);
+    expect(new Set(seen.map((b) => b.what)).size).toBe(150);
+    must(await s.calendars.cancelBooking(OWNER, id, the(booked[0], "a booking")));
+    expect(await pages()).toHaveLength(149);
+    expect((await s.readDay(id))[0]?.free).toHaveLength(2);
   });
 
   test("a calendar with a booked table is not deleted, one without is, with all its tables", async () => {
@@ -946,32 +1245,59 @@ describe.skipIf(!enabled)("search", () => {
     const { id, table } = await s.place(plan, { price: { cents: 1_000 } });
     must(await s.calendars.setListing(OWNER, id, HERE_LISTED));
     const search = async (query: Partial<SearchQuery> = {}) => must(await searchCalendars(s.places, { ...HERE, day: SOON, days: 1, ...query }));
-    const spots = async (query: Partial<SearchQuery> = {}) => (await search(query)).hits[0]?.slots[0]?.spots?.first.map((x) => x.name) ?? null;
+    const spots = async (query: Partial<SearchQuery> = {}) => {
+      const free = (await search(query)).hits[0]?.slots[0]?.spots;
+      return free ? { [free.kind]: (free.kind === "each" ? free.first : free.spots).map((x) => x.name) } : null;
+    };
     return { ...s, id, table, search, spots };
   };
 
-  test("a place is found for the people and the price only while a table that fits is free", async () => {
+  test("a place is found for the people and the price only while there is room for them", async () => {
     const { id, table, search, spots, readDay, book, firstTime } = await restaurant();
-    expect(await spots()).toEqual(["Two", "Four", "Ten"]);
-    expect(await spots({ people: 3 })).toEqual(["Four", "Ten"]);
-    expect(await spots({ people: 3, maxPriceCents: 1_000 })).toEqual(["Four"]);
-    expect(await spots({ people: 5, maxPriceCents: 4_999 })).toBeNull();
-    expect(await spots({ people: 11 })).toBeNull();
-    expect(await spots({ maxPriceCents: 0 })).toEqual(["Four"]);
+    expect(await spots()).toEqual({ each: ["Two", "Four", "Ten"] });
+    expect(await spots({ people: 3 })).toEqual({ each: ["Four", "Ten"] });
+    expect(await spots({ people: 3, maxPriceCents: 1_000 })).toEqual({ each: ["Four"] });
+    expect(await spots({ people: 5, maxPriceCents: 4_999 })).toEqual({ together: ["Four", "Two"] });
+    // One booking takes two of these three tables.
+    expect(await spots({ people: 14 })).toEqual({ together: ["Ten", "Four"] });
+    expect(await spots({ people: 15 })).toBeNull();
+    expect(await spots({ maxPriceCents: 0 })).toEqual({ each: ["Four"] });
     const [hit] = (await search()).hits;
     expect({ lowest: hit?.priceCents, differ: hit?.pricesDiffer }).toEqual({ lowest: null, differ: true });
 
     const first = await firstTime(id);
     must(await book(table("Ten"), first));
-    expect((await search({ people: 5 })).hits[0]?.slots.map((s) => s.start)).toEqual((await readDay(id)).slice(1).map((t) => t.start));
+    expect((await search({ people: 7 })).hits[0]?.slots.map((s) => s.start)).toEqual((await readDay(id)).slice(1).map((t) => t.start));
     for (const time of (await readDay(id)).slice(1)) must(await book(table("Ten"), time));
-    expect((await search({ people: 5 })).hits).toEqual([]);
-    expect(await spots({ people: 4 })).toEqual(["Four"]);
+    expect((await search({ people: 7 })).hits).toEqual([]);
+    expect(await spots({ people: 6 })).toEqual({ together: ["Four", "Two"] });
+    expect(await spots({ people: 4 })).toEqual({ each: ["Four"] });
+  });
+
+  test("other servers are told how large a party there is room for at each time, and it can be booked", async () => {
+    const { id, table, readDay, book, bookTogether, calendars, dt, registry } = await restaurant();
+    must(await calendars.setListing(OWNER, id, { ...HERE_LISTED, website: "here.example" }));
+    const key = await openSigningKey(join(scratchDir, `key-${randomUUID()}.json`));
+    const address = "https://here.example";
+    const times = await readDay(id);
+    /** The room at each time that day, as another server reads it. */
+    const rooms = async () => {
+      const document = await listingsDocument({ dt, registry, key, address, name: "Here", assistants: true, operatorsOnly: true, now: Date.now });
+      const listing = the((await readDocument(JSON.stringify(document), address, Date.now()))?.copies[0]?.listing, "the listing");
+      return times.map((t) => listing.free.find(([start, end]) => start <= t.start && end >= t.end)?.[2] ?? null);
+    };
+    expect(await rooms()).toEqual([14, 14, 14, 14]);
+    const [first, second] = [the(times[0], "a first time"), the(times[1], "a second time")];
+    must(await book(table("Ten"), first));
+    for (const name of ["Ten", "Two", "Four"]) must(await book(table(name), second));
+    expect(await rooms()).toEqual([6, null, 14, 14]);
+    must(await bookTogether([table("Four"), table("Two")], first));
+    expect(await rooms()).toEqual([null, null, 14, 14]);
   });
 
   test("every table a search names can be held right after, and a full place is not found", async () => {
     const { id, search, hold } = await restaurant();
-    const named = async () => (await search()).hits.flatMap((h) => h.slots.flatMap((t) => (t.spots?.first ?? []).map((x) => ({ id: x.id, start: t.start, end: t.end }))));
+    const named = async () => (await search()).hits.flatMap((h) => h.slots.flatMap((t) => (t.spots?.kind === "each" ? t.spots.first : []).map((x) => ({ id: x.id, start: t.start, end: t.end }))));
     const first = await named();
     expect(first).toHaveLength(12);
     expect((await Promise.all(first.map((t) => hold(t.id, t)))).flatMap((h) => refusal(h) ?? [])).toEqual([]);

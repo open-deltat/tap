@@ -7,11 +7,14 @@ import { whileClosing } from "../closing";
 import { collapseDisplayText } from "../display-text";
 import { MAX_CALENDARS_PER_OWNER, type MyCalendarsService } from "../my-calendars";
 import { deleteOwnedCalendar, openOwnedCalendar } from "../owned-calendar-service";
+import type { GuestNotes } from "../guest-mail";
+import type { RequestContact } from "../meeting-requests";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../public-bookables";
+import type { PublicFetch } from "../public-fetch";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
 import { applyChanges, beforeOn, compare, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
-import { calendarUrl, fetchLink } from "./fetch-link";
+import { calendarUrl, readLink } from "./calendar-link";
 import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
 import type { ImportRecord, Imports } from "./imports";
@@ -58,6 +61,8 @@ export interface ImportView {
   /** Where it can be read again from, as a host name only. */
   readonly readsFrom: string | null;
   readonly readAt: number;
+  /** That in words, by the calendar's clock. Written here, because two browsers and this server each put a day and a time together differently. */
+  readonly readAtSays: string;
   /** The last day repeating bookings were copied for, or null where nothing repeats. */
   readonly until: Until | null;
 }
@@ -124,10 +129,11 @@ export interface ImportDeps {
   readonly registry: BookableRegistry;
   readonly details: BookingDetailsStore;
   readonly calendars: Pick<MyCalendarsService, "create">;
-  readonly payments: Pick<Purchases, "refundCalendar">;
+  readonly payments: Pick<Purchases, "refundCalendar" | "paidFor">;
+  readonly mail: GuestNotes;
   readonly imports: Imports;
   readonly limiter: RateLimiter;
-  readonly fetchLink?: (url: string) => Promise<Read<Uint8Array>>;
+  readonly fetchPublic: PublicFetch;
   readonly now?: () => number;
 }
 
@@ -137,11 +143,13 @@ export interface PreviewInput {
   readonly browserZone: string | null;
 }
 
+type Contact = () => Promise<RequestContact | null>;
+
 export interface ImportService {
   /** What was understood, and nothing made. */
   preview(owner: string, input: PreviewInput): Promise<Outcome<Understanding>>;
-  /** Make the calendars, closed. */
-  create(owner: string, input: PreviewInput): Promise<Outcome<{ import: ImportView; summary: Summary }>>;
+  /** Make the calendars, closed. `contact` as in MyCalendarsService: where the owner hears about bookings made later. */
+  create(owner: string, input: PreviewInput, contact?: Contact): Promise<Outcome<{ import: ImportView; summary: Summary }>>;
   /** Read the old calendar once more and say what changed. Nothing is written. */
   look(owner: string, importId: string, look: Look): Promise<Outcome<Difference>>;
   /** Carry out what was seen, and open. Where the old calendar changed since, it says what is different now and does nothing. */
@@ -181,7 +189,7 @@ const whatChanged = (before: Said, after: Said): string =>
 export function createImportService(deps: ImportDeps): ImportService {
   const now = deps.now ?? Date.now;
   const copy = { dt: deps.dt, details: deps.details, now };
-  const owned = { dt: deps.dt, registry: deps.registry, payments: deps.payments, details: deps.details, now };
+  const owned = { dt: deps.dt, registry: deps.registry, payments: deps.payments, details: deps.details, mail: deps.mail, now };
   /** One change at a time for each owner, so that two together don't get past what one account may have. */
   const oneAtATime = <T>(owner: string, work: () => Promise<T>) => calendarWrites(`import ${owner}`, work);
 
@@ -193,7 +201,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   async function readFrom(source: Source, window: Window, { zone, zones, notInTable = "" }: Pick<Choices, "zone" | "zones" | "notInTable">, browserZone: string | null): Promise<Read<SourceReading>> {
     const options = { window, zone: zone ?? null, fallback: browserZone ?? "UTC", zoneNames: zones };
     if (source.kind === "given") return readGivenTable(source.table, options);
-    const bytes = source.kind === "file" ? ok(source.bytes) : await (deps.fetchLink ?? fetchLink)(source.url);
+    const bytes = source.kind === "file" ? ok(source.bytes) : await readLink(source.url, deps.fetchPublic);
     if (!bytes.ok) return bytes;
     const read = await readSource(bytes.value, options);
     if (!read.ok) return read;
@@ -250,6 +258,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       open: !isWaiting(record),
       readsFrom: record.link === null ? null : (calendarUrl(record.link)?.hostname ?? null),
       readAt: record.readAt,
+      readAtSays: sayWhen({ start: record.readAt, end: null, wholeDay: false }, record.zone),
       until: record.repeats ? untilOf(record.until, record.zone) : null,
     };
   }
@@ -282,11 +291,11 @@ export function createImportService(deps: ImportDeps): ImportService {
     readonly copies: { readonly calendarId: string; readonly targets: Target[] }[];
   }
 
-  async function makeCalendars(owner: string, layout: Layout): Promise<Outcome<Made>> {
+  async function makeCalendars(owner: string, layout: Layout, contact?: Contact): Promise<Outcome<Made>> {
     const shape = { timezone: layout.zone, week: layout.week, slotMinutes: layout.slotMinutes, capacity: layout.capacity, notOpenYet: "loading" } as const;
     const target = (resourceId: string, entries: readonly SourceEntry[]): Target => ({ resourceId, entries, keep: new Map() });
     if (layout.as === "tables") {
-      const made = await deps.calendars.create(owner, { ...shape, name: layout.name, floor: planOf(layout.parts) });
+      const made = await deps.calendars.create(owner, { ...shape, name: layout.name, floor: planOf(layout.parts) }, contact);
       if (!made.ok) return made;
       const { id, floor } = made.value;
       const tables = layout.parts.map((part) => ({ part, id: floor?.items.find((i) => sameName(i.name) === sameName(part.name))?.id ?? "" }));
@@ -294,7 +303,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     }
     const made: { id: string; part: Layout["parts"][number] }[] = [];
     for (const part of layout.parts) {
-      const calendar = await deps.calendars.create(owner, { ...shape, name: part.name });
+      const calendar = await deps.calendars.create(owner, { ...shape, name: part.name }, contact);
       if (!calendar.ok) {
         await discard(owner, made.map((m) => m.id));
         return calendar;
@@ -324,7 +333,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     );
   }
 
-  async function create(owner: string, input: PreviewInput): Promise<Outcome<{ import: ImportView; summary: Summary }>> {
+  async function create(owner: string, input: PreviewInput, contact?: Contact): Promise<Outcome<{ import: ImportView; summary: Summary }>> {
     const understood = await preview(owner, input);
     if (!understood.ok) return understood;
     if (understood.value.state === "asks") return fail("Something in that calendar still has to be answered first. Look at it once more.");
@@ -341,7 +350,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (same) return ok({ import: view(same), summary });
     if ((await storedFor(owner)) + layout.writes > MAX_BOOKINGS) return fail(TOO_MANY);
 
-    const made = await makeCalendars(owner, layout);
+    const made = await makeCalendars(owner, layout, contact);
     if (!made.ok) return made;
     const { calendarIds, parts, copies } = made.value;
     try {
@@ -595,7 +604,7 @@ export function createImportService(deps: ImportDeps): ImportService {
 
   return {
     preview: (owner, input) => limited(owner, NOT_READ, () => preview(owner, input)),
-    create: (owner, input) => limited(owner, NOT_MADE, () => oneAtATime(owner, () => create(owner, input))),
+    create: (owner, input, contact) => limited(owner, NOT_MADE, () => oneAtATime(owner, () => create(owner, input, contact))),
     look: (owner, importId, look) =>
       limited(owner, NOT_READ, async () => {
         const planned = await planFor(owner, importId, look);

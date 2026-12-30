@@ -1,0 +1,179 @@
+import type { DeltaT } from "@open-deltat/client";
+import { costsMore, priceNow } from "./agreed-price";
+import {
+  MAX_QUERY_WINDOW_MS,
+  NOT_OPEN_YET,
+  REQUESTS_ONLY,
+  commitHold,
+  holdTogether,
+  openTime,
+  ownsAll,
+  releaseHold,
+  type HoldDeps,
+  type Outcome,
+} from "./bookable-service";
+import type { GuestNotes } from "./guest-mail";
+import type { HoldBudget, HoldCaller } from "./hold-budget";
+import { formatMoney } from "./money";
+import { cancelMyBooking, listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
+import { timesIn, wholeDay } from "./offered-times";
+import { isPlace, placeDay } from "./place-times";
+import type { BookableRecord } from "./public-bookables";
+import type { Purchases } from "./purchase-service";
+import { slotReadStart, type Slot } from "./slots";
+
+// Booking directly for somebody who is signed in but not on the site: what the booking page does, for
+// their agent. The same holds, limits, prices and payments, and what is booked is in the same list.
+
+export interface DirectBookingDeps extends HoldDeps {
+  dt: DeltaT;
+  payments: Pick<Purchases, "takesPayment" | "start" | "paidFor" | "refundBooking">;
+  meetings: MyBookingsDeps["meetings"];
+  cancelling: MyBookingsDeps["cancelling"];
+  notify: MyBookingsDeps["notify"];
+  mail: GuestNotes;
+  holdBudget: HoldBudget;
+  /** The site's address, for the page a payment comes back to. Null where there is none, and then nothing is paid here. */
+  bookingBase: string | null;
+  now: () => number;
+}
+
+export interface FreeTime extends Slot {
+  /** The names of the tables or seats that are free then, or null on a calendar without a plan. */
+  readonly free: readonly string[] | null;
+}
+
+export interface HeldTime extends Slot {
+  readonly holdId: string;
+  readonly expiresAt: number;
+  readonly calendar: BookableRecord;
+  readonly totalCents: number;
+  /** Paid by card to be booked. Otherwise a price is paid to the owner directly. */
+  readonly paidByCard: boolean;
+}
+
+export type Booked = { readonly kind: "booked"; readonly bookingId: string; readonly mailed: boolean } | { readonly kind: "to_pay"; readonly url: string };
+
+export type DirectBookings = ReturnType<typeof createDirectBookings>;
+
+const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+const NO_SUCH_CALENDAR = "That calendar does not exist.";
+const NOT_READ = "That could not be read just now. Try again in a moment.";
+const HOLD_GONE = "That hold is not open any more. Look at what is free and hold it again.";
+
+export function createDirectBookings(deps: DirectBookingDeps) {
+  const { registry, openHolds, payments, now } = deps;
+
+  /** Why this may not go on, when it costs more now than the person agreed to. */
+  const priceRose = (ids: readonly string[], agreedCents: number, currency: string): string | null => {
+    const price = priceNow(registry, ids);
+    if (!costsMore(price, { amountCents: agreedCents, currency })) return null;
+    return `The price is ${formatMoney(price.amountCents, currency)} now, more than the person agreed to. Ask them, then try again with expected_price_cents ${price.amountCents}.`;
+  };
+
+  /** The hold, if this account placed it. */
+  const mine = (account: string, holdId: string) => {
+    const hold = openHolds.get(holdId);
+    return hold?.account === account ? hold : undefined;
+  };
+
+  return {
+    /** The times still to come on one day (YYYY-MM-DD, by the clock there), and what is free at each. */
+    async free(calendarId: string, day: string): Promise<Outcome<{ calendar: BookableRecord; times: FreeTime[] }>> {
+      const calendar = registry.get(calendarId);
+      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      if (calendar.notOpenYet) return fail(NOT_OPEN_YET);
+      if (calendar.bookingMode === "request") return fail(`${REQUESTS_ONLY} Use find_meeting_times and request_meeting.`);
+      const read = async (): Promise<FreeTime[]> => {
+        if (isPlace(calendar)) {
+          const names = new Map(calendar.floor.items.map((i) => [i.id, i.name]));
+          return (await placeDay(deps.dt, calendar, day, now())).map((t) => ({ ...t, free: t.free.flatMap((id) => names.get(id) ?? []) }));
+        }
+        const midnights = wholeDay({ week: {}, timezone: calendar.timezone }, day);
+        if (!midnights || midnights.start > now() + MAX_QUERY_WINDOW_MS) return [];
+        // From where the booking page and a hold read it. One slot further: the last one may end after midnight.
+        const open = await openTime(deps, calendarId, slotReadStart(now()), midnights.end + calendar.slotMinutes * 60_000);
+        return timesIn(open.spans, calendar, open.turnoverMinutes, midnights)
+          .filter((t) => t.start >= now())
+          .map((t) => ({ ...t, free: null }));
+      };
+      return read().then(
+        (times) => ({ ok: true, value: { calendar, times } }),
+        () => fail(NOT_READ)
+      );
+    },
+
+    /**
+     * Hold one time on a calendar, or on every one of these tables or seats of its plan. `agreedCents`
+     * is what the person was told it costs, perhaps by another site's search; null when nobody said.
+     */
+    async hold(
+      caller: HoldCaller & { readonly account: string },
+      input: { calendarId: string; names: readonly string[]; start: number; agreedCents: number | null }
+    ): Promise<Outcome<HeldTime>> {
+      const { calendarId, names, start, agreedCents } = input;
+      const calendar = registry.get(calendarId);
+      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      const byName = new Map(calendar.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
+      const unknown = names.find((name) => !byName.has(name.trim().toLowerCase()));
+      if (unknown !== undefined) return fail(`There is no ${unknown} here. find_free_times lists what there is.`);
+      if (calendar.floor && names.length === 0) return fail("Say which tables or seats, by the names find_free_times gives.");
+      const ids = calendar.floor ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
+      const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
+      if (rose) return fail(rose);
+      const counted = !ownsAll(registry, ids, caller.account);
+      if (counted && deps.holdBudget.ask(caller, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
+      const end = start + calendar.slotMinutes * 60_000;
+      const held = await holdTogether(deps, ids, start, end, caller.account);
+      if (!held.ok) {
+        if (counted) deps.holdBudget.refused(caller, ids.length);
+        return held;
+      }
+      return {
+        ok: true,
+        value: {
+          ...held.value,
+          calendar,
+          start,
+          end,
+          totalCents: priceNow(registry, ids).amountCents,
+          paidByCard: ids.some((id) => payments.takesPayment(id)),
+        },
+      };
+    },
+
+    /**
+     * Book what this account holds, or say where it is paid for, which books it. The person was told
+     * `agreedCents`; if the owner has raised the price since, nothing is booked.
+     */
+    async book(account: string, input: { holdId: string; name: string; email: string | null; agreedCents: number }): Promise<Outcome<Booked>> {
+      const { holdId, name, email, agreedCents } = input;
+      const hold = mine(account, holdId);
+      if (!hold) return fail(HOLD_GONE);
+      const { calendarId } = hold;
+      const calendar = registry.get(calendarId);
+      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      const ids = [hold, ...hold.more].map((h) => h.calendarId);
+      const rose = priceRose(ids, agreedCents, calendar.currency);
+      if (rose) return fail(rose);
+      if (ids.some((id) => payments.takesPayment(id))) {
+        if (!deps.bookingBase) return fail("Card payments are not set up on this server.");
+        const returnUrl = `${deps.bookingBase}/b/${calendarId}/payment/${holdId}`;
+        const started = await payments.start({ calendarId, holdId, bookedBy: name, email, account, returnUrl, agreed: null });
+        return started.ok ? { ok: true, value: { kind: "to_pay", url: started.value.url } } : started;
+      }
+      const booked = await commitHold(deps, calendarId, holdId, name, email, account);
+      return booked.ok ? { ok: true, value: { kind: "booked", bookingId: booked.value.bookingId, mailed: booked.value.mailed } } : booked;
+    },
+
+    async release(account: string, holdId: string): Promise<Outcome<null>> {
+      const hold = mine(account, holdId);
+      if (!hold) return fail("That hold is not open any more, so there is nothing to give back.");
+      await releaseHold(deps, hold.calendarId, holdId);
+      return { ok: true, value: null };
+    },
+
+    list: (account: string): Promise<Outcome<MyBooking[]>> => listMyBookings(deps, account),
+    cancel: (account: string, bookingId: string): Promise<Outcome<null>> => cancelMyBooking(deps, account, bookingId),
+  };
+}
