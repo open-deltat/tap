@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { renderCalendar } from "./ics";
+import { renderCalendar } from "../ics";
 
 const encoder = new TextEncoder();
 const FIXED_NOW = 1_751_000_000_000; // fixed so output is deterministic (no Date.now())

@@ -105,8 +105,9 @@ export class Bookings {
 
   /** Bookings for many resources in one round-trip, grouped by resource id. Every requested id is
    *  present in the result (empty array if it has none), so callers can index without a fallback.
-   *  Ids are positional ($N) params, never spliced into the SQL. */
-  async getMany(resourceIds: string[]): Promise<Record<string, Booking[]>> {
+   *  Ids are positional ($N) params, never spliced into the SQL. With a `window`, only those that
+   *  overlap it, filtered as in {@link get}. */
+  async getMany(resourceIds: string[], window?: { start: number; end: number }): Promise<Record<string, Booking[]>> {
     const grouped: Record<string, Booking[]> = {};
     for (const id of resourceIds) grouped[id] = [];
     if (resourceIds.length === 0) return grouped;
@@ -114,15 +115,17 @@ export class Bookings {
     const batches = await Promise.all(
       chunk(resourceIds, MAX_IN_CLAUSE_IDS).map((ids) => {
         const placeholders = ids.map((_, i) => `$${i + 1}`).join(", ");
+        const overlap = window ? ` AND start < $${ids.length + 1} AND "end" > $${ids.length + 2}` : "";
         return this.sql.unsafe(
-          `SELECT * FROM bookings WHERE resource_id IN (${placeholders})`,
-          [...ids]
+          `SELECT * FROM bookings WHERE resource_id IN (${placeholders})${overlap}`,
+          [...ids, ...(window ? [window.end, window.start] : [])]
         );
       })
     );
     for (const rows of batches) {
       for (const row of rows) {
         const b = mapBooking(row);
+        if (window && !(b.start < window.end && b.end > window.start)) continue;
         (grouped[b.resourceId] ??= []).push(b);
       }
     }

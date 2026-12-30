@@ -1,10 +1,12 @@
 import { redirect } from "next/navigation";
-import { myBookables, whoAmI } from "@open-deltat/examples/actions/my-bookables";
+import { myBookables, myOwnerMail, whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
-import { DashboardHeader } from "@/components/dashboard/dashboard-header";
+import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
+import { DashboardHeader }from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
+import { OwnerMailChoice } from "@/components/dashboard/owner-mail-choice";
 import { ConnectAgent } from "@/components/connect-agent";
 import { AmbientBackground } from "@/components/ambient-background";
 
@@ -38,6 +40,10 @@ export default async function DashboardPage({
     })
   );
 
+  const mail = await myOwnerMail();
+  // In hours, because the server does not know what time it is where the owner is.
+  const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
+
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-12 sm:px-6">
       <AmbientBackground />
@@ -49,7 +55,19 @@ export default async function DashboardPage({
         </p>
       ) : null}
 
-      {calendars.length > 0 ? <CalendarList calendars={calendars} /> : null}
+      {hoursWithoutMail > 0 ? (
+        <p className="rounded-xl border border-dt-held/40 bg-dt-held-soft px-3.5 py-2.5 text-sm text-pretty text-dt-held-ink">
+          Today&apos;s {TYPED_A_DAY.owner.booked} confirmation emails to your guests are used up. For another {hoursWithoutMail === 1 ? "hour" : `${hoursWithoutMail} hours`} the
+          booking page tells guests when no email will come. They can book as always.
+        </p>
+      ) : null}
+
+      {calendars.length > 0 ? (
+        <>
+          <CalendarList calendars={calendars} />
+          <OwnerMailChoice initial={mail} />
+        </>
+      ) : null}
       <ConnectAgent />
     </main>
   );

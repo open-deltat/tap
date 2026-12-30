@@ -13,6 +13,10 @@ import * as bookable from "@open-deltat/examples/lib/bookable-service";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
 import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service";
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
+import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
+import { addressBlock } from "@open-deltat/examples/lib/address-block";
+import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
+import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
@@ -120,8 +124,9 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
       if (bookable.holdNeedsSignIn(publicRegistry.get(msg.resourceId), false)) {
         throw new Error("Sign in to book this time.");
       }
+      if (holdBudget.ask({ account: null, address: wsIp.get(ws) ?? "unknown" }) !== "allowed") throw new Error("Too many holds just now. Try again later.");
       const held = await bookable.holdSlot(
-        { dt: state.client, registry: publicRegistry, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
         msg.resourceId,
         msg.start,
         msg.end,
@@ -156,7 +161,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
     // atomically rather than released-then-rebooked. Demo fixtures keep the legacy path.
     if (state.database === "public") {
       const result = await bookable.commitHold(
-        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments },
+        { dt: state.client, registry: publicRegistry, details: bookingDetails, openHolds, payments, mail: guestMail },
         state.resourceId,
         holdId,
         msg.label ?? "",
@@ -208,6 +213,9 @@ await app.prepare();
 const signIn = await startOwnSignIn(clientIp);
 
 const server = createServer(async (req, res) => {
+  // Where anybody can sign up, limits by address are what holds (hold-budget.ts), and the pages know
+  // the address from this header alone: without a proxy that sets it, a visitor could write their own.
+  if (signIn) req.headers["x-forwarded-for"] = clientIp(req);
   const url = parse(req.url ?? "/", true);
   const pathname = url.pathname ?? "/";
   // Our docs, demos and prices are not part of a site somebody else runs.
@@ -234,7 +242,7 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
   if (pathname !== "/ws") return;
-  const ip = clientIp(req);
+  const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {
     socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n");
     socket.destroy();
@@ -364,6 +372,20 @@ async function settlePayments(): Promise<void> {
   setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
 }
 void settlePayments();
+
+// Groups of tables or seats whose cancel a restart, or an outage of deltat, left halfway.
+async function finishCancels(): Promise<void> {
+  await cancelling.finish().catch((err: unknown) => console.error(`cancels could not be finished: ${String(err)}`));
+  setTimeout(() => void finishCancels(), SETTLE_EVERY_MS);
+}
+void finishCancels();
+
+// Messages to guests that a restart, or a mail server that was down, left waiting.
+async function sendGuestMail(): Promise<void> {
+  await guestMail.run().catch((err: unknown) => console.error(`messages to guests could not be sent: ${String(err)}`));
+  setTimeout(() => void sendGuestMail(), SETTLE_EVERY_MS);
+}
+void sendGuestMail();
 
 // The listings of the servers this search was told about. Every search looks at the copies, never at them.
 const READ_NETWORK_EVERY_MS = 300_000;

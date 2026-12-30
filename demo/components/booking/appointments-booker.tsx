@@ -2,16 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
+import { CalendarCheck, Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
 import { Calendar } from "@open-deltat/examples/components/ui/calendar";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { useElsewhere, useLocale } from "@/lib/use-locale";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
+import { BookedNext, type Confirmed } from "./booked-next";
 import { HoldForm } from "./hold-form";
 import { useHold } from "./use-hold";
 import { dayKeyIn, keyOfPickerDate, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
@@ -35,6 +37,7 @@ export function AppointmentsBooker({
   signedIn,
   paidByCard,
   autoPayCard,
+  mailOn,
 }: {
   record: BookableRecord;
   prefill: Prefill;
@@ -43,6 +46,7 @@ export function AppointmentsBooker({
   paidByCard: boolean;
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
   autoPayCard: string | null;
+  mailOn: boolean;
 }) {
   const slotMs = record.slotMinutes * 60_000;
   const [open, setOpen] = useState<OpenTime | null>(null);
@@ -53,9 +57,10 @@ export function AppointmentsBooker({
   const tz = record.timezone;
   /** The calendar's, which can still be the last day of the visitor's previous month. */
   const [today] = useState<Date>(() => pickerDateOf(dayKeyIn(Date.now(), tz)));
+  const locale = useLocale();
   const time = useCallback(
-    (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
-    [tz]
+    (ms: number) => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
+    [locale, tz]
   );
 
   // The first read opens the page on the day the link names (coming back from sign-in), else on the
@@ -65,10 +70,10 @@ export function AppointmentsBooker({
   const load = useCallback(async () => {
     setLoadFailed(false);
     try {
-      const { horizonDays, spans } = await getPublicOpenTime(record.id);
+      const read = await getPublicOpenTime(record.id);
       const now = Date.now();
-      const byDay = slotsByDay(spans, slotMs, now, tz);
-      setOpen({ byDay, horizonDays });
+      const byDay = slotsByDay(record, read, now);
+      setOpen({ byDay, horizonDays: read.horizonDays });
       if (!placed.current) {
         placed.current = true;
         const first = openingDay(byDay, dayKeyIn(now, tz), requestedDay);
@@ -80,24 +85,24 @@ export function AppointmentsBooker({
       // and give them the one action that helps.
       setLoadFailed(true);
     }
-  }, [record.id, slotMs, tz, requestedDay]);
+  }, [record, tz, requestedDay]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const hold = useHold({ pageId: record.id, prefill, signedIn, reload: load });
+  const [booked, setBooked] = useState<Confirmed | null>(null);
+  const hold = useHold({ pageId: record.id, prefill, reload: load, onBooked: setBooked });
   const { held, signInFor } = hold;
 
   // A calendar day is a date, not an instant: format its parts as they are, in no zone.
-  const dateLabel = day ? new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day)) : "";
+  const dateLabel = day ? new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" }).format(pickerDateOf(day)) : "";
   const slots = (day && open?.byDay.get(day)) || [];
   const nothingFree = open !== null && open.byDay.size === 0;
 
   // Every time on this page is the calendar's local time. Say so when the visitor is somewhere else,
   // otherwise they read "14:00" as their own afternoon and arrive at the wrong hour.
-  const viewerTz = typeof Intl === "undefined" ? tz : Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzNote = viewerTz === tz ? null : `Times shown in ${tz.replace(/_/g, " ")}`;
+  const tzNote = useElsewhere(tz) ? `Times shown in ${tz.replace(/_/g, " ")}` : null;
 
   return (
     <Card>
@@ -111,6 +116,7 @@ export function AppointmentsBooker({
               setDay(keyOfPickerDate(d));
               // Walking to another day abandons the hold as surely as pressing Back does.
               hold.letGo();
+              setBooked(null);
               // Refresh so the day's times are current, not as old as the page.
               void hold.refresh();
             }}
@@ -148,14 +154,25 @@ export function AppointmentsBooker({
             <div className="bg-muted/40 flex flex-1 flex-col justify-center gap-4 rounded-lg border p-6">
               <HoldForm
                 hold={hold}
+                held={held}
                 title="Holding your slot"
                 when={`${dateLabel.split(",")[0]} at ${time(held.start)}`}
-                priceCents={record.priceCents}
-                currency={record.currency}
                 paidByCard={paidByCard}
                 autoPayCard={autoPayCard}
+                mailOn={mailOn}
                 autoFocus={prefill.name === ""}
               />
+            </div>
+          ) : booked ? (
+            <div role="status" className="flex flex-1 flex-col justify-center gap-4 rounded-lg border border-dt-line p-6">
+              <div className="flex flex-col gap-1">
+                <CalendarCheck className="size-6 text-dt-accent" />
+                <p className="text-lg font-semibold tracking-tight text-dt-ink">You are booked</p>
+                <p className="text-sm text-dt-ink-2">
+                  {dateLabel} at {time(booked.start)}
+                </p>
+              </div>
+              <BookedNext booked={booked} signedIn={signedIn} onAnother={() => setBooked(null)} />
             </div>
           ) : signInFor && day ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
@@ -199,7 +216,7 @@ export function AppointmentsBooker({
               {slots.map((s) => (
                 <button
                   key={s.start}
-                  onClick={() => hold.pick({ id: record.id, ...s })}
+                  onClick={() => hold.pick({ ids: [record.id], price: { amountCents: record.priceCents ?? 0, currency: record.currency }, ...s })}
                   disabled={hold.pending}
                   className="hover:border-primary/40 hover:bg-accent rounded-md border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50"
                 >

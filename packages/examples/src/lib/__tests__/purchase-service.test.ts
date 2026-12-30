@@ -7,7 +7,7 @@ import type { PurchaseDeps } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
-import { PAST_THE_HOLD_MS, PRICE, SELLER, killer, setupPurchases } from "./purchase-fixtures";
+import { PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
 
 // Nobody is charged without a booking, nobody books a paid time without paying, and a cancelled
 // booking always gives the money back, whoever attacks and wherever the server dies.
@@ -23,7 +23,7 @@ describe("paying for a held time", () => {
     expect(await f.books()).toEqual(ONE_SALE);
     expect(await payments.view(ANNA, holdId)).toEqual({
       ok: true,
-      value: { start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
+      value: { title: "Court 1", calendarUid: expect.stringMatching(/^ref_\w+@deltat$/), start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
     });
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
     expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
@@ -154,7 +154,7 @@ describe("attacks", () => {
   test("ten hours cannot be bought at the price of one slot, not even if the slot got shorter meanwhile", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, payments };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments };
     expect((await holdSlot(deps, "court", T, T + 600 * MIN, ANNA)).ok).toBe(false);
     expect((await holdSlot(deps, "court", T, T + 30 * MIN, ANNA)).ok).toBe(false);
     const holdId = await f.hold(payments);
@@ -184,7 +184,7 @@ describe("attacks", () => {
       for (let i = 0; i < delay; i += 1) await Bun.sleep(0);
       const booking = (await f.dt.bookings.get("court"))[0];
       if (booking) {
-        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments }, { id: "court", owner: BEN, bookingId: booking.id });
+        await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
       }
       await charging;
       await payments.settleAll();
@@ -231,7 +231,7 @@ describe("deltat answers late, twice or never", () => {
     const charging = payments.settleAll();
     await Bun.sleep(5);
     const [booking] = await f.dt.bookings.get("court");
-    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments }, { id: "court", owner: BEN, bookingId: booking.id });
+    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId: booking.id });
     gate.resolve();
     expect((await cancel).ok).toBe(true);
     await charging;
@@ -268,9 +268,11 @@ describe("cancelling", () => {
     details: f.details,
     meetings: f.service,
     payments,
+    cancelling: f.cancelling,
     notify: async (n: (typeof f.notices)[number]) => {
       f.notices.push(n);
     },
+    mail: f.mail,
     now: () => f.clock.now,
   });
 
@@ -339,7 +341,7 @@ describe("cancelling", () => {
     const { payments } = f.server();
     const first = await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
-    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments };
+    const deps = { dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail };
     expect((await cancelOwnedBooking(deps, { id: "court", owner: OWNER, bookingId: first.bookingId })).ok).toBe(false);
     expect((await cancelOwnedBooking(deps, { id: "court", owner: BEN, bookingId: first.bookingId })).ok).toBe(true);
     await payments.settleAll();
@@ -349,37 +351,24 @@ describe("cancelling", () => {
   test("the owner deletes the calendar: everyone still ahead gets the money back, a past visit stays paid", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
+    f.mail.signedIn(ANNA, "anna@example.com");
     await f.paid(payments);
     await f.paid(payments, ANNA, T + 120 * MIN);
     f.clock.now = T + 90 * MIN;
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: OWNER })).ok).toBe(false);
-    expect((await deleteOwnedCalendar({ dt: f.dt, registry: f.registry, payments }, { id: "court", owner: BEN })).ok).toBe(true);
+    const deps = { dt: f.dt, registry: f.registry, payments, details: f.details, mail: f.mail, now: () => f.clock.now };
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: OWNER })).ok).toBe(false);
+    expect((await deleteOwnedCalendar(deps, { id: "court", owner: BEN })).ok).toBe(true);
     await payments.settleAll();
     expect((await f.books()).charged).toBe(1);
+    // In the fake deltat the booking outlives its calendar. Here it goes, as it does in the real one.
+    const [ahead] = (await f.dt.bookings.get("court")).filter((b) => b.start > f.clock.now);
+    if (ahead) await f.dt.bookings.cancel(ahead.id);
+    await f.mail.run();
+    expect(f.mailed.filter((m) => m.calendarFile.method === "CANCEL").map((m) => [m.to, m.text.includes("goes back to your card")])).toEqual([["anna@example.com", true]]);
   });
 });
 
 describe("the server dies", () => {
-  /** Every point where it can die, until a run survives. Then the restarted server settles what is left. */
-  async function dieEverywhere(run: (f: ReturnType<typeof setupPurchases>, kill: ReturnType<typeof killer>) => Promise<void>) {
-    const ends: { at: number; when: string; books: Awaited<ReturnType<ReturnType<typeof setupPurchases>["books"]>> }[] = [];
-    for (const when of ["before", "after"] as const) {
-      for (let at = 1; ; at += 1) {
-        const f = setupPurchases();
-        const kill = killer(at, when);
-        await run(f, kill).catch(() => undefined);
-        const { payments, purchases } = f.server();
-        await payments.settleAll();
-        f.clock.now += PAST_THE_HOLD_MS;
-        await payments.settleAll();
-        expect(purchases.unfinished()).toEqual([]);
-        ends.push({ at, when, books: await f.books() });
-        if (!kill.died()) break;
-      }
-    }
-    return ends;
-  }
-
   test("at any step of a payment: charged exactly when booked, and nothing left reserved", async () => {
     const ends = await dieEverywhere(async (f, kill) => {
       const { payments } = f.server(kill);
@@ -399,7 +388,7 @@ describe("the server dies", () => {
     const ends = await dieEverywhere(async (f, kill) => {
       const { bookingId } = await f.paid(f.server().payments);
       const { payments } = f.server(kill);
-      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments }, { id: "court", owner: BEN, bookingId });
+      await cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments, cancelling: f.cancelling, meetings: f.service, mail: f.mail }, { id: "court", owner: BEN, bookingId });
       await payments.settleAll();
     });
     expect(ends.length).toBeGreaterThan(8);

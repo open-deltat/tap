@@ -13,7 +13,8 @@ import { dirname } from "node:path";
  *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store; erase that there as well.
+ *   Meeting requests keep the requester's contact in their own store, and a message that waits to be
+ *   sent has the address too (`GuestMail.erase`, guest-mail.ts); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -36,13 +37,19 @@ export interface BookingDetails {
   readonly note: string | null;
   readonly source: BookingSource;
   readonly createdAt: number;
+  /**
+   * The owner entered it and no message went to this address, so none goes there when it is cancelled:
+   * nothing shows that whoever has the address knows of it.
+   */
+  readonly guestUntold?: boolean;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */
 type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
 
 export interface BookingDetailsStore {
-  put(details: BookingDetails): Promise<void>;
+  /** All of these or none, so nobody has half of what was booked in one go. */
+  put(...details: BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
@@ -68,19 +75,32 @@ export const opaqueRef = (): string => `${REF_PREFIX}${crypto.randomUUID().repla
 
 export const isOpaqueRef = (label: string): boolean => label.startsWith(REF_PREFIX) && !label.includes(" ");
 
+/**
+ * What was booked in one go with this booking, itself included. The label ties them together, and it is
+ * the only thing that does: no list of a group can disagree with the bookings there are.
+ */
+export const bookedTogether = <B extends { readonly id: string; readonly label: string | null }>(all: readonly B[], one: B): B[] =>
+  one.label !== null && isOpaqueRef(one.label) ? all.filter((b) => b.label === one.label) : [one];
+
+/** What the guest's own calendar knows the booking by, wherever the file came from: one entry for a group. */
+export const calendarUid = (booking: { readonly id: string; readonly label: string | null }): string =>
+  `${booking.label !== null && isOpaqueRef(booking.label) ? booking.label : booking.id}@deltat`;
+
 export interface Who {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
   /** Read from an old kernel label, written before names left the kernel. */
   readonly legacy: boolean;
+  /** No message goes to this address about a cancel (BookingDetails). */
+  readonly guestUntold: boolean;
 }
 
 /** Who booked, for the owner: the details row, else a legacy name in the label, else nobody known. */
 export function whoBooked(booking: { label: string | null }, details: BookingDetails | undefined): Who | null {
-  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false };
+  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false, guestUntold: details.guestUntold ?? false };
   const label = booking.label?.trim();
-  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true } : null;
+  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true, guestUntold: false } : null;
 }
 
 /** A kernel booking as an authorized reader sees it: its time, and who booked it. The label stays behind. */
@@ -90,6 +110,8 @@ export interface BookingWithWho {
   readonly start: number;
   readonly end: number;
   readonly who: Who | null;
+  /** The other calendars, tables or seats booked in one go with it, by id. They are cancelled together. */
+  readonly alongWith: readonly string[];
 }
 
 /**
@@ -100,6 +122,7 @@ export async function withWho(
   store: BookingDetailsStore,
   bookings: readonly { id: string; resourceId: string; start: number; end: number; label: string | null }[]
 ): Promise<BookingWithWho[]> {
+  const groups = Map.groupBy(bookings.filter((b) => b.label !== null && isOpaqueRef(b.label)), (b) => b.label);
   return Promise.all(
     bookings.map(async (b) => ({
       id: b.id,
@@ -107,6 +130,7 @@ export async function withWho(
       start: b.start,
       end: b.end,
       who: whoBooked(b, await store.get(b.id).catch(() => undefined)),
+      alongWith: (groups.get(b.label) ?? []).filter((o) => o.id !== b.id).map((o) => o.resourceId),
     }))
   );
 }
@@ -163,9 +187,9 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
   };
 
   return {
-    async put(details) {
-      if (!rows.has(details.bookingId) && rows.size >= MAX_ROWS) throw new Error("Too many booking details are stored right now.");
-      rows.set(details.bookingId, details);
+    async put(...details) {
+      if (rows.size + details.filter((d) => !rows.has(d.bookingId)).length > MAX_ROWS) throw new Error("Too many booking details are stored right now.");
+      details.forEach((d) => rows.set(d.bookingId, d));
       flush();
     },
     async get(bookingId) {

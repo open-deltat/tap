@@ -1,6 +1,7 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { HeldTogether } from "./open-holds";
 
 /**
  * Every paid booking and how far it got. deltat never learns about money (PAY-05), so this is the only
@@ -16,6 +17,8 @@ const Purchase = z.object({
   calendarId: z.string(),
   start: z.number(),
   end: z.number(),
+  /** What is paid for and booked along with it. Not in rows from before several could be booked together. */
+  more: z.array(HeldTogether).default([]),
   holdExpiresAt: z.number(),
   /** The account (`iss#sub`) that pays and will own the booking. */
   account: z.string(),
@@ -98,8 +101,12 @@ export function openPurchaseStore(path: string, opts?: { now?: () => number }): 
   return {
     get: (id) => kept.rows.get(id),
     forBooking: ({ id, label }) =>
-      where((p) => ("bookingId" in p.state && p.state.bookingId === id) || (typeof label === "string" && p.label === label))[0],
-    forCalendar: (calendarId) => where((p) => p.calendarId === calendarId),
+      where(
+        (p) =>
+          ("bookingId" in p.state && (p.state.bookingId === id || p.more.some((m) => m.bookingId === id))) ||
+          (typeof label === "string" && p.label === label)
+      )[0],
+    forCalendar: (calendarId) => where((p) => p.calendarId === calendarId || p.more.some((m) => m.calendarId === calendarId)),
     forAccount: (account) => where((p) => p.account === account),
     unfinished: () => where((p) => !FINISHED.includes(p.state.kind)),
     refundedSince: (since) => where((p) => p.state.kind === "refunded" && p.createdAt >= since),

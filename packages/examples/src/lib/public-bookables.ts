@@ -61,6 +61,18 @@ export interface BookableRecord {
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
 export const resourceIdsOf = (record: BookableRecord): string[] => [record.id, ...(record.floor?.items ?? []).map((i) => i.id)];
 
+/** What several of these are called together: "Trattoria, Table 4, Table 5". The place is named once. */
+export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: readonly string[]): string {
+  const names = ids.flatMap((id) => {
+    const record = registry.get(id);
+    const place = record?.partOf ? registry.get(record.partOf) : undefined;
+    const item = place?.floor?.items.find((i) => i.id === id);
+    if (place && item) return [place.name, item.name];
+    return record ? [record.name] : [];
+  });
+  return [...new Set(names)].join(", ");
+}
+
 export const BOOKING_MODES = ["instant", "request"] as const;
 export type BookingMode = (typeof BOOKING_MODES)[number];
 

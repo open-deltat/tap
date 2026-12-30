@@ -25,7 +25,9 @@ const HOSTED_TOOLS = [
   ["how_to_model_calendars", "Learn how to set up a business as calendars before creating them."],
   ["list_calendar_in_search, remove_calendar_from_search", "Let search find one of your calendars by what it is and where, or take it out again. Calendars start out of search."],
   ["search_bookable", "Find listed calendars near a place, with their price and the times free right now."],
-  ["find_meeting_times, request_meeting","Ask for a meeting on someone's calendar. Nothing is booked until its owner approves."],
+  ["find_free_times, hold_time, book_held_time", "Book a time, a table or several seats in one go, on a calendar that books directly."],
+  ["my_bookings, cancel_my_booking", "See what you have booked, and cancel it."],
+  ["find_meeting_times, request_meeting", "Ask for a meeting on someone's calendar. Nothing is booked until its owner approves."],
   ["list_meeting_requests, approve_meeting_request", "Answer the requests on your own calendars."],
   ["create_booking_pass", "Let one person's agent book directly on your calendar, once, within a window."],
   ["find_times_with_pass, hold_with_pass, book_with_pass", "Book with a pass someone gave you."],
@@ -110,8 +112,8 @@ export default function McpCalendarPage() {
 
       <ToolSection title="What Claude gets on the hosted server">
         <p className={PROSE}>
-          These are the tools the hosted Δt gives your agent. To book, it asks for a meeting and the owner approves, or it uses a booking pass
-          you handed out. Either way it holds the time before it promises it.
+          These are the tools the hosted Δt gives your agent. Where a calendar books directly, it holds the time and then books it. Where the
+          owner wants to approve, it asks for a meeting, or uses a booking pass they handed out.
         </p>
         <dl className="mt-4 overflow-hidden rounded-3xl border border-dt-line bg-dt-surface shadow-dt-surface">
           {HOSTED_TOOLS.map(([name, does]) => (

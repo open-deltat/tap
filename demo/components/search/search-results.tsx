@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
-import type { SearchHit, SearchQuery } from "@open-deltat/examples/lib/calendar-search";
+import type { FreeSpots, SearchHit, SearchQuery } from "@open-deltat/examples/lib/calendar-search";
 import { searchAs } from "@open-deltat/examples/lib/calendar-search-live";
 import { callerIp } from "@open-deltat/examples/lib/caller";
 import { kindLabel } from "@open-deltat/examples/lib/listings";
@@ -54,6 +54,10 @@ export async function SearchResults({ form, near, query }: { form: SearchForm; n
   );
 }
 
+/** Seats of one booking need not be side by side, so nothing here says they are. */
+const countOf = (spots: FreeSpots) =>
+  spots.kind === "each" ? `${spots.free} free` : spots.spots.every((s) => s.people === 1) ? `${spots.spots.length} single places` : `at ${spots.spots.length} tables`;
+
 function HitCard({ hit, people }: { hit: SearchHit; people: number | null }) {
   const clock = new Intl.DateTimeFormat("en-GB", { timeZone: hit.timezone, hour: "2-digit", minute: "2-digit" });
   const date = new Intl.DateTimeFormat("en-GB", { timeZone: hit.timezone, weekday: "short", day: "numeric", month: "short" });
@@ -91,7 +95,7 @@ function HitCard({ hit, people }: { hit: SearchHit; people: number | null }) {
         {days.map(([key, slots]) => (
           <div key={key} className="flex gap-3">
             <dt className="w-20 shrink-0 text-dt-ink-3">{date.format(slots[0]?.start)}</dt>
-            <dd className="text-dt-ink-2">{slots.map((slot) => `${clock.format(slot.start)}${slot.spots ? ` (${slot.spots.free} free)` : ""}`).join(", ")}</dd>
+            <dd className="text-dt-ink-2">{slots.map((slot) => `${clock.format(slot.start)}${slot.spots ? ` (${countOf(slot.spots)})` : ""}`).join(", ")}</dd>
           </div>
         ))}
       </dl>

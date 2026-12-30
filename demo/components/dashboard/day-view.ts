@@ -24,6 +24,16 @@ export const dayFromToday = (now: number, timeZone: string, offset: number): Day
 export const offsetFromToday = (now: number, timeZone: string, day: DayKey): number =>
   (Date.parse(day) - Date.parse(dayKeyIn(now, timeZone))) / DAY_MS;
 
+/** These spans with the closed ones cut out of them. */
+export const without = (spans: readonly Span[], closed: readonly Span[]): Span[] =>
+  closed.reduce<Span[]>(
+    (left, c) =>
+      left.flatMap((s) =>
+        c.start >= s.end || c.end <= s.start ? [s] : [{ start: s.start, end: c.start }, { start: c.end, end: s.end }].filter((part) => part.end > part.start)
+      ),
+    [...spans]
+  );
+
 export interface DayView<B extends Span, H extends Span> {
   axisStart: number;
   axisEnd: number;

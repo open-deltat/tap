@@ -41,7 +41,8 @@ describe("signing in comes back to the same page and day", () => {
     const HOUR = 3_600_000;
     const mon = Date.UTC(2036, 0, 7, 9);
     const tue = Date.UTC(2036, 0, 8, 9);
-    const byDay = slotsByDay([{ start: mon, end: mon + HOUR }, { start: tue, end: tue + HOUR }], 30 * 60_000, Date.UTC(2036, 0, 5), "Europe/Berlin");
+    const spans = [{ start: mon, end: mon + HOUR }, { start: tue, end: tue + HOUR }];
+    const byDay = slotsByDay({ week: {}, slotMinutes: 30, timezone: "Europe/Berlin" }, { spans, turnoverMinutes: 0, horizonDays: 60 }, Date.UTC(2036, 0, 5));
     expect(openingDay(byDay, "2036-01-05", "2036-01-08")).toBe("2036-01-08");
     expect(openingDay(byDay, "2036-01-05", "2036-01-09")).toBe("2036-01-07");
     expect(openingDay(byDay, "2036-01-05", null)).toBe("2036-01-07");

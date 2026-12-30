@@ -3,9 +3,12 @@ import { exportJWK, generateKeyPair, importJWK } from "jose";
 import type { DeltaT } from "@open-deltat/client";
 import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "./json-file";
+import { largestParty } from "./floor-plan";
 import type { Listing } from "./listings";
 import { FORMAT, FREE_DAYS, GOOD_FOR_MS, MAX_FREE_SPANS, MAX_LISTINGS, signListing, type ListingsDocument, type NetworkListing } from "./network-listing";
-import { freeAtEach, isPlace, timesBetween, turnoverMs } from "./place-times";
+import { freeTime, type Shape } from "./free-time";
+import { joined } from "./offered-times";
+import { freeAtEach, isPlace, shapesOf, timesOf } from "./place-times";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import { slotReadStart, type Slot } from "./slots";
 
@@ -44,21 +47,28 @@ export interface PublishDeps {
 type Published = BookableRecord & { readonly listing: Listing & { readonly website: string } };
 const isPublished = (record: BookableRecord): record is Published => record.listing?.website !== undefined;
 
-const idsOf = (record: BookableRecord) => [record.id, ...(record.floor?.items ?? []).map((i) => i.id)];
+const tablesOf = (record: BookableRecord) => (record.floor?.items ?? []).map((i) => i.id);
 
-/** Free time for every calendar, read a few hundred resources at a time. */
-async function freeTimeOf(dt: DeltaT, records: readonly BookableRecord[], start: number, end: number): Promise<Record<string, readonly Slot[]>> {
-  const ids = records.flatMap(idsOf);
-  const parts = Array.from({ length: Math.ceil(ids.length / READ_TOGETHER) }, (_, i) => ids.slice(i * READ_TOGETHER, (i + 1) * READ_TOGETHER));
-  const free: Record<string, readonly Slot[]> = {};
-  for (const resourceIds of parts) Object.assign(free, await dt.availability.getMany({ resourceIds, start, end }));
-  return free;
+/** `of` for every one of `all`, a few hundred at a time. */
+async function inParts<T, R>(all: readonly T[], of: (part: T[]) => Promise<R>): Promise<R[]> {
+  const done: R[] = [];
+  for (let i = 0; i < all.length; i += READ_TOGETHER) done.push(await of(all.slice(i, i + READ_TOGETHER)));
+  return done;
 }
 
-/** At a place with a plan, a time counts as free while any one table is. */
-function spansOf(record: BookableRecord, free: Readonly<Record<string, readonly Slot[]>>, now: number, end: number): readonly Slot[] {
-  if (!isPlace(record)) return free[record.id] ?? [];
-  return freeAtEach(record, timesBetween(record, now, end), record.floor.items.map((i) => i.id), free).filter((time) => time.free.length > 0);
+/**
+ * The times it offers that are free, as spans to cut where they begin: times that touch are one. At a
+ * place with a plan, a time counts as free while any one table is, and only times with room for equally
+ * many people are one.
+ */
+function spansOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): NetworkListing["free"] {
+  const times = timesOf(record, shapes, free, span);
+  if (!isPlace(record)) return joined(times).map(({ start, end }) => [start, end, null]);
+  const { items } = record.floor;
+  const byRoom = Map.groupBy(freeAtEach(record, times, tablesOf(record), free), (time) => largestParty(items.filter((i) => time.free.includes(i.id)), items.length));
+  return [...byRoom]
+    .flatMap(([people, same]) => (people > 0 ? joined(same).map(({ start, end }): NetworkListing["free"][number] => [start, end, people]) : []))
+    .sort(([a], [b]) => a - b);
 }
 
 export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocument> {
@@ -66,7 +76,8 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
   const now = deps.now();
   const until = now + FREE_DAYS * DAY_MS;
   const records = registry.list().filter(isPublished).slice(0, MAX_LISTINGS);
-  const free = await freeTimeOf(deps.dt, records, slotReadStart(now), until + Math.max(0, ...records.map((r) => (isPlace(r) ? turnoverMs(r) : 0))));
+  const shapes = (await inParts(records, (part) => Promise.all(part.map((r) => shapesOf(deps.dt, r, tablesOf(r)))))).flat(2);
+  const free: Record<string, Slot[]> = Object.assign({},...(await inParts(shapes, (part) => freeTime(deps.dt, part, { start: slotReadStart(now), end: until }, now))));
   const signer = await importJWK(key, "EdDSA");
   if (!(signer instanceof CryptoKey)) throw new Error("The key for listings is not a key pair.");
   const listings = records.map((record): NetworkListing => {
@@ -86,14 +97,13 @@ export async function listingsDocument(deps: PublishDeps): Promise<ListingsDocum
       priceCents: lowest || null,
       pricesDiffer: prices.some((p) => p !== lowest),
       currency: record.currency,
-      people: record.floor ? Math.max(...record.floor.items.map((i) => i.people)) : null,
       takesRequests: record.bookingMode === "request",
       website: listing.website,
       // Keyed, so that nobody can test whether an account they know of is behind it.
       owner: createHmac("sha256", key.d).update(registry.ownerOf(record.id) ?? record.id).digest("base64url").slice(0, 22),
       signedAt: now,
       expires: now + GOOD_FOR_MS,
-      free: spansOf(record, free, now, until).slice(0, MAX_FREE_SPANS).map(({ start, end }): [number, number] => [start, end]),
+      free: spansOf(record, shapes, free, { start: now, end: until }).slice(0, MAX_FREE_SPANS),
     };
   });
   const { kty, crv, kid, x } = key;

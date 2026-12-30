@@ -1,1 +1,1 @@
-export { sliceIntoSlots, type Slot } from "@open-deltat/examples/lib/slots";
+export type { Slot } from "@open-deltat/examples/lib/slots";

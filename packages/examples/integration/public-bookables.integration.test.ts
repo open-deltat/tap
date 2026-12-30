@@ -30,15 +30,19 @@ import {
   deleteBookable,
   holdSlot,
   listBookings,
-  listSlots,
+  openTime,
   releaseHold,
   renameBookable,
   type HoldDeps,
 } from "../src/lib/bookable-service";
+import { timesIn } from "../src/lib/offered-times";
+import { slotReadStart } from "../src/lib/slots";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
+import { openCancelling } from "../src/lib/cancelling";
 import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "../src/lib/my-bookings";
+import { noGuestNotes, type GuestNotes } from "../src/lib/guest-mail";
 import { deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
 import type { OwnerNotice } from "../src/lib/notify";
 import type { WeekHours } from "../src/examples/builder/schedule";
@@ -54,10 +58,11 @@ const DAY_MS = 86_400_000;
 const scratchDir = enabled ? mkdtempSync(join(tmpdir(), "tap-public-it-")) : "";
 const newOpenHolds = () => openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
 
-type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments };
+type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
 
 const deps: Deps | null = enabled
   ? {
+      mail: noGuestNotes,
       payments: noPayments,
       details: openBookingDetailsStore(join(scratchDir, "details.json")),
       openHolds: newOpenHolds(),
@@ -116,35 +121,22 @@ async function legacyBookable(name: string) {
   return { id: resource.id, manageKey };
 }
 
-/** The first `count` free half hours that are still ahead of us. */
+const listSlots = async (...asked: Parameters<typeof openTime>) => (await openTime(...asked)).spans;
+
+/** The first `count` free times that are still ahead of us, as the booking page shows them. */
 async function futureSlots(id: string, count: number) {
   const now = Date.now();
-  const spans = await listSlots(d(), id, now + DAY_MS, now + 30 * DAY_MS);
-  const half = 30 * 60_000;
-  return spans
-    .flatMap((s) => Array.from({ length: Math.floor((s.end - s.start) / half) }, (_, i) => ({ start: s.start + i * half, end: s.start + (i + 1) * half })))
-    .slice(0, count);
+  const record = d().registry.get(id);
+  if (!record) throw new Error("no such calendar");
+  const { spans, turnoverMinutes } = await openTime(d(), id, slotReadStart(now), now + 30 * DAY_MS);
+  return timesIn(spans, record, turnoverMinutes, { start: now, end: now + 30 * DAY_MS }).slice(0, count);
 }
 
-/**
- * The first whole slot that is still ahead of us.
- *
- * Today's open hours have usually already passed, and availability correctly returns nothing for
- * them, so a naive "first open day" makes this suite fail every afternoon.
- */
-async function firstFutureSlot(id: string, slotMinutes: number) {
-  const slotMs = slotMinutes * 60_000;
-  const now = Date.now();
-  for (let dayOffset = 0; dayOffset < 10; dayOffset++) {
-    const dayStart = new Date(now + dayOffset * DAY_MS).setHours(0, 0, 0, 0);
-    const spans = await listSlots(d(), id, dayStart, dayStart + DAY_MS);
-    for (const span of spans) {
-      for (let start = span.start; start + slotMs <= span.end; start += slotMs) {
-        if (start > now) return { start, end: start + slotMs, dayStart };
-      }
-    }
-  }
-  throw new Error("no future slot inside 10 days of open hours");
+/** The first of them, and the midnight before it. */
+async function firstFutureSlot(id: string) {
+  const [first] = await futureSlots(id, 1);
+  if (!first) throw new Error("no future slot inside 30 days of open hours");
+  return { ...first, dayStart: new Date(first.start).setHours(0, 0, 0, 0) };
 }
 
 afterAll(async () => {
@@ -169,7 +161,7 @@ describe.skipIf(!enabled)("creating a bookable", () => {
 
   test("availability slices into whole bookable slots", async () => {
     const { id } = await makeBookable("Slot shape", 30);
-    const { dayStart } = await firstFutureSlot(id, 30);
+    const { dayStart } = await firstFutureSlot(id);
     const spans = await listSlots(d(), id, dayStart, dayStart + DAY_MS);
     const total = spans.reduce((sum, s) => sum + (s.end - s.start), 0);
     // A full open day is eight hours, which is sixteen 30-minute slots.
@@ -202,7 +194,7 @@ describe.skipIf(!enabled)("creating a bookable", () => {
     const { id } = created.value;
     expect(await d().dt.resources.find(id)).toMatchObject({ capacity: 2, bufferAfter: 15 * 60_000 });
 
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
     const hold = (account: string) => holdSlot(d(), id, slot.start, slot.end, account);
     expect((await hold(ANNA)).ok).toBe(true);
     expect((await hold(ANNA)).ok).toBe(true);
@@ -214,7 +206,7 @@ describe.skipIf(!enabled)("holding and booking", () => {
   test("a second hold on a held span is refused", async () => {
     // The invariant the whole product rests on, exercised through the same path the site uses.
     const { id } = await makeBookable("Race target");
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
 
     const first = await holdSlot(d(), id, slot.start, slot.end, ANNA);
     expect(first.ok).toBe(true);
@@ -225,7 +217,7 @@ describe.skipIf(!enabled)("holding and booking", () => {
 
   test("a released hold frees the span again", async () => {
     const { id } = await makeBookable("Release path");
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
 
     const held = await holdSlot(d(), id, slot.start, slot.end, ANNA);
     if (!held.ok) throw new Error(held.error);
@@ -237,7 +229,7 @@ describe.skipIf(!enabled)("holding and booking", () => {
 
   test("committing a hold books the slot and takes it out of availability", async () => {
     const { id } = await makeBookable("Commit path");
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
 
     const held = await holdSlot(d(), id, slot.start, slot.end, ANNA);
     if (!held.ok) throw new Error(held.error);
@@ -260,7 +252,7 @@ describe.skipIf(!enabled)("holding and booking", () => {
   test("the booker's name is sanitized before the owner reads it", async () => {
     // A newline in a stranger's name must not survive as a newline in what the owner sees.
     const { id } = await makeBookable("Sanitized name");
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
 
     const held = await holdSlot(d(), id, slot.start, slot.end, ANNA);
     if (!held.ok) throw new Error(held.error);
@@ -271,7 +263,7 @@ describe.skipIf(!enabled)("holding and booking", () => {
 
   test("an empty booker name is refused and the hold survives for a retry", async () => {
     const { id } = await makeBookable("Nameless");
-    const slot = await firstFutureSlot(id, 30);
+    const slot = await firstFutureSlot(id);
 
     const held = await holdSlot(d(), id, slot.start, slot.end, ANNA);
     if (!held.ok) throw new Error(held.error);
@@ -316,6 +308,7 @@ describe.skipIf(!enabled)("a person's own bookings", () => {
     const notices: OwnerNotice[] = [];
     const deps: MyBookingsDeps = {
       ...d(),
+      cancelling: openCancelling(join(scratchDir, `cancelling-${randomUUID()}.json`), d()),
       meetings: { bookingCancelled: () => {} },
       notify: async (n) => {
         notices.push(n);

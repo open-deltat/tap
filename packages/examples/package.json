@@ -44,6 +44,7 @@
     "date-fns": "^4.4.0",
     "jotai": "^2.18.0",
     "lucide-react": "^0.563.0",
+    "nodemailer": "10.6.1",
     "oidc-provider": "^9.16.4",
     "radix-ui": "^1.6.0",
     "react-day-picker": "^10.0.1",

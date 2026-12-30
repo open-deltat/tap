@@ -4,15 +4,13 @@ import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
 import { searchAs } from "./calendar-search-live";
+import { directBookings } from "./direct-booking-live";
+import { keepAddress } from "./guest-mail";
+import { guestMail } from "./guest-mail-live";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
 import { fetchVerifiedContact } from "./userinfo";
 import { createRateLimiter } from "./rate-limit";
-import { bookingDetails } from "./booking-details-live";
-import { dtPublic } from "./deltat";
-import { holdBudget } from "./hold-budget";
-import { openHolds } from "./open-holds-live";
-import { payments } from "./payments-live";
 import { protectedResourceMetadata, type McpEndpointDeps } from "./mcp-endpoint";
 
 // The hosted endpoint's production wiring. On only when both are configured: sign-in (AUTH_ISSUER,
@@ -37,14 +35,17 @@ function buildDeps(): McpEndpointDeps | null {
     calendars: myCalendars,
     calendarOf: (id) => publicRegistry.get(id),
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+    direct: directBookings,
     bookingBase: publicBaseUrl,
-    contactFor: (token, principal) =>
-      principal.sub
-        ? fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub })
-        : Promise.resolve(null),
+    contactFor: async (token, principal) => {
+      if (!principal.sub) return null;
+      const contact = await fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub });
+      // So that what this agent books is confirmed to them in full (guest-mail.ts).
+      keepAddress(guestMail, principal.principalId, contact);
+      return contact;
+    },
     // A signed-in agent may be chatty; this bounds a runaway one, not a person.
     limiter: createRateLimiter({ limit: 600, windowMs: 3_600_000 }),
-    booking: { dt: dtPublic, registry: publicRegistry, openHolds, details: bookingDetails, payments, budget: holdBudget, bookingBase: publicBaseUrl },
   };
 }
 
@@ -62,6 +63,7 @@ export function liveMcpDeps(): McpEndpointDeps {
       calendars: myCalendars,
       calendarOf: () => undefined,
       searchFor: (principalId) => (input) => searchAs({ principalId }, input),
+      direct: directBookings,
       bookingBase: null,
       contactFor: async () => null,
       limiter: createRateLimiter({ limit: 0, windowMs: 1 }),

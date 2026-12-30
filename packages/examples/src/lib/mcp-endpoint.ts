@@ -1,13 +1,14 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
+import { addressOf } from "./address-block";
 import type { MeetingService } from "./meeting-request-service";
 import type { BookingPassService } from "./booking-pass-service";
+import type { DirectBookings } from "./direct-booking";
 import type { MyCalendarsService } from "./my-calendars";
 import type { RequestContact } from "./meeting-requests";
 import type { RateLimiter } from "./rate-limit";
 import { createMeetingsMcpServer, type CalendarLookup } from "./meetings-mcp";
 import type { CalendarSearch } from "./search-mcp";
-import { registerBookingTools, type BookingToolDeps } from "./booking-mcp";
 
 // The hosted MCP endpoint (`/mcp`), as a plain Request -> Response function so it runs the same in a
 // Next route handler, under Bun.serve, or in a test. OAuth 2.1 resource server per the MCP spec: a
@@ -29,13 +30,13 @@ export interface McpEndpointDeps {
   calendarOf: CalendarLookup;
   /** The site's search, asked as this caller. */
   searchFor: (principalId: string) => CalendarSearch;
+  /** Booking directly on anybody's calendar, as the booking page does. */
+  direct: DirectBookings;
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null;
   /** The caller's name and email for a request, from the identity provider, with the caller's own token. */
   contactFor: (token: string, principal: VerifiedPrincipal) => Promise<RequestContact | null>;
   limiter: RateLimiter;
-  /** Direct booking as the caller (booking-mcp.ts). Left out: the tools are not offered. */
-  booking?: BookingToolDeps;
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -72,14 +73,14 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
 
   const server = createMeetingsMcpServer(
     deps.service,
-    { principalId: principal.principalId, contact: () => deps.contactFor(token, principal) },
+    { principalId: principal.principalId, address: addressOf(req.headers), contact: () => deps.contactFor(token, principal) },
     deps.calendarOf,
     deps.passes,
     deps.calendars,
     deps.searchFor(principal.principalId),
+    deps.direct,
     deps.bookingBase
   );
-  if (deps.booking) registerBookingTools(server, deps.booking, { principalId: principal.principalId, contact: () => deps.contactFor(token, principal) });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {

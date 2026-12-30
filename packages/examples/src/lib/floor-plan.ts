@@ -14,6 +14,44 @@ import { collapseDisplayText } from "./display-text";
 // it for; 25 cm works for most rooms.
 
 export const MAX_FLOOR_ITEMS = 300;
+/** As many tables or seats as anybody books in one go, however large the place. */
+export const MAX_TOGETHER = 10;
+/**
+ * How many tables or seats of a plan one account may hold at once, over all its holds, and have for the
+ * same time, held or booked: a quarter, so that nobody takes a place off sale for free, but always two.
+ */
+export const mostHeldAt = (itemsOnPlan: number): number => Math.min(MAX_TOGETHER, Math.max(2, Math.floor(itemsOnPlan / 4)));
+
+type Seats = Pick<FloorItem, "people">;
+
+/**
+ * Where a party sits: the smallest table that is large enough, and otherwise the fewest that do together,
+ * as many as one booking takes. Null when even those are too few. Of equal ones the first given is taken.
+ */
+export function tablesFor<T extends Seats>(people: number, free: readonly T[], itemsOnPlan: number): readonly T[] | null {
+  const left = free.toSorted((a, b) => a.people - b.people);
+  const group: T[] = [];
+  let missing = people;
+  while (group.length < mostHeldAt(itemsOnPlan)) {
+    const enough = left.find((t) => t.people >= missing);
+    if (enough) return [...group, enough];
+    const largest = left.find((t) => t.people === left.at(-1)?.people);
+    if (!largest) return null;
+    left.splice(left.indexOf(largest), 1);
+    group.push(largest);
+    missing -= largest.people;
+  }
+  return null;
+}
+
+/** The most people `tablesFor` finds room for. */
+export const largestParty = (free: readonly Seats[], itemsOnPlan: number): number =>
+  free
+    .map((t) => t.people)
+    .sort((a, b) => b - a)
+    .slice(0, mostHeldAt(itemsOnPlan))
+    .reduce((sum, n) => sum + n, 0);
+
 export const MAX_FLOOR_MARKS = 60;
 export const MIN_FLOOR_SIDE = 4;
 export const MAX_FLOOR_SIDE = 200;

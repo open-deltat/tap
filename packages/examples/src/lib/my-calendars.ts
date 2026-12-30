@@ -3,6 +3,7 @@ import { normalizeBookableName, resourceIdsOf, type BookableRecord, type Bookabl
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
+  cancelOwnedBooking,
   createOwnedCalendar,
   deleteOwnedCalendar,
   renameOwnedCalendar,
@@ -11,11 +12,18 @@ import {
   setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
+import { closeForOnce, closedTimes, openAgain, type ClosedTime, type CloseInput } from "./closed-times";
 import { readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
+import type { BookingDetailsStore } from "./booking-details";
+import type { Cancelling } from "./cancelling";
+import { keepAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
+import type { MeetingService } from "./meeting-request-service";
+import type { RequestContact } from "./meeting-requests";
+import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
@@ -49,7 +57,11 @@ export interface MyCalendarsDeps {
   bookingBase: string | null;
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
-  payments: Pick<Purchases, "refundCalendar">;
+  payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
+  meetings: Pick<MeetingService, "bookingCancelled">;
+  cancelling: Pick<Cancelling, "cancel">;
+  details: BookingDetailsStore;
+  mail: GuestNotes & Pick<GuestMail, "signedIn">;
   /** Left out: everybody signed in may. Somebody's own site lets only its owners (accounts-live.ts). */
   mayCreate?: (principalId: string) => boolean;
   now?: () => number;
@@ -102,6 +114,15 @@ export interface PriceInput {
   currency?: string;
 }
 
+export interface ClosedView {
+  id: string;
+  start: number;
+  end: number;
+  timezone: string;
+  /** The table or seat, or null when all of the calendar is closed. */
+  table: string | null;
+}
+
 /** What update can change; anything left out stays as it is. */
 export interface UpdateCalendarInput {
   name?: string;
@@ -116,7 +137,8 @@ export interface UpdateCalendarInput {
 export interface MyCalendarsService {
   /** The caller's calendars, newest first; nobody else's, ever. */
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
-  create(owner: string, input: CreateCalendarInput): Promise<Outcome<MyCalendar>>;
+  /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
+  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Outcome<MyCalendar>>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
@@ -127,6 +149,15 @@ export interface MyCalendarsService {
   setFloor(owner: string, calendarId: string, plan: unknown, revision?: number): Promise<Outcome<MyCalendar>>;
   /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
   readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
+  /** Close a calendar the caller owns for once, or only `tables` of its plan, given by name. */
+  close(owner: string, calendarId: string, input: Omit<CloseInput, "items"> & { tables: string[] | null }): Promise<Outcome<{ closed: ClosedView[]; stillBooked: number }>>;
+  /** What is closed for once on a calendar the caller owns and not over. */
+  closedTimes(owner: string, calendarId: string): Promise<Outcome<ClosedView[]>>;
+  openAgain(owner: string, calendarId: string, closedId: string): Promise<Outcome<null>>;
+  /** Who booked on the calendars the caller owns, a page at a time. */
+  bookings(owner: string, query: OwnerBookingsQuery): ReturnType<typeof listOwnerBookings>;
+  /** Cancel a booking on a calendar the caller owns, with all that was booked in one go. */
+  cancelBooking(owner: string, calendarId: string, bookingId: string): ReturnType<typeof cancelOwnedBooking>;
   /** Let search find a calendar the caller owns, or take it out again with null. */
   setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
@@ -137,6 +168,16 @@ const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
 const isWhole = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 const bufferMinutesOf = (bufferAfter: number | null) => (bufferAfter ? Math.round(bufferAfter / 60_000) : 0);
 const futureBookingsLabel = (n: number) => `${n} future booking${n === 1 ? "" : "s"}`;
+
+const closedView =
+  (record: BookableRecord) =>
+  ({ id, resourceId, start, end }: ClosedTime): ClosedView => ({
+    id,
+    start,
+    end,
+    timezone: record.timezone,
+    table: record.floor?.items.find((i) => i.id === resourceId)?.name ?? null,
+  });
 
 /** UTC, or a known Area/Location name. */
 function checkZone(zone: string): Outcome<string> {
@@ -275,7 +316,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       );
     },
 
-    async create(owner, input) {
+    async create(owner, input, contact) {
       if (deps.mayCreate?.(owner) === false) {
         return fail("Only the owners of this site set up calendars here. Booking works with any account.");
       }
@@ -312,6 +353,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           await discardHalfMade(id, owner);
           return saved;
         }
+        if (deps.mail.on && contact) keepAddress(deps.mail, owner, await contact().catch(() => null));
         return ok(view(saved.value, { capacity, bufferAfter: bufferMinutes ? bufferMinutes * 60_000 : null }));
       } finally {
         adjustCreating(owner, -1);
@@ -400,7 +442,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const ahead = await futureBookings(record);
       if (ahead === null) return fail(READ_FAILED);
       if (ahead > 0) {
-        return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them on the dashboard first.`);
+        return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them first, with cancel_booking or on the dashboard.`);
       }
       // Passes first: once they are revoked, no booking can arrive through one while the calendar goes.
       const revoked = await deps.revokePasses(owner, calendarId);
@@ -448,6 +490,37 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!read?.[0]) return fail(READ_FAILED);
       const [resource, times] = read;
       return ok({ calendar: view(record, resource), floor: record.floor, times });
+    },
+
+    async close(owner, calendarId, { tables, ...when }) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      const byName = new Map(record.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
+      const unknown = tables?.find((name) => !byName.has(name.trim().toLowerCase()));
+      if (unknown !== undefined) return fail(`There is no ${unknown} on the plan. get_floor_plan lists the names.`);
+      const items = tables && tables.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []);
+      const closed = await closeForOnce(deps, { id: calendarId, owner, close: { ...when, items } }).catch(() => null);
+      if (!closed) return fail("It could not be closed just now. Look at list_closed_times, then try again.");
+      return closed.ok ? ok({ closed: closed.value.closed.map(closedView(record)), stillBooked: closed.value.stillBooked }) : closed;
+    },
+
+    async closedTimes(owner, calendarId) {
+      const record = deps.registry.authorizeOwner(calendarId, owner);
+      if (!record) return fail(NOT_YOURS);
+      const closed = await closedTimes(deps.dt, record, now()).catch(() => null);
+      return closed ? ok(closed.map(closedView(record))) : fail(READ_FAILED);
+    },
+
+    async openAgain(owner, calendarId, closedId) {
+      return openAgain(deps, { id: calendarId, owner, closedId }).catch(() => fail("It could not be opened again just now. Look at list_closed_times, then try again."));
+    },
+
+    bookings: (owner, query) => listOwnerBookings(deps, owner, query),
+
+    async cancelBooking(owner, calendarId, bookingId) {
+      return cancelOwnedBooking(deps, { id: calendarId, owner, bookingId }).catch(() =>
+        fail("It is not certain that this booking was cancelled. Look at list_bookings, then try again.")
+      );
     },
 
     async setListing(owner, calendarId, listing) {

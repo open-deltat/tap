@@ -10,6 +10,8 @@ import { releasePublicHold } from "@open-deltat/examples/actions/public-booking"
 import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { PurchaseStatus, PurchaseView } from "@open-deltat/examples/lib/purchase-service";
 import { Card, CardContent } from "@/components/ui/card";
+import { useLocale } from "@/lib/use-locale";
+import { AddToCalendar } from "./booked-next";
 import { spanLabel } from "./request-status";
 
 // How one payment stands. It asks again while anything can still change, so coming back from Stripe
@@ -41,7 +43,7 @@ export function PaymentProgress({
 }: {
   purchaseId: string;
   calendarId: string;
-  calendar: { name: string; timezone: string } | null;
+  calendar: { timezone: string } | null;
   initial: PurchaseView;
 }) {
   const router = useRouter();
@@ -105,9 +107,12 @@ export function PaymentProgress({
               Cancel before it starts and you get everything back.
             </Heading>
             <Facts view={view} calendar={calendar} money={money} />
-            <Button asChild className="h-11">
-              <Link href="/dashboard/bookings">Your bookings</Link>
-            </Button>
+            <div className="flex flex-col gap-2">
+              <AddToCalendar booking={view} />
+              <Button asChild variant="outline" className="h-11 sm:h-9">
+                <Link href="/dashboard/bookings">Your bookings</Link>
+              </Button>
+            </div>
           </>
         ) : status.kind === "refunded" ? (
           <>
@@ -141,15 +146,12 @@ function Heading({ icon, title, children }: { icon: React.ReactNode; title: stri
   );
 }
 
-function Facts({ view, calendar, money }: { view: PurchaseView; calendar: { name: string; timezone: string } | null; money: string }) {
+function Facts({ view, calendar, money }: { view: PurchaseView; calendar: { timezone: string } | null; money: string }) {
+  const locale = useLocale();
   return (
     <dl className="flex flex-col gap-2 border-y border-dt-line py-4 text-[15px]">
-      {calendar ? (
-        <>
-          <Fact label="Where">{calendar.name}</Fact>
-          <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone)}</Fact>
-        </>
-      ) : null}
+      <Fact label="What">{view.title}</Fact>
+      {calendar ? <Fact label="When">{spanLabel(view.start, view.end, calendar.timezone, locale)}</Fact> : null}
       <Fact label="Price">{money}</Fact>
     </dl>
   );

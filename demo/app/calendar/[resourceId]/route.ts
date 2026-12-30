@@ -1,5 +1,5 @@
 import { dt } from "@open-deltat/examples/lib/deltat";
-import { renderCalendar, type IcsEvent } from "@/lib/ics";
+import { renderCalendar, type IcsEvent } from "@open-deltat/examples/lib/ics";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

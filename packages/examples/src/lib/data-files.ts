@@ -6,13 +6,15 @@ import { existsSync, readFileSync } from "node:fs";
 // nothing at the first change. So the server does not start on a file it cannot read.
 //
 // Only the files the stores read, by name: whatever else lies in the folder is not our business. A
-// new store adds its line here.
+// new store adds its line here. Not guest-mail.json: that store puts a broken file aside by itself,
+// because messages that wait are no reason to stop everybody from booking.
 
 /** Where a file is, and the setting that moves it. */
 const DATA_FILES = {
   ACCOUNTS_PATH: "./data/accounts.json",
   BOOKING_DETAILS_PATH: "./data/booking-details.json",
   BOOKING_PASSES_PATH: "./data/booking-passes.json",
+  CANCELLING_PATH: "./data/cancelling.json",
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
   MEETING_REQUESTS_PATH: "./data/meeting-requests.json",

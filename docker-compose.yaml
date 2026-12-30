@@ -59,6 +59,11 @@ services:
       NETWORK_SERVERS: ${NETWORK_SERVERS:-}
       # Optional: an https Slack or Discord incoming-webhook URL that hears about each new meeting request.
       NOTIFY_WEBHOOK_URL: ${NOTIFY_WEBHOOK_URL:-}
+      # Optional: the mail server for confirmations and cancellations to guests, with the address they
+      # come from: smtps://user:password@smtp.example.org:465?from=bookings@example.org
+      # Resend works the same way, as smtps://resend:API_KEY@smtp.resend.com:465?from=... Write special
+      # characters in the password percent-encoded. Blank: no messages go out, and the pages say so.
+      MAIL_URL: ${MAIL_URL:-}
       # Optional: a Stripe TEST key turns on card payments and auto-pay with play money. Blank, or a
       # live key, leaves them off (payments-live.ts). Needs PUBLIC_BASE_URL.
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}

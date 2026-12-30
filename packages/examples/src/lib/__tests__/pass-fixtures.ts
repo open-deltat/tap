@@ -33,6 +33,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
       (async (n) => {
         meetings.notices.push(n);
       }),
+    mail: meetings.mail,
     now: () => meetings.clock.now,
   });
   const calendars = createMyCalendars({
@@ -41,6 +42,10 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     bookingBase: BOOKING_BASE,
     revokePasses: (owner, calendarId) => passes.revokeAllOn(owner, calendarId),
     payments: meetings.payments,
+    meetings: meetings.service,
+    cancelling: meetings.cancelling,
+    details: meetings.details,
+    mail: meetings.mail,
     now: () => meetings.clock.now,
   });
   /** A pass on cal1 for [T, T + 4h), with the service's defaults unless overridden. */

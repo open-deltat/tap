@@ -8,7 +8,7 @@ import { readJsonFile, writeJsonFile } from "./json-file";
 
 // The people who have an account on a site that signs people in by itself (own-sign-in.ts).
 //
-// Such a site sends no email, so an address here is what somebody typed, never verified. Two things
+// Such a site checks no address by email, so one here is what somebody typed, never verified. Two things
 // follow. An owner is made only by whoever runs the server, with a link from the command line
 // (scripts/welcome-link.ts), never by typing the right address first. And a forgotten password is
 // answered the same way: the operator makes that person a new link.
