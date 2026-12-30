@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { CalendarCheck, Clock, Globe, Loader2, TriangleAlert } from "lucide-react";
+import { CalendarCheck, Clock, CreditCard, Globe, Loader2, TriangleAlert } from "lucide-react";
 import { Calendar } from "@open-deltat/examples/components/ui/calendar";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
@@ -20,6 +20,8 @@ import {
   rememberHold,
   takeAbandonedHold,
 } from "@open-deltat/examples/lib/hold-release";
+import { startPayment } from "@open-deltat/examples/actions/payments";
+import { formatMoney } from "@open-deltat/examples/lib/money";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -44,7 +46,21 @@ interface Held extends Slot {
   expiresAt: number;
 }
 
-export function AppointmentsBooker({ record, prefill, signedIn }: { record: BookableRecord; prefill: Prefill; signedIn: boolean }) {
+export function AppointmentsBooker({
+  record,
+  prefill,
+  signedIn,
+  paidByCard,
+  autoPayCard,
+}: {
+  record: BookableRecord;
+  prefill: Prefill;
+  signedIn: boolean;
+  /** The owner takes card payments here, so a held time is paid for, not just confirmed. */
+  paidByCard: boolean;
+  /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
+  autoPayCard: string | null;
+}) {
   const router = useRouter();
   const slotMs = record.slotMinutes * 60_000;
   const [open, setOpen] = useState<OpenTime | null>(null);
@@ -68,6 +84,8 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
   // The hold that still owes a release, in a ref rather than state so the teardown listener and the
   // unmount cleanup read the current value instead of the one captured when they were registered.
   const outstanding = useRef<string | null>(null);
+  /** The held time now belongs to a payment, and this page is on its way to Stripe. */
+  const paying = useRef(false);
 
   const tz = record.timezone;
   /** The calendar's, which can still be the last day of the visitor's previous month. */
@@ -76,20 +94,15 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
     (ms: number) => new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", timeZone: tz }).format(ms),
     [tz]
   );
-  const priceLabel = useMemo(() => {
-    if (record.priceCents === null) return "Free";
-    try {
-      return new Intl.NumberFormat(undefined, { style: "currency", currency: record.currency }).format(record.priceCents / 100);
-    } catch {
-      return `${(record.priceCents / 100).toFixed(2)} ${record.currency}`;
-    }
-  }, [record.priceCents, record.currency]);
+  const priceLabel = record.priceCents === null ? "Free" : formatMoney(record.priceCents, record.currency);
 
   // The first read opens the page on the day the link names (coming back from sign-in), else on the
   // first day with a free slot, not on a closed today. Later reads keep the visitor's day.
   const requestedDay = useSearchParams().get("day");
   const placed = useRef(false);
   const load = useCallback(async () => {
+    // The address already is the payment's page, and an action sent from there finds no booker.
+    if (paying.current) return;
     setLoadFailed(false);
     try {
       const { horizonDays, spans } = await getPublicOpenTime(record.id);
@@ -186,6 +199,11 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
     // itself went out with the beacon. Drop it so the UI stops claiming a slot we no longer have.
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
+      // Back from Stripe. The address is the payment's page by now, which knows how it stands.
+      if (paying.current) {
+        window.location.reload();
+        return;
+      }
       dropHold();
       setHeld(null);
       void load();
@@ -240,6 +258,27 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
       setHeld(null);
       resetForm();
       void load();
+    });
+  };
+
+  const pay = () => {
+    if (!held) return;
+    start(async () => {
+      const agreed = autoPayCard !== null && record.priceCents !== null ? { amountCents: record.priceCents, currency: record.currency } : null;
+      const result = await startPayment(record.id, held.holdId, name.trim(), email.trim() || null, agreed).catch(
+        () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
+      );
+      if (!result.ok) {
+        const refused = refusalOf(result.error);
+        toast.error(refused.kind === "message" ? refused.text : SIGN_IN_TO_BOOK);
+        return;
+      }
+      // Leaving this page gives a held time back, and this one has to outlive it.
+      dropHold();
+      paying.current = true;
+      // So that Back from Stripe lands on the payment, not on a calendar where the time looks taken.
+      window.history.replaceState(null, "", `/b/${record.id}/payment/${held.holdId}`);
+      window.location.assign(result.value.url);
     });
   };
 
@@ -346,14 +385,26 @@ export function AppointmentsBooker({ record, prefill, signedIn }: { record: Book
                 />
               </div>
               <div className="flex gap-2">
-                <Button onClick={confirm} disabled={pending} className="flex-1">
-                  {pending ? <Loader2 className="animate-spin" /> : <CalendarCheck />}
-                  Confirm booking
-                </Button>
+                {paidByCard ? (
+                  <Button onClick={pay} disabled={pending} className="flex-1">
+                    {pending ? <Loader2 className="animate-spin" /> : <CreditCard />}
+                    {autoPayCard === null ? "Pay" : "Book and pay"} {priceLabel}
+                  </Button>
+                ) : (
+                  <Button onClick={confirm} disabled={pending} className="flex-1">
+                    {pending ? <Loader2 className="animate-spin" /> : <CalendarCheck />}
+                    Confirm booking
+                  </Button>
+                )}
                 <Button variant="ghost" onClick={cancelHold} disabled={pending}>
                   Back
                 </Button>
               </div>
+              {paidByCard ? (
+                <p className="text-muted-foreground text-center text-xs">
+                  {autoPayCard === null ? "You pay on Stripe's page." : `Auto-pay charges ${autoPayCard}.`} Cancel before it starts and you get everything back.
+                </p>
+              ) : null}
             </div>
           ) : signInFor && day ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center">

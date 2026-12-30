@@ -7,6 +7,7 @@ import { MAX_PUBLIC_BOOKABLES, normalizeBookableName } from "./public-bookables"
 import { dateRangeInZone, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { calendarWrites } from "./calendar-writes";
 import { checkListing, type ListingInput } from "./listings";
+import type { Purchases } from "./purchase-service";
 import {
   HORIZON_DAYS,
   ALLOWED_SLOT_MINUTES,
@@ -303,7 +304,7 @@ export function setOwnedCalendarListing(
 
 /** Cancel one booking on a calendar the caller owns. */
 export async function cancelOwnedBooking(
-  deps: OwnedDeps & { details: BookingDetailsStore },
+  deps: OwnedDeps & { details: BookingDetailsStore; payments: Pick<Purchases, "refundBooking"> },
   input: { id: string; owner: string; bookingId: string }
 ): Promise<Outcome<null>> {
   if (!deps.registry.authorizeOwner(input.id, input.owner)) {
@@ -313,24 +314,31 @@ export async function cancelOwnedBooking(
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
   const bookings = await deps.dt.bookings.get(input.id);
-  if (!bookings.some((b) => b.id === input.bookingId)) {
-    return { ok: false, error: "That booking is not on this calendar." };
-  }
+  const booking = bookings.find((b) => b.id === input.bookingId);
+  if (!booking) return { ok: false, error: "That booking is not on this calendar." };
+  // Written down first, so a booking that was paid for is never gone without its refund.
+  await deps.payments.refundBooking(booking);
   await deps.dt.bookings.cancel(input.bookingId);
   // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
   await deps.details.erase({ bookingId: input.bookingId }).catch(() => 0);
   return { ok: true, value: null };
 }
 
-/** Delete the calendar: the deltat resource (and everything on it) and the registry record. */
+/**
+ * Delete the calendar: the deltat resource (and everything on it) and the registry record. Whoever
+ * paid for a time still ahead gets the money back.
+ */
 export async function deleteOwnedCalendar(
-  deps: OwnedDeps,
+  deps: OwnedDeps & { payments: Pick<Purchases, "refundCalendar"> },
   input: { id: string; owner: string }
 ): Promise<Outcome<null>> {
   if (!deps.registry.authorizeOwner(input.id, input.owner)) {
     return { ok: false, error: "You do not own this calendar." };
   }
+  await deps.payments.refundCalendar(input.id);
   await deps.dt.resources.delete(input.id);
+  // Again, for someone whose card went through while the calendar was being deleted.
+  await deps.payments.refundCalendar(input.id);
   deps.registry.unregisterOwned(input.id, input.owner);
   return { ok: true, value: null };
 }

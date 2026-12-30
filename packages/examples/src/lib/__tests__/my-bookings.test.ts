@@ -11,13 +11,14 @@ const TRY_AGAIN = { ok: false, error: "We could not cancel that booking. Try aga
 
 function setup() {
   const fixture = setupMeetings();
-  const { registry, state, details, service: meetings, notices, clock, dt } = fixture;
+  const { registry, state, details, service: meetings, notices, clock, dt, payments } = fixture;
   registry.register({ id: "court", name: "Court 1", slotMinutes: 60, timezone: "UTC", owner: BEN });
   const deps: MyBookingsDeps = {
     dt,
     registry,
     details,
     meetings,
+    payments,
     notify: async (n) => {
       notices.push(n);
     },
@@ -55,7 +56,7 @@ describe("seeing your bookings", () => {
     const list = await listMyBookings(deps, ANNA);
     expect(list).toEqual({
       ok: true,
-      value: [{ id: "b", calendarId: "court", calendarName: "Court 1", timezone: "UTC", start: T, end: T + 60 * MIN, started: false, source: "web" }],
+      value: [{ id: "b", calendarId: "court", calendarName: "Court 1", timezone: "UTC", start: T, end: T + 60 * MIN, started: false, source: "web", paid: null }],
     });
     expect(JSON.stringify(list)).not.toContain("issuer.test");
   });

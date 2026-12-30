@@ -5,6 +5,7 @@ import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
 import { openHolds } from "../lib/open-holds-live";
+import { payments } from "../lib/payments-live";
 import type { BookingWithWho } from "../lib/booking-details";
 import * as service from "../lib/bookable-service";
 import type { Outcome } from "../lib/bookable-service";
@@ -18,7 +19,7 @@ import { slotReadStart } from "../lib/slots";
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, payments };
 
 const HOUR_MS = 3_600_000;
 

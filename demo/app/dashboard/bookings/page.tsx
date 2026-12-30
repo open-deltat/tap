@@ -1,9 +1,13 @@
 import { redirect } from "next/navigation";
 import { whoAmI } from "@open-deltat/examples/actions/my-bookables";
 import { myBookings } from "@open-deltat/examples/actions/my-bookings";
+import { myAutoPay } from "@open-deltat/examples/actions/payments";
 import { authEnabled, hasSessionCookie } from "@open-deltat/examples/lib/auth-session";
 import { describeSpan } from "@open-deltat/examples/lib/meeting-request-service";
+import { formatMoney } from "@open-deltat/examples/lib/money";
+import { AUTO_PAY_A_DAY_CENTS } from "@open-deltat/examples/lib/purchase-service";
 import { AmbientBackground } from "@/components/ambient-background";
+import { AutoPay } from "@/components/dashboard/auto-pay";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { MyBookingsList } from "@/components/dashboard/my-bookings-list";
 import { SessionEnded } from "@/components/dashboard/session-ended";
@@ -21,7 +25,7 @@ export default async function MyBookingsPage() {
     return <SessionEnded title="Your bookings" returnTo={HERE} />;
   }
 
-  const bookings = await myBookings();
+  const [bookings, autoPay] = await Promise.all([myBookings(), myAutoPay()]);
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-12 sm:px-6">
       <AmbientBackground />
@@ -39,9 +43,11 @@ export default async function MyBookingsPage() {
             when: describeSpan(b.start, b.end, b.timezone).replaceAll("_", " "),
             started: b.started,
             withPass: b.source === "pass",
+            paid: b.paid && formatMoney(b.paid.amountCents, b.paid.currency),
           }))}
         />
       )}
+      {autoPay.kind === "unavailable" ? null : <AutoPay initial={autoPay} aDay={AUTO_PAY_A_DAY_CENTS / 100} />}
     </main>
   );
 }

@@ -115,6 +115,8 @@ export interface BookableRegistry {
   listedNear(center: LatLon, km: number): ListedNear[];
   /** The record if this principal owns it, otherwise undefined. Authorization for owned calendars. */
   authorizeOwner(id: string, owner: string): BookableRecord | undefined;
+  /** Whose calendar it is, for paying them. Never sent to a client. Undefined for the old anonymous ones. */
+  ownerOf(id: string): string | undefined;
   /** Owner-gated update of the presentation fields. Returns the updated record, or undefined if not owned. */
   updateOwned(
     id: string,
@@ -301,6 +303,8 @@ export function openBookableRegistry(
       const record = records.get(id);
       return record && record.owner === owner ? toPublic(record) : undefined;
     },
+
+    ownerOf: (id) => records.get(id)?.owner,
 
     updateOwned(id, owner, patch) {
       const record = records.get(id);

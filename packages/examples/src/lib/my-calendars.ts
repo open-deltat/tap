@@ -12,6 +12,7 @@ import {
 } from "./owned-calendar-service";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { Listing, ListingInput } from "./listings";
+import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
 // Calendars are created only here (the website shows calendars, it never creates one), so they can be
@@ -46,6 +47,7 @@ export interface MyCalendarsDeps {
   bookingBase: string | null;
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
+  payments: Pick<Purchases, "refundCalendar">;
   now?: () => number;
 }
 
