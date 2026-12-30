@@ -23,6 +23,28 @@ function setup() {
 const openOn = (segments: readonly { start: number; end: number }[], from: number, to: number) =>
   segments.some((s) => s.start < to && s.end > from);
 
+describe("hours past midnight, on a save", () => {
+  test("refused with what to enter instead, and nothing changes", async () => {
+    const { registry, save, hours } = setup();
+    await save(weekdays);
+    const before = hours();
+    expect(await save({ ...weekdays, 5: [{ start: "22:00", end: "02:00" }] })).toEqual({
+      ok: false,
+      error: "Friday 22:00 to 02:00 runs past midnight. Enter 22:00 to 24:00 on Friday and 00:00 to 02:00 on Saturday.",
+    });
+    expect(hours()).toEqual(before);
+    expect(registry.get("cal1")?.week).toEqual(weekdays);
+  });
+
+  test("entered that way, the night is open without a gap", async () => {
+    const { save, hours } = setup();
+    expect((await save({ 5: [{ start: "22:00", end: "24:00" }], 6: [{ start: "00:00", end: "02:00" }] })).ok).toBe(true);
+    const [friday, saturday] = [...hours()].sort((a, b) => a.start - b.start).slice(-2);
+    expect(friday?.end).toBe(saturday?.start);
+    expect((saturday?.end ?? 0) - (friday?.start ?? 0)).toBe(4 * 3_600_000);
+  });
+});
+
 describe("the daily roll-forward", () => {
   test("a calendar saved 61 days ago is bookable again after the job", async () => {
     const { clock, deps, save, hours } = setup();
@@ -50,6 +72,17 @@ describe("the daily roll-forward", () => {
 
     await save(weekdays);
     expect(hours()).toEqual(rolled);
+  });
+
+  test("a pattern saved before hours past midnight were refused still rolls, with that night closed as it was", async () => {
+    const { clock, deps, registry, save, hours } = setup();
+    await save(weekdays);
+    registry.updateOwned("cal1", OWNER, { week: { ...weekdays, 6: [{ start: "22:00", end: "02:00" }] } });
+    clock.now = NOW + 30 * DAY;
+    expect(await rollOpenHours(deps)).toEqual({ rolled: ["cal1"], failed: [] });
+    const rolled = hours();
+    await save(weekdays);
+    expect(rolled).toEqual(hours());
   });
 
   test("a calendar with no hours in its pattern is left alone", async () => {

@@ -53,23 +53,14 @@ export interface ExampleGuide {
 
 const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
-/**
- * A seed schedule as create_calendar's weekly_hours. A block that runs past midnight cannot be
- * written that way, so it is cut at 23:59 and `fits` says so.
- */
-function weeklyHours(schedule: DaySchedule): { hours: WeeklyHours; fits: boolean } {
-  const entries = DAY_NAMES.flatMap((day, dow) => {
-    const shows = schedule[dow];
-    return shows?.length
-      ? [[day, shows.map((s) => ({ start: s.h * 60 + s.m, end: s.h * 60 + s.m + s.dur }))] as const]
-      : [];
-  });
-  const fits = entries.every(([, blocks]) => blocks.every((b) => b.end < 24 * 60));
-  const hours = Object.fromEntries(
-    entries.map(([day, blocks]) => [day, blocks.map((b) => ({ from: hhmm(b.start), to: hhmm(Math.min(b.end, 24 * 60 - 1)) }))])
+/** A seed schedule as create_calendar's weekly_hours. No example is open past midnight in one block. */
+const weeklyHours = (schedule: DaySchedule): WeeklyHours =>
+  Object.fromEntries(
+    DAY_NAMES.flatMap((day, dow) => {
+      const shows = schedule[dow];
+      return shows?.length ? [[day, shows.map((s) => ({ from: hhmm(s.h * 60 + s.m), to: hhmm(s.h * 60 + s.m + s.dur) }))]] : [];
+    })
   );
-  return { hours, fits };
-}
 
 /** The builder's week shape (dow -> [{start, end}]) as weekly_hours. */
 const fromWeek = (week: WeekHours): WeeklyHours =>
@@ -94,7 +85,7 @@ function restaurantGuide(): ExampleGuide {
     size,
     count: tables.filter((t) => t.maxGuests === size).length,
   }));
-  const { hours } = weeklyHours(restaurant.SERVICE_HOURS);
+  const hours = weeklyHours(restaurant.SERVICE_HOURS);
   const common = { slot_minutes: restaurant.SEATING_MINUTES, buffer_minutes: restaurant.TURNOVER_MINUTES, weekly_hours: hours };
   return {
     example: "restaurant",
@@ -134,7 +125,7 @@ function gymGuide(): ExampleGuide {
     mcp_can_build: left.length === 0 ? "yes" : "partly",
     steps: buildable.map((c) => {
       const len = lengthOf(c.schedule) ?? 60;
-      return create({ name: c.name, capacity: c.capacity, slot_minutes: len, weekly_hours: weeklyHours(c.schedule).hours });
+      return create({ name: c.name, capacity: c.capacity, slot_minutes: len, weekly_hours: weeklyHours(c.schedule) });
     }),
     cannot_yet: `The studio above the classes (sub-calendars) cannot be built through the MCP yet, so each class is its own calendar. ${left
       .map((c) => `${c.name} (${lengthOf(c.schedule) ?? "mixed"} minutes)`)
@@ -144,7 +135,7 @@ function gymGuide(): ExampleGuide {
 
 function parkingGuide(): ExampleGuide {
   const zones = parking.FLOORS.flatMap((f) => f.zones.map((z) => ({ ...z, floor: f.name })));
-  const { hours, fits } = weeklyHours(parking.ALWAYS_OPEN);
+  const hours = weeklyHours(parking.ALWAYS_OPEN);
   return {
     example: "parking",
     title: "Parking zones",
@@ -156,7 +147,7 @@ function parkingGuide(): ExampleGuide {
     settings: `One-hour bookings, open around the clock. A car takes one spot in a zone; the zone is full when all its spots are taken.`,
     mcp_can_build: "partly",
     steps: zones.map((z) => create({ name: `${z.name} (${z.floor})`, capacity: z.capacity, slot_minutes: parking.SLOT_MINUTES, weekly_hours: hours })),
-    cannot_yet: `Floors above the zones (sub-calendars) cannot be built through the MCP yet, so each zone is its own calendar.${fits ? "" : " Opening hours stop at 23:59, so parking across midnight cannot be booked."}`,
+    cannot_yet: "Floors above the zones (sub-calendars) cannot be built through the MCP yet, so each zone is its own calendar.",
   };
 }
 
@@ -225,7 +216,7 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
     organised: ["One calendar for one person; no calendar above or below it."],
     settings: `${availability.SLOT_MINUTES}-minute appointments, Monday to Friday 09:00 to 17:00, with ${availability.DAYS_OFF.length} whole days off.`,
     mcp_can_build: "yes",
-    steps: [create({ name: availability.NAME, slot_minutes: availability.SLOT_MINUTES, weekly_hours: weeklyHours(availability.OFFICE_HOURS).hours })],
+    steps: [create({ name: availability.NAME, slot_minutes: availability.SLOT_MINUTES, weekly_hours: weeklyHours(availability.OFFICE_HOURS) })],
     cannot_yet: "A single day off cannot be set through the MCP yet.",
   }),
   builder: () => ({

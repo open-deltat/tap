@@ -32,6 +32,8 @@ export function AvailabilityEditor({
   const [week, setWeek] = useState<WeekHours>(initialWeek);
   const [slotMinutes, setSlotMinutes] = useState(initialSlotMinutes);
   const [price, setPrice] = useState(initialPriceCents === null ? "" : (initialPriceCents / 100).toString());
+  /** Why the last save was refused. It stays beside the button until the next save. */
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const router = useRouter();
 
@@ -44,10 +46,8 @@ export function AvailabilityEditor({
     const priceCents = trimmed === "" ? null : Math.round(Number(trimmed) * 100);
     start(async () => {
       const result = await saveCalendarAvailability(id, { week, slotMinutes, priceCents, currency });
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
+      setRefusal(result.ok ? null : result.error);
+      if (!result.ok) return;
       toast.success("Availability saved.");
       // The price also decides who can book, which the settings tab shows.
       router.refresh();
@@ -99,10 +99,17 @@ export function AvailabilityEditor({
         <WeekHoursEditor week={week} onChange={setWeek} />
       </div>
 
-      <Button type="button" onClick={save} disabled={pending} className="w-fit">
-        {pending ? <Loader2 className="animate-spin" /> : <Save />}
-        {pending ? "Saving…" : "Save availability"}
-      </Button>
+      <div className="flex flex-col gap-2">
+        <Button type="button" onClick={save} disabled={pending} className="w-fit">
+          {pending ? <Loader2 className="animate-spin" /> : <Save />}
+          {pending ? "Saving…" : "Save availability"}
+        </Button>
+        {refusal && (
+          <p role="alert" className="text-destructive text-sm">
+            Not saved. {refusal}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
