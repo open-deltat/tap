@@ -3,7 +3,7 @@ import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
-import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
+import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, NOT_OPEN_YET, type Outcome } from "./bookable-service";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
@@ -162,6 +162,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       if (record.bookingMode !== "request") {
         return fail("This calendar books directly: pick a time on its page instead of sending a request.");
       }
+      if (record.notOpenYet) return fail(NOT_OPEN_YET);
       const span = validateSpan(record, input.start, input.end, at);
       if (!span.ok) return span;
       const name = text(input.contact.name, "name", MAX_CONTACT_NAME_LENGTH);

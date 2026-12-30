@@ -25,10 +25,10 @@ export async function whileClosing<T>(ids: readonly string[], work: () => Promis
   }
 }
 
-/** Asked right after placing a hold on `id`: whether it has to be given back, because its owner took it away or drew a plan on it. */
+/** Asked right after placing a hold on `id`: whether it has to be given back, because its owner took it away or drew a plan on it, or it is not open for booking yet. */
 export function takenAway(registry: Pick<BookableRegistry, "get">, id: string): boolean {
   const record = registry.get(id);
-  return !record || record.floor !== null || closing.has(id);
+  return !record || record.floor !== null || record.notOpenYet !== null || closing.has(id);
 }
 
 export interface InUse {

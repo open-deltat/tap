@@ -33,12 +33,12 @@ const Block = z.object({
     .describe("Closing time, HH:MM, after from, e.g. 17:00. Hours past midnight are two blocks: to 24:00, then from 00:00 on the next day"),
 });
 const Day = z.array(Block).max(6).optional();
-const WeeklyHours = z
+export const WeeklyHours = z
   .object({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
 
 /** The tool's day names to the week shape the owned-calendar path stores (0 = Sunday). */
-const toWeek = (hours: z.infer<typeof WeeklyHours>): WeekHours =>
+export const toWeek = (hours: z.infer<typeof WeeklyHours>): WeekHours =>
   Object.fromEntries(
     DAYS.flatMap((day, dow) => {
       const blocks = hours[day];
@@ -47,7 +47,7 @@ const toWeek = (hours: z.infer<typeof WeeklyHours>): WeekHours =>
   );
 
 /** The stored week back as the tool's day names, so an agent reads its setup the way it wrote it. */
-const fromWeek = (week: WeekHours) =>
+export const fromWeek = (week: WeekHours) =>
   Object.fromEntries(
     DAYS.flatMap((day, dow) => {
       const blocks = week[dow];
@@ -69,6 +69,8 @@ const describeCalendar = (c: MyCalendar) => ({
   floor_plan: c.floor && { tables_or_seats: c.floor.items.length, revision: c.floor.revision },
   search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon },
   booking_link: c.bookingLink,
+  // Only on one brought over from elsewhere that nobody can book on yet; open_import opens it.
+  ...(c.notOpenYet && { open: false }),
   created_at: new Date(c.createdAt).toISOString(),
 });
 

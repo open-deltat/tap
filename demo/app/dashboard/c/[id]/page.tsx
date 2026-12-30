@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Armchair, ArrowLeft, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
+import { myImports } from "@open-deltat/examples/actions/my-imports";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
@@ -21,6 +22,7 @@ import { BookingMode } from "@/components/dashboard/booking-mode";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
 import { AmbientBackground } from "@/components/ambient-background";
+import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 
 export const metadata = { title: "Manage calendar" };
@@ -31,7 +33,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   if (!result.ok) notFound();
   const { record, bookings, holds } = result.value;
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
-  const [inbox, seller] = await Promise.all([calendarMeetingRequests(id), mySellerState()]);
+  const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
+  const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode === "request" || requests.length > 0;
@@ -63,6 +66,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           <ShareLinks path={`/b/${id}`} />
         </div>
       </div>
+
+      {cameFrom?.state.is === "waiting" ? <OldCalendar from={cameFrom} timezone={record.timezone} /> : null}
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
       <Tabs defaultValue={record.bookingMode === "request" ? "requests" : "bookings"}>
@@ -145,6 +150,12 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
               <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
             </div>
           )}
+          {cameFrom?.state.is === "open" ? (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Your old calendar</h3>
+              <OldCalendar from={cameFrom} timezone={record.timezone} />
+            </div>
+          ) : null}
           <p className="text-muted-foreground border-t pt-6 text-sm">
             Edit the name inline in the header above. Timezone ({record.timezone}) is set from your
             browser at creation.

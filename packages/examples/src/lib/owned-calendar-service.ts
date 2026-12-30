@@ -1,6 +1,6 @@
 import { expandRecurrence, type DeltaT } from "@open-deltat/client";
 import { withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
-import type { BookableRecord, BookableRegistry, BookingMode } from "./public-bookables";
+import type { BookableRecord, BookableRegistry, BookingMode, NotOpenYet } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
 import { MAX_PUBLIC_BOOKABLES, normalizeBookableName, resourceIdsOf } from "./public-bookables";
@@ -95,6 +95,7 @@ export async function createOwnedCalendar(
     bufferMinutes?: number;
     bookingMode?: BookingMode;
     display?: Display;
+    notOpenYet?: NotOpenYet;
   }
 ): Promise<Outcome<{ id: string }>> {
   const name = validateName(input.name);
@@ -119,6 +120,7 @@ export async function createOwnedCalendar(
       week: {},
       bookingMode: input.bookingMode,
       display: input.display,
+      notOpenYet: input.notOpenYet,
     });
     return { ok: true, value: { id: resource.id } };
   } catch (err) {
@@ -167,7 +169,9 @@ export async function saveAvailability(
     const segments = expandOrFail(ranges.value, record.timezone, (deps.now ?? Date.now)());
     if (!segments.ok) return segments;
 
-    await deps.dt.rules.replaceOpenHours(input.id, segments.value);
+    // Read again inside the queue: it may have opened since. Hours of one that is not open yet are
+    // only kept, and written by openOwnedCalendar.
+    if (!deps.registry.get(input.id)?.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
 
     const updated = deps.registry.updateOwned(input.id, input.owner, {
       slotMinutes: input.slotMinutes,
@@ -231,13 +235,33 @@ async function rollOne(
   id: string
 ): Promise<{ ok: true } | { ok: false; error: string } | null> {
   const record = deps.registry.get(id);
-  if (!record || !hasHours(record.week)) return null;
-  const ranges = validateWeek(record.week);
+  if (!record || record.notOpenYet || !hasHours(record.week)) return null;
+  return writeHours(deps, record);
+}
+
+async function writeHours(
+  deps: OwnedDeps & { now: () => number },
+  { id, week, timezone }: BookableRecord
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const ranges = validateWeek(week);
   if (!ranges.ok) return ranges;
-  const segments = expandOrFail(ranges.value, record.timezone, deps.now());
+  const segments = expandOrFail(ranges.value, timezone, deps.now());
   if (!segments.ok) return segments;
   await deps.dt.rules.replaceOpenHours(id, segments.value);
   return { ok: true };
+}
+
+/** Let people book on a calendar that was not open yet. Its hours are written first, so it is never open without any. */
+export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; owner: string }): Promise<Outcome<BookableRecord>> {
+  return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return { ok: false, error: "You do not own this calendar." };
+    if (!record.notOpenYet) return { ok: true, value: record };
+    const written = await writeHours({ ...deps, now: deps.now ?? Date.now }, record);
+    if (!written.ok) return written;
+    const opened = deps.registry.updateOwned(input.id, input.owner, { notOpenYet: null });
+    return opened ? { ok: true, value: opened } : { ok: false, error: "You do not own this calendar." };
+  });
 }
 
 /** The calendar plus its current bookings and holds, for the management page. */

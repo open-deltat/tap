@@ -10,6 +10,8 @@ export interface CalendarRow {
   timezone: string;
   /** Requests waiting for an answer; null for a calendar that books directly. */
   waiting: number | null;
+  /** False while its owner still takes bookings in the calendar it came from. */
+  open: boolean;
 }
 
 const waitingLabel = (n: number) => (n === 0 ? "No requests waiting" : `${n} ${n === 1 ? "request" : "requests"} waiting`);
@@ -24,6 +26,12 @@ export function CalendarList({ calendars }: { calendars: readonly CalendarRow[] 
               <span className="block truncate text-[15px] font-medium text-dt-ink underline-offset-4 group-hover:underline">{c.name}</span>
               <span className="mt-0.5 block text-[13px] text-dt-ink-3">
                 {c.timezone.replaceAll("_", " ")}
+                {c.open ? null : (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-dt-held-ink">Not open yet</span>
+                  </>
+                )}
                 {c.waiting === null ? null : (
                   <>
                     {" · "}

@@ -1,0 +1,22 @@
+import { bookingDetails } from "../booking-details-live";
+import { dtPublic } from "../deltat";
+import { myCalendars } from "../my-calendars-live";
+import { payments } from "../payments-live";
+import { publicRegistry } from "../public-registry";
+import { createRateLimiter } from "../rate-limit";
+import { createImportService, type ImportService } from "./import-service";
+import { openImports } from "./imports";
+
+// One per process, on globalThis for the registry's reason (public-registry.ts).
+const shared = globalThis as typeof globalThis & { __deltatImports?: ImportService };
+
+export const imports: ImportService = (shared.__deltatImports ??= createImportService({
+  dt: dtPublic,
+  registry: publicRegistry,
+  details: bookingDetails,
+  calendars: myCalendars,
+  payments,
+  imports: openImports(process.env.IMPORTS_PATH?.trim() || "./data/imports.json"),
+  // Reading a calendar can cost seconds of the one process there is. Correcting the guesses takes a few tries.
+  limiter: createRateLimiter({ limit: 120, windowMs: 3_600_000 }),
+}));

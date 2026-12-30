@@ -10,6 +10,8 @@ import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-p
 import type { MyCalendarsService } from "./my-calendars";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
+import type { ImportService } from "./import/import-service";
+import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
 
 // The hosted MCP surface: the caller's own calendars, meeting requests and booking passes, nothing
 // else. Deliberately not the full deltat MCP server, which runs with a tenant's password and can
@@ -72,13 +74,14 @@ export function createMeetingsMcpServer(
   calendars: MyCalendarsService,
   search: CalendarSearch,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
-  bookingBase: string | null
+  bookingBase: string | null,
+  imports: ImportService
 ): McpServer {
   const zoneOf = (calendarId: string) => calendarOf(calendarId)?.timezone ?? "UTC";
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {
@@ -88,6 +91,7 @@ export function createMeetingsMcpServer(
   registerCalendarTools(server, calendars, { principalId: caller.principalId, contact: contactOnce });
   registerBookingPassTools(server, passes, { principalId: caller.principalId, contact: contactOnce });
   registerSearchTool(server, search, bookingBase);
+  registerImportTools(server, imports, caller, bookingBase);
 
   server.registerTool(
     "find_meeting_times",

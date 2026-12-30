@@ -31,6 +31,7 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
     service: meetings.service,
     passes: meetings.passes,
     calendars: meetings.calendars,
+    imports: meetings.imports,
     calendarOf: (id) => meetings.registry.get(id),
     searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
     bookingBase: BOOKING_BASE,
@@ -168,6 +169,34 @@ describe("finding a calendar through MCP", () => {
   });
 });
 
+describe("bringing an old calendar over through MCP", () => {
+  const day = (n: number) => new Date(T + n * 86_400_000).toISOString().slice(0, 10);
+  const rows = Array.from({ length: 10 }, (_, n) => `${n},${day(n + 1)} 09:00,${day(n + 1)} 10:00,Guest Number${n},Court ${(n % 2) + 1}`);
+  const text = ["Booking ID,Start,End,Customer,Court", ...rows].join("\n");
+
+  test("one call shows what was understood, a second makes it, and no name is in either answer", async () => {
+    const { deps, meetings } = endpoint();
+    const client = await connect(deps, "stranger");
+    const asked = await call(client, "import_calendar", { text });
+    expect(asked.body).toMatchObject({ created: false, questions: [{ ask: "zone" }] });
+
+    const seen = await call(client, "import_calendar", { text, timezone: "Europe/Berlin" });
+    expect(seen.body).toMatchObject({ created: false, understood: { bookings: 10, split_by: "room", as: "calendars", slot_minutes: 60 } });
+    expect(meetings.registry.listOwned(STRANGER)).toEqual([]);
+    expect(await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true })).toMatchObject({ isError: true, body: { message: expect.stringContaining("opens") } });
+
+    const made = await call(client, "import_calendar", { text, timezone: "Europe/Berlin", create: true, opens: "later" });
+    expect(made.body).toMatchObject({ created: true, import: { open: false, calendars: [{ name: "Court 1" }, { name: "Court 2" }] } });
+    expect(JSON.stringify([seen.body, made.body])).not.toContain("Number");
+
+    const { import_id } = made.body.import as { import_id: string };
+    expect((await call(client, "import_calendar", { text, import_id, create: true })).body).toMatchObject({ added: 0, removed: 0, unchanged: 10 });
+    expect((await call(await connect(deps, "anna"), "open_import", { import_id, opens: "now" })).isError).toBe(true);
+    expect((await call(client, "open_import", { import_id, opens: "now" })).body).toMatchObject({ open: true });
+    expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
+  });
+});
+
 describe("asking for and answering a meeting through MCP", () => {
   test("offers exactly the meeting and booking-pass tools, each described for a model to pick correctly", async () => {
     const client = await connect(endpoint().deps, "anna");
@@ -184,11 +213,14 @@ describe("asking for and answering a meeting through MCP", () => {
       "get_floor_plan",
       "hold_with_pass",
       "how_to_model_calendars",
+      "import_calendar",
       "list_booking_passes",
       "list_calendar_in_search",
+      "list_imports",
       "list_meeting_requests",
       "list_my_calendars",
       "my_meeting_requests",
+      "open_import",
       "release_with_pass",
       "remove_calendar_from_search",
       "request_meeting",
@@ -196,6 +228,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "search_bookable",
       "set_calendar_display",
       "set_floor_plan",
+      "undo_import",
       "update_calendar",
       "withdraw_meeting_request",
     ]);

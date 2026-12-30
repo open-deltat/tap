@@ -157,6 +157,9 @@ export function holdNeedsSignIn(
   return record !== undefined && needsAccount(record) && !signedIn;
 }
 
+/** A calendar brought over from elsewhere, whose old one still takes the bookings (lib/import). */
+export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is still moving over from another one. Book the way you did before.";
+
 /** The code the booking page turns into a sign-in button (booker-refusal.ts). */
 export const SIGN_IN_REQUIRED = { ok: false, error: "SIGN_IN_REQUIRED" } as const;
 
@@ -191,6 +194,7 @@ export async function holdSlot(
   if (!record) return { ok: false, error: "That bookable no longer exists." };
   if (record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
   if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
+  if (record.notOpenYet) return { ok: false, error: NOT_OPEN_YET };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };

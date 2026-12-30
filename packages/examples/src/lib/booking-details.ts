@@ -21,7 +21,8 @@ import { dirname } from "node:path";
  * changing. Today: one file, one process, like the registry beside it.
  */
 
-export type BookingSource = "web" | "pass" | "meeting_request";
+/** `import`: copied from the owner's old calendar (lib/import). Nobody asked us to be here, so nobody is written to on its account. */
+export type BookingSource = "web" | "pass" | "meeting_request" | "import";
 
 export interface BookingDetails {
   readonly bookingId: string;
@@ -43,12 +44,16 @@ type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: stri
 
 export interface BookingDetailsStore {
   put(details: BookingDetails): Promise<void>;
+  /** All of them in one write, or none. Refused where it would leave too little room for people booking. */
+  putMany(details: readonly BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
   /** Delete the rows for one booking, or every row with this email (case-insensitive). Returns how many. */
   erase(match: { bookingId: string } | { email: string }): Promise<number>;
+  /** Delete the rows of these bookings in one write. */
+  eraseMany(bookingIds: readonly string[]): Promise<void>;
   /**
    * Remove rows whose booking the kernel no longer has. `liveIds` answers one calendar's current
    * booking ids, or null when it cannot tell (that calendar's rows are kept). Rows younger than the
@@ -60,6 +65,11 @@ export interface BookingDetailsStore {
 /** Long enough that a row is never older than the kernel read the sweep compares it with. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
 const MAX_ROWS = 100_000;
+/** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
+const MAX_ROWS_FROM_MANY = MAX_ROWS / 2;
+
+/** `putMany` had no room for all of them, and stored none. */
+export class DetailsFull extends Error {}
 
 const REF_PREFIX = "ref_";
 
@@ -111,7 +121,7 @@ export async function withWho(
   );
 }
 
-const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request"];
+const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request", "import"];
 const isNullableString = (v: unknown) => v === null || typeof v === "string";
 
 function isDetails(v: unknown): v is StoredDetails {
@@ -168,6 +178,13 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       rows.set(details.bookingId, details);
       flush();
     },
+    async putMany(details) {
+      if (details.length === 0) return;
+      const added = details.filter((d) => !rows.has(d.bookingId)).length;
+      if (added > 0 && rows.size + added > MAX_ROWS_FROM_MANY) throw new DetailsFull(`no room for ${added} more booking details from an import`);
+      details.forEach((d) => rows.set(d.bookingId, d));
+      flush();
+    },
     async get(bookingId) {
       return rows.get(bookingId);
     },
@@ -182,6 +199,9 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
         .filter((d) => ("bookingId" in match ? d.bookingId === match.bookingId : sameEmail(d.email, match.email)))
         .map((d) => d.bookingId);
       return remove(ids);
+    },
+    async eraseMany(bookingIds) {
+      remove(bookingIds);
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;

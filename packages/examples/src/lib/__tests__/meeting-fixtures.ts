@@ -136,6 +136,8 @@ export function fakeDeltaT() {
         if (state.rulesFail) throw Object.assign(new Error("span is outside the parent's availability"), { code: "23514" });
         state.openHours.set(resourceId, segments);
       },
+      create: async (rules: object[]) => rules.map((rule) => ({ ...rule, id: crypto.randomUUID() })),
+      delete: async () => {},
     },
     availability: {
       get: async ({ start, end }: { start: number; end: number }) =>
@@ -182,6 +184,10 @@ export function fakeDeltaT() {
         Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.holds.get(id)] as const))),
     },
     bookings: {
+      create: async (many: { id: string; resourceId: string; start: number; end: number }[]) => {
+        state.seededBookings.push(...many);
+        return many;
+      },
       cancel: async (id: string) => {
         if (state.cancelFails === "not_sent") throw connectionReset();
         state.cancelled.push(id);

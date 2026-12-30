@@ -56,6 +56,24 @@ export interface BookableRecord {
    * books or pays by an id works for a table as it does for a calendar.
    */
   readonly partOf: string | null;
+  /**
+   * Set while a calendar brought over from elsewhere (lib/import) is not yet the one people book on.
+   * It has no open hours in deltat then, and every hold on it is given back (closing.ts).
+   */
+  readonly notOpenYet: NotOpenYet | null;
+}
+
+export type NotOpenYet =
+  /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
+  | { readonly why: "loading" }
+  /** Its old calendar still takes the bookings: until this day there (YYYY-MM-DD), or until the owner says so. */
+  | { readonly why: "old calendar"; readonly until: string | null };
+
+/** What cannot be read keeps the calendar closed: opening it by mistake sells times that are taken. */
+function readNotOpenYet(stored: unknown): NotOpenYet | null {
+  if (stored === undefined || stored === null) return null;
+  const { why, until }: { why?: unknown; until?: unknown } = Object(stored);
+  return why === "loading" ? { why } : { why: "old calendar", until: typeof until === "string" ? until : null };
 }
 
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
@@ -70,7 +88,7 @@ export const isBookingMode = (value: unknown): value is BookingMode =>
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "display" | "listing" | "floor" | "partOf" | "notOpenYet"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -91,6 +109,8 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  /** Read by readNotOpenYet, which never takes something odd for "open". */
+  readonly notOpenYet?: unknown;
   /** Checked once, on load. */
   readonly floor?: FloorPlan;
   /**
@@ -124,6 +144,7 @@ export interface BookableRegistry {
     week?: WeekHours;
     bookingMode?: BookingMode;
     display?: Display;
+    notOpenYet?: NotOpenYet;
   }): { record: BookableRecord; manageKey: string };
   /** A calendar, or one table or seat on a calendar's plan (`partOf`). */
   get(id: string): BookableRecord | undefined;
@@ -154,6 +175,8 @@ export interface BookableRegistry {
       listing?: Listing | null;
       /** null goes back to booking the calendar itself. */
       floor?: FloorPlan | null;
+      /** null opens it. */
+      notOpenYet?: NotOpenYet | null;
     }
   ): BookableRecord | undefined;
   /** The number the calendar's next plan gets. No two plans of one calendar have the same, also after one was taken away. */
@@ -227,6 +250,7 @@ function toPublic({
   display,
   listing,
   floor,
+  notOpenYet,
   ...record
 }: StoredRecord): BookableRecord {
   return {
@@ -241,6 +265,7 @@ function toPublic({
     listing: isListing(listing) ? listing : null,
     floor: floor ?? null,
     partOf: null,
+    notOpenYet: readNotOpenYet(notOpenYet),
   };
 }
 
@@ -326,6 +351,7 @@ export function openBookableRegistry(
         ...(input.owner !== undefined && { owner: input.owner }),
         ...(input.bookingMode !== undefined && { bookingMode: input.bookingMode }),
         ...(input.display !== undefined && { display: input.display }),
+        ...(input.notOpenYet !== undefined && { notOpenYet: input.notOpenYet }),
       };
       records.set(stored.id, stored);
       flush();
@@ -392,6 +418,7 @@ export function openBookableRegistry(
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+        ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
         ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };
       records.set(id, updated);

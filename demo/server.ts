@@ -12,6 +12,7 @@ import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service"
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
+import { imports } from "@open-deltat/examples/lib/import/imports-live";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -351,3 +352,15 @@ async function recheckRefunds(): Promise<void> {
 }
 void recheckRefunds();
 setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);
+
+// Calendars brought over from elsewhere: half an import that a restart cut off goes, and until the day
+// an owner switches, their old calendar's link is read again. How often is up to the service.
+const IMPORTS_EVERY_MS = 60_000;
+async function readOldCalendars(): Promise<void> {
+  await imports.tick().catch((err: unknown) => console.error(`old calendars could not be read again: ${String(err)}`));
+  setTimeout(() => void readOldCalendars(), IMPORTS_EVERY_MS);
+}
+void imports
+  .cleanUp()
+  .catch((err: unknown) => console.error(`imports could not be cleaned up: ${String(err)}`))
+  .then(readOldCalendars);
