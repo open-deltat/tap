@@ -25,7 +25,7 @@ export const CALENDAR_INSTRUCTIONS =
 
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
-const Block = z.object({
+const Block = z.strictObject({
   from: z.string().max(5).describe("Opening time, HH:MM in the calendar's time zone, e.g. 09:00"),
   to: z
     .string()
@@ -34,7 +34,7 @@ const Block = z.object({
 });
 const Day = z.array(Block).max(6).optional();
 const WeeklyHours = z
-  .object({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
+  .strictObject({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
 
 /** The tool's day names to the week shape the owned-calendar path stores (0 = Sunday). */
@@ -219,7 +219,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "See the tables or seats",
       description:
-        "Use this when you own a calendar with a floor plan and want to read or change it, or to see what is taken on a day. It returns the plan as set_floor_plan takes it, with the id of every table or seat and the revision. Rows come back seat by seat. With a day it also lists each time still to come that day, how many tables or seats are free then and the names of those that are not. Who booked is on the dashboard, not here.",
+        "Use this when you own a calendar with a floor plan and want to read or change it, or to see what is taken on a day. It returns the plan as set_floor_plan takes it, with the id of every table or seat and the revision. Rows come back seat by seat. With a day it also lists each time still to come that day, how many tables or seats are free then and the names of those that are not. list_bookings says who booked.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {
         calendar_id: CalendarId,
@@ -251,16 +251,15 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Close a day, some hours or a table for once",
       description:
-        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, and the owner cancels them on the dashboard if they have to go. Undo it with open_again. For hours that change every week, use update_calendar.",
-      // Strict, because a misspelled field would be dropped, and without its tables this closes everything.
-      inputSchema: z.strictObject({
+        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
+      inputSchema: {
         calendar_id: CalendarId,
         day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),
         last_day: z.iso.date().optional().describe("The last day when it is several whole days, for example a holiday"),
         from: z.string().max(5).optional().describe("HH:MM, to close only some hours of the one day; give to as well. Left out: the whole day, an evening past midnight included"),
         to: z.string().max(5).optional().describe("HH:MM. Earlier than from means the next day"),
         tables_or_seats: z.array(z.string().max(60)).max(300).optional().describe("Only these, by their names on the floor plan. Left out: everything"),
-      }),
+      },
     },
     async ({ calendar_id, day, last_day, from, to, tables_or_seats }) => {
       if ((from === undefined) !== (to === undefined)) return refused("Give both from and to, or leave out both to close the whole day.");
@@ -302,7 +301,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Delete a calendar",
       description:
-        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled on the dashboard first. It is also refused for the few minutes in which somebody is booking a time on it. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
+        "Use this when you own a calendar that should go, for example one created by mistake. It is refused while the calendar has future bookings (the answer says how many), so nobody's booking disappears; those are cancelled first, with cancel_booking or on the dashboard. It is also refused for the few minutes in which somebody is booking a time on it. Deleting it revokes its live booking passes, takes its booking page down, and frees a place under the account's calendar limit. It cannot be undone. Only the calendar's owner can delete it.",
       annotations: { destructiveHint: true },
       inputSchema: { calendar_id: CalendarId },
     },

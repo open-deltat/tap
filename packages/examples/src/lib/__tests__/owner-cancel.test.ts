@@ -28,7 +28,7 @@ describe("the owner cancels a meeting they approved", () => {
     const { approved, cancel, status, details, state } = setup();
     const bookingId = await approved();
     expect(status()).toBe("approved");
-    expect(await cancel(bookingId)).toEqual({ ok: true, value: null });
+    expect(await cancel(bookingId)).toMatchObject({ ok: true });
     expect(state.cancelled).toEqual([bookingId]);
     expect(status()).toBe("cancelled");
     expect(await details.get(bookingId)).toBeUndefined();
@@ -38,7 +38,7 @@ describe("the owner cancels a meeting they approved", () => {
     const { approved, cancel, status, state } = setup();
     const bookingId = await approved();
     state.cancelFails = "reply_lost";
-    expect(await cancel(bookingId)).toEqual({ ok: true, value: null });
+    expect(await cancel(bookingId)).toMatchObject({ ok: true });
     expect(status()).toBe("cancelled");
   });
 

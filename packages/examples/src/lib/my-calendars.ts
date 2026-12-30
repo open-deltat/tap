@@ -3,6 +3,7 @@ import { normalizeBookableName, resourceIdsOf, type BookableRecord, type Bookabl
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
+  cancelOwnedBooking,
   createOwnedCalendar,
   deleteOwnedCalendar,
   renameOwnedCalendar,
@@ -19,7 +20,9 @@ import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays
 import type { BookingDetailsStore } from "./booking-details";
 import { keepOwnerAddress, type GuestMail, type GuestNotes } from "./guest-mail";
 import type { Listing, ListingInput } from "./listings";
+import type { MeetingService } from "./meeting-request-service";
 import type { RequestContact } from "./meeting-requests";
+import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
@@ -53,7 +56,8 @@ export interface MyCalendarsDeps {
   bookingBase: string | null;
   /** Revokes the live booking passes on a calendar being deleted (booking-pass-service revokeAllOn). */
   revokePasses: (owner: string, calendarId: string) => Promise<Outcome<number>>;
-  payments: Pick<Purchases, "refundCalendar" | "paidFor">;
+  payments: Pick<Purchases, "refundCalendar" | "refundBooking" | "paidFor">;
+  meetings: Pick<MeetingService, "bookingCancelled">;
   details: BookingDetailsStore;
   mail: GuestNotes & Pick<GuestMail, "owners">;
   now?: () => number;
@@ -146,6 +150,10 @@ export interface MyCalendarsService {
   /** What is closed for once on a calendar the caller owns and not over. */
   closedTimes(owner: string, calendarId: string): Promise<Outcome<ClosedView[]>>;
   openAgain(owner: string, calendarId: string, closedId: string): Promise<Outcome<null>>;
+  /** Who booked on the calendars the caller owns, a page at a time. */
+  bookings(owner: string, query: OwnerBookingsQuery): ReturnType<typeof listOwnerBookings>;
+  /** Cancel a booking on a calendar the caller owns, with all that was booked in one go. */
+  cancelBooking(owner: string, calendarId: string, bookingId: string): ReturnType<typeof cancelOwnedBooking>;
   /** Let search find a calendar the caller owns, or take it out again with null. */
   setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
@@ -427,7 +435,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const ahead = await futureBookings(record);
       if (ahead === null) return fail(READ_FAILED);
       if (ahead > 0) {
-        return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them on the dashboard first.`);
+        return fail(`This calendar has ${futureBookingsLabel(ahead)}, so it was not deleted: nobody's booking should disappear without a word. Cancel them first, with cancel_booking or on the dashboard.`);
       }
       // Passes first: once they are revoked, no booking can arrive through one while the calendar goes.
       const revoked = await deps.revokePasses(owner, calendarId);
@@ -498,6 +506,14 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
 
     async openAgain(owner, calendarId, closedId) {
       return openAgain(deps, { id: calendarId, owner, closedId }).catch(() => fail("It could not be opened again just now. Look at list_closed_times, then try again."));
+    },
+
+    bookings: (owner, query) => listOwnerBookings(deps, owner, query),
+
+    async cancelBooking(owner, calendarId, bookingId) {
+      return cancelOwnedBooking(deps, { id: calendarId, owner, bookingId }).catch(() =>
+        fail("It is not certain that this booking was cancelled. Look at list_bookings, then try again.")
+      );
     },
 
     async setListing(owner, calendarId, listing) {

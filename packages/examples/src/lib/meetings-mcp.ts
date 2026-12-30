@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { $ZodObject } from "zod/v4/core";
 import { parseInstant } from "@open-deltat/client";
 import type { MeetingService } from "./meeting-request-service";
 import { describeSpan, effectiveStatus } from "./meeting-request-service";
@@ -12,6 +13,7 @@ import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
+import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
 
 // The hosted MCP surface: the caller's own calendars and bookings, meeting requests and booking
 // passes, nothing else. Deliberately not the full deltat MCP server, which runs with a tenant's
@@ -21,7 +23,7 @@ import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direc
 // book where the booking page would let them (direct-booking-mcp.ts); only a calendar's owner may
 // answer, and booking past the owner's approval takes a pass they handed out (booking-passes-mcp.ts).
 
-export const MEETINGS_MCP_VERSION = "0.5.0";
+export const MEETINGS_MCP_VERSION = "0.6.0";
 
 export interface MeetingsCaller {
   /** `iss#sub`, verified by the endpoint before this server is built. */
@@ -64,6 +66,19 @@ function describeRequest(request: MeetingRequest, timeZone: string, withContact:
   };
 }
 
+/**
+ * Every tool registered after this refuses a field it does not know. Zod would drop it without a word,
+ * and a misspelled `tables_or_seats` then closes everything. An object inside a field says so itself.
+ */
+function refuseUnknownFields(server: McpServer): void {
+  const register: McpServer["registerTool"] = server.registerTool.bind(server);
+  server.registerTool = (name, config, handler) => {
+    const tool = register(name, config, handler);
+    if (tool.inputSchema instanceof $ZodObject) tool.inputSchema = z.strictObject(tool.inputSchema._zod.def.shape);
+    return tool;
+  };
+}
+
 /** What the tools need to know about a calendar to phrase times and default a meeting's length. */
 export type CalendarLookup = (calendarId: string) => { timezone: string; slotMinutes: number } | undefined;
 
@@ -82,9 +97,10 @@ export function createMeetingsMcpServer(
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
+  refuseUnknownFields(server);
   const contactOnce = ((): (() => Promise<RequestContact | null>) => {
     const memo: { value: Promise<RequestContact | null> | null } = { value: null };
     return () => (memo.value ??= caller.contact());
@@ -93,6 +109,7 @@ export function createMeetingsMcpServer(
   registerBookingPassTools(server, passes, { principalId: caller.principalId, contact: contactOnce });
   registerSearchTool(server, search, bookingBase);
   registerDirectBookingTools(server, direct, { principalId: caller.principalId, contact: contactOnce });
+  registerOwnerBookingTools(server, calendars, caller.principalId);
 
   server.registerTool(
     "find_meeting_times",

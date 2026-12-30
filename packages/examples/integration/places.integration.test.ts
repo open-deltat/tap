@@ -121,7 +121,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
     const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestMail, now });
-    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
+    const calendars = createMyCalendars({ dt, registry, payments: noPayments, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
       const held = await hold(id, time, account);
@@ -1171,6 +1171,30 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     must(await cancelOwnedBooking(booking, { id, owner: OWNER, bookingId: second.bookingId }));
     expect(must(await listMyBookings(mine, ANNA))).toEqual([]);
     expect((await readDay(id))[0]?.free).toHaveLength(3);
+  });
+
+  test("the owner's agent lists a full cinema in pages, and cancels one group of it", async () => {
+    const s = site();
+    const { id } = await s.place(seats(300));
+    const time = await s.firstTime(id);
+    const all = s.planOf(id).items.map((i) => i.id);
+    const pairs = Array.from({ length: 150 }, (_, i) => all.slice(i * 2, i * 2 + 2));
+    const booked = await Promise.all(pairs.map(async (pair) => must(await s.bookTogether(pair, time)).bookingId));
+    const pages = async () => {
+      const seen: { id: string; what: string }[] = [];
+      for (let after: string | null | undefined; after !== null; ) {
+        const page = must(await s.calendars.bookings(OWNER, { fromDay: TODAY, toDay: LATER, limit: 60, after }));
+        seen.push(...page.bookings);
+        after = page.next;
+      }
+      return seen;
+    };
+    const seen = await pages();
+    expect(seen).toHaveLength(150);
+    expect(new Set(seen.map((b) => b.what)).size).toBe(150);
+    must(await s.calendars.cancelBooking(OWNER, id, the(booked[0], "a booking")));
+    expect(await pages()).toHaveLength(149);
+    expect((await s.readDay(id))[0]?.free).toHaveLength(2);
   });
 
   test("a calendar with a booked table is not deleted, one without is, with all its tables", async () => {

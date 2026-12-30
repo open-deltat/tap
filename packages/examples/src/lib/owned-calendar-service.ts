@@ -347,7 +347,7 @@ export async function cancelOwnedBooking(
     mail: GuestNotes;
   },
   input: { id: string; owner: string; bookingId: string }
-): Promise<Outcome<null>> {
+): Promise<Outcome<{ guestIsMailed: boolean; refunded: boolean }>> {
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
@@ -370,7 +370,7 @@ export async function cancelOwnedBooking(
     deps.meetings.bookingCancelled(input.bookingId);
     // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
     await Promise.all(together.map((b) => deps.details.erase({ bookingId: b.id }).catch(() => 0)));
-    return { ok: true, value: null };
+    return { ok: true, value: { guestIsMailed: message.willSend, refunded: refund !== "not_paid" } };
   } finally {
     message.done();
   }

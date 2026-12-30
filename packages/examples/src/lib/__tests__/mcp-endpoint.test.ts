@@ -279,6 +279,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "approve_meeting_request",
       "book_held_time",
       "book_with_pass",
+      "cancel_booking",
       "cancel_my_booking",
       "close_for_once",
       "create_booking_pass",
@@ -293,6 +294,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "hold_with_pass",
       "how_to_model_calendars",
       "list_booking_passes",
+      "list_bookings",
       "list_calendar_in_search",
       "list_closed_times",
       "list_meeting_requests",
@@ -315,6 +317,26 @@ describe("asking for and answering a meeting through MCP", () => {
       expect(tool.description?.startsWith("Use this")).toBe(true);
       expect(tool.description?.length ?? 0).toBeGreaterThan(80);
     }
+  });
+
+  test("every tool refuses a field it does not know, says which, and tells the agent beforehand", async () => {
+    const client = await connect(endpoint().deps, "owner");
+    const { tools } = await client.listTools();
+    for (const { name, inputSchema } of tools) {
+      expect({ name, more: inputSchema.additionalProperties }).toEqual({ name, more: false });
+      const refused = await client.callTool({ name, arguments: { tabels: ["T1"] } });
+      expect({ name, isError: refused.isError, text: JSON.stringify(refused.content) }).toEqual({ name, isError: true, text: expect.stringContaining("tabels") });
+    }
+  });
+
+  test("a misspelled weekday or opening time makes no calendar with other hours than meant", async () => {
+    const { deps, meetings } = endpoint();
+    const client = await connect(deps, "owner");
+    const block = { from: "09:00", to: "17:00" };
+    for (const weekly_hours of [{ monday: [block], thusday: [block] }, { monday: [{ ...block, til: "18:00" }] }]) {
+      expect(await client.callTool({ name: "create_calendar", arguments: { name: "A", timezone: "UTC", weekly_hours } })).toMatchObject({ isError: true });
+    }
+    expect(meetings.registry.listOwned(OWNER).map((r) => r.id)).toEqual(["cal1"]);
   });
 
   test("a caller finds a time and asks; the owner sees who asked and approves; the caller sees it booked", async () => {
