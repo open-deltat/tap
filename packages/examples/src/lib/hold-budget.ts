@@ -29,7 +29,7 @@ export function createHoldBudget(now: () => number = Date.now): (caller: HoldCal
   };
 }
 
-// One budget however somebody asks, on the site or through an agent. On globalThis for the registry's
-// reason (public-registry.ts).
+// One budget however somebody asks, on the site or through an assistant. On globalThis for the
+// registry's reason (public-registry.ts).
 const shared = globalThis as typeof globalThis & { __deltatHoldBudget?: ReturnType<typeof createHoldBudget> };
 export const holdBudget = (shared.__deltatHoldBudget ??= createHoldBudget());

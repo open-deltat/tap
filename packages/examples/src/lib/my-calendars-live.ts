@@ -1,3 +1,4 @@
+import { maySetUpCalendars } from "./accounts-live";
 import { dtPublic } from "./deltat";
 import { publicRegistry } from "./public-registry";
 import { publicBaseUrl } from "./public-base-url";
@@ -22,4 +23,5 @@ export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= c
   meetings,
   details: bookingDetails,
   mail: guestMail,
+  mayCreate: maySetUpCalendars,
 }));

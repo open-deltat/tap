@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { OidcAdapter, type VerifiedPrincipal } from "@open-deltat/mcp";
+import { stillSignedIn } from "./accounts-live";
 import { authConfig, canonicalVerifier, setting } from "./auth-config";
 import { CONTACT_COOKIE, PROFILE_COOKIE, SESSION_COOKIE } from "./session-cookies";
 
@@ -47,7 +48,7 @@ function sessionVerifier(): Verify | null {
     audience: setting("AUTH_AUDIENCE"),
   });
   // One person, one id, whichever of the provider's issuers signed the token (auth-config.ts).
-  built.verify = canonicalVerifier((token) => adapter.verify(token), config);
+  built.verify = stillSignedIn(canonicalVerifier((token) => adapter.verify(token), config));
   return built.verify;
 }
 

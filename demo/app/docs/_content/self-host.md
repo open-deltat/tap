@@ -1,0 +1,112 @@
+At the end of this page you have your own booking site at your own address: people sign in, find a free time and book it, and you or your assistant set up the calendars. It runs on a computer of yours. You need no account with us or with anybody else.
+
+You need about half an hour, and a shell on the computer it should run on. Only want the Δt database for your own code? That is [Δt on its own](/docs/sdk/self-host).
+
+## Try it on your own computer first
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) and Git.
+
+```bash
+git clone https://github.com/open-deltat/tap
+cd tap/self-host
+./setup.sh --address http://localhost:3000 --name "Trying it" --email you@example.org
+```
+
+The first start builds the site and takes a few minutes. Then `setup.sh` prints a link. Open it, choose a password, and you are the owner. Make a calendar on the dashboard, open its booking page in another browser, make an account there, and book a time.
+
+Done trying? This removes the site and everything in it: `docker compose down`, then delete the `tap` folder (on Linux with `sudo`, because Docker owns the data files).
+
+## Put it on a server
+
+1. **A server.** Any Linux computer that is always on. With 4 GB of memory you are safe; building the site needs the most, running it much less. Install [Docker Engine](https://docs.docker.com/engine/install/), which brings `docker compose`.
+2. **A name.** With whoever sells you your domain, point a name such as `book.example.org` at the server's IPv4 address (an A record). Make no AAAA record, for IPv6: Docker would show the site one and the same address for everybody who comes that way, and somebody who guesses passwords would lock all of them out. Choose it well: it is part of every account, and "Changing the address" below says what a change takes.
+3. **Open ports 80 and 443** in the server's firewall. Port 3000 stays closed; the site only answers there to the server itself.
+4. **Run the setup** on the server:
+
+```bash
+git clone https://github.com/open-deltat/tap
+cd tap/self-host
+./setup.sh
+```
+
+It asks for the address (`https://book.example.org`), the site's name and your email. It makes the passwords and keys itself and keeps them in the file `.env`, which only you should be able to read. The certificate for https comes from Let's Encrypt by itself; by running the setup you use their service under [their terms](https://letsencrypt.org/repository/).
+
+If the browser warns about the certificate, the name does not point at the server yet, or port 80 is closed. `docker compose logs https` says which.
+
+**You already have a web server that does https?** Add `--own-https`, and pass requests on to `127.0.0.1:3000`, WebSockets included. It must replace the `X-Forwarded-For` header with the visitor's address, and not add to one the visitor sent. The limits on password guessing count by that address.
+
+## Set up your calendars
+
+On the dashboard, or by telling an assistant. Any assistant that speaks MCP can do it: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough.
+
+Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site sends no email:
+
+```bash
+docker compose exec site bun run scripts/welcome-link.ts ada@example.org --owner
+```
+
+Leave out `--owner` for a guest. The link works once, for a day. Whoever has it is that person.
+
+A new password signs that person out everywhere and disconnects their assistants, so this is also what to do when somebody else got into an account. If a guest becomes an owner, they get a new, empty account: the site cannot know who made the old one, and what was booked with it no longer shows under "Your bookings". The bookings themselves stay.
+
+**Your legal notice.** In many countries a site needs one, and one about privacy: you now keep people's names and emails. Put its address in `.env` as `LEGAL_NOTICE_URL` and run `docker compose up -d`. It is then linked on every page.
+
+**Money.** A price is shown to whoever books. The site does not collect it yet; people pay you as they do today.
+
+## Backups
+
+```bash
+./backup.sh
+```
+
+This writes everything into one file in `backups`: calendars, bookings, accounts, settings and keys. The site stands still for a second or two, and the script ends when it answers again. Whoever has the file has all of that, so guard it, and keep a copy on another computer. A backup on the same disk is lost with the disk.
+
+Every night at three, with `crontab -e` and your own path:
+
+```
+0 3 * * * cd /home/you/tap/self-host && ./backup.sh
+```
+
+Old backups are not deleted for you.
+
+To put one back:
+
+```bash
+./restore.sh backups/2027-01-31-030000.tar.gz
+```
+
+What was there is moved aside, not deleted. On a new server: clone, copy the backup file over, point the name at the new server and run the same command. Do it once before you need it.
+
+## Updates
+
+```bash
+./update.sh
+```
+
+It makes a backup, fetches the newest version, builds and starts it. If the new one does not start, it prints the command that brings back the old one with its data.
+
+## When something is wrong
+
+- **What does it say?** `docker compose logs --tail 50 site`, and the same with `deltat` or `https`.
+- **The disk is full.** The pages still open, and new bookings and accounts are refused. Nothing that was confirmed is lost. Make room (`docker system prune` removes old builds, and look in `backups`), and it goes on by itself.
+- **It does not start and names a file it cannot read.** It stops on purpose, because starting would overwrite that file with an empty one. Restore a backup.
+- **It does not start and says that something in `NETWORK_SERVERS` is not an address.** Correct it in `.env`, then `docker compose up -d`.
+- **Everybody has to sign in again.** `SESSION_SECRET` in `.env` changed.
+
+## Changing the address
+
+Change `PUBLIC_BASE_URL` and `SITE_DOMAIN` in `.env`, and add the old address, or nobody finds their calendars and bookings any more:
+
+```
+AUTH_TRUSTED_ISSUERS=https://old.example.org
+```
+
+Then `docker compose up -d`. Assistants have to be connected again, at the new address.
+
+## Another way to sign in
+
+People have an email and a password here, kept on your server. To use your own Keycloak, Authentik, Entra or another OpenID Connect provider, set `AUTH_ISSUER` and `AUTH_CLIENT_ID` in `.env`. Everybody signed in there can then make calendars.
+
+## Be found from other sites
+
+Your places can show up in searches on other servers, and other people's in yours: [the network](/docs/network).

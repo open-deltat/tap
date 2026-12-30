@@ -67,7 +67,7 @@ const describeCalendar = (c: MyCalendar) => ({
   price: c.price && { amount: c.price.cents / 100, currency: c.price.currency },
   display: c.display,
   floor_plan: c.floor && { tables_or_seats: c.floor.items.length, revision: c.floor.revision },
-  search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon },
+  search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon, website: c.listing.website ?? null },
   booking_link: c.bookingLink,
   created_at: new Date(c.createdAt).toISOString(),
 });
@@ -340,10 +340,15 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
         place: z.string().max(MAX_PLACE_LENGTH).describe("Where it is, in the words people read, e.g. \"Sporthalle Süd, Cologne\""),
         latitude: z.number().describe("Its position; kept to about 100 m. For a home address, the middle of the neighbourhood is enough"),
         longitude: z.number(),
+        website: z
+          .string()
+          .max(260)
+          .optional()
+          .describe("The place's own website, e.g. tennisclub.de. Only with it do searches on other servers show the calendar, and only once that website's front page links to the booking_link. Leave out to be found on this site alone"),
       },
     },
-    async ({ calendar_id, kind, place, latitude, longitude }) => {
-      const listed = await calendars.setListing(caller.principalId, calendar_id, { kind, place, lat: latitude, lon: longitude });
+    async ({ calendar_id, kind, place, latitude, longitude, website }) => {
+      const listed = await calendars.setListing(caller.principalId, calendar_id, { kind, place, lat: latitude, lon: longitude, website });
       return listed.ok ? ok(describeCalendar(listed.value)) : refused(listed.error);
     }
   );

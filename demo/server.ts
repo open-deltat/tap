@@ -1,3 +1,6 @@
+// First, before anything reads the sign-in settings it fills in.
+import "@open-deltat/examples/lib/own-sign-in-env";
+import "@open-deltat/examples/lib/data-files";
 import { createServer } from "node:http";
 import { parse } from "node:url";
 import next from "next";
@@ -13,6 +16,9 @@ import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
+import { networkCopies } from "@open-deltat/examples/lib/network-live";
+import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
+import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -26,7 +32,7 @@ function clientFor(database: string | undefined) {
 // unauthenticated stranger could name any resource id — they are visible in every /b/<id> share
 // link — and stream its bookings or write to it. The demo tenant is seeded fixtures, open by design.
 function mayAccess(resourceId: string, database: string | undefined): boolean {
-  if (database !== "public") return true;
+  if (database !== "public") return ownSite() === null;
   return publicRegistry.get(resourceId) !== undefined;
 }
 
@@ -52,6 +58,9 @@ const TRUST_PROXY = process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY =
 const wsIp = new WeakMap<WebSocket, string>();
 const perIp = new Map<string, number>();
 let wsTotal = 0;
+
+// Read here, before anybody is answered: an address in NETWORK_SERVERS that is none stops the start.
+const network = networkCopies();
 
 const app = next({ dev });
 const handle = app.getRequestHandler();
@@ -197,9 +206,20 @@ async function handleClose(state: WsState) {
 }
 
 await app.prepare();
+const signIn = await startOwnSignIn(clientIp);
 
-const server = createServer((req, res) => {
-  handle(req, res, parse(req.url ?? "/", true));
+const server = createServer(async (req, res) => {
+  const url = parse(req.url ?? "/", true);
+  const pathname = url.pathname ?? "/";
+  // Our docs, demos and prices are not part of a site somebody else runs.
+  if (ownSite() && notOnOwnSite(pathname)) return handle(req, res, parse("/not-on-this-site", true));
+  const answered = await signIn?.handle(req, res, pathname).catch((err: unknown) => {
+    console.error("[sign-in]", err);
+    if (!res.headersSent) res.writeHead(500);
+    res.end("Sign-in is not working just now. Try again in a minute.");
+    return true;
+  });
+  if (!answered) return handle(req, res, url);
 });
 
 const wss = new WebSocketServer({ noServer: true });
@@ -352,6 +372,16 @@ async function sendGuestMail(): Promise<void> {
   setTimeout(() => void sendGuestMail(), SETTLE_EVERY_MS);
 }
 void sendGuestMail();
+
+// The listings of the servers this search was told about. Every search looks at the copies, never at them.
+const READ_NETWORK_EVERY_MS = 300_000;
+async function readNetwork(): Promise<void> {
+  await network.refresh();
+  const troubled = network.states().filter((s) => s.trouble !== null || s.withheld.length > 0);
+  troubled.forEach((s) => console.log(`network: ${s.address} ${s.trouble ?? `withheld ${JSON.stringify(s.withheld)}`}`));
+  setTimeout(() => void readNetwork(), READ_NETWORK_EVERY_MS);
+}
+void readNetwork();
 
 // A refund can still fail weeks after Stripe accepted it, for example when the owner's balance is empty.
 async function recheckRefunds(): Promise<void> {

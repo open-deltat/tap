@@ -1,6 +1,8 @@
 import { searchCalendars, type SearchResult } from "./calendar-search";
 import type { Outcome } from "./bookable-service";
 import { dtPublic } from "./deltat";
+import { networkCopies } from "./network-live";
+import { searchElsewhere, type HitElsewhere } from "./network-search";
 import { publicRegistry } from "./public-registry";
 import { createRateLimiter } from "./rate-limit";
 
@@ -19,7 +21,11 @@ function mayAsk(who: Searcher): boolean {
   return perCaller.check(who.address).allowed && allVisitors.check("all").allowed;
 }
 
-export async function searchAs(who: Searcher, input: unknown): Promise<Outcome<SearchResult>> {
+/** This site's calendars, and what is known of other servers' (network-search.ts). */
+export type SearchEverywhere = SearchResult & { readonly elsewhere: readonly HitElsewhere[] };
+
+export async function searchAs(who: Searcher, input: unknown): Promise<Outcome<SearchEverywhere>> {
   if (!mayAsk(who)) return { ok: false, error: "That was a lot of searching. Try again in a while." };
-  return searchCalendars({ dt: dtPublic, registry: publicRegistry, now: Date.now }, input);
+  const here = await searchCalendars({ dt: dtPublic, registry: publicRegistry, now: Date.now }, input);
+  return here.ok ? { ok: true, value: { ...here.value, elsewhere: searchElsewhere(networkCopies().states(), input, Date.now()) } } : here;
 }

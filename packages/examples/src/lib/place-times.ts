@@ -20,6 +20,19 @@ export const placeShapes = (place: Place, ids: readonly string[]): Shape[] => [
   ...ids.map((id): Shape => ({ id, capacity: 1, bufferAfter: place.floor.turnoverMinutes * 60_000 })),
 ];
 
+/** The same for any calendar, of which only a place has tables. Nothing for one that is gone. */
+export async function shapesOf(dt: DeltaT, record: BookableRecord, tables: readonly string[]): Promise<Shape[]> {
+  if (isPlace(record)) return placeShapes(record, tables);
+  const shape = await dt.resources.find(record.id);
+  return shape ? [shape] : [];
+}
+
+/** The times a calendar offers from `start` until before `end`, whatever is free at its tables. `free` as from freeTime. */
+export function timesOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): Slot[] {
+  const turnoverMinutes = record.floor?.turnoverMinutes ?? (shapes.find((s) => s.id === record.id)?.bufferAfter ?? 0) / 60_000;
+  return timesIn(free[record.id] ?? [], record, turnoverMinutes, span);
+}
+
 /** Whether the place offers exactly this time, and deltat has it open. Says nothing about any one table. */
 export async function offersTime(dt: DeltaT, place: Place, time: Slot): Promise<boolean> {
   const open = await dt.availability.get({ resourceId: place.id, start: time.start, end: time.end });

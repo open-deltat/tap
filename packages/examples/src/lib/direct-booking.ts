@@ -12,7 +12,8 @@ import {
 import type { BookingDetailsStore } from "./booking-details";
 import type { GuestNotes } from "./guest-mail";
 import type { HoldCaller, HoldVerdict } from "./hold-budget";
-import { cancelMyBooking, listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
+import { formatMoney } from "./money";
+import { cancelMyBooking,listMyBookings, type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { timesIn, wholeDay } from "./offered-times";
 import { isPlace, placeDay } from "./place-times";
 import type { BookableRecord } from "./public-bookables";
@@ -61,6 +62,15 @@ const HOLD_GONE = "That hold is not open any more. Look at what is free and hold
 export function createDirectBookings(deps: DirectBookingDeps) {
   const { registry, openHolds, payments, now } = deps;
 
+  const priceOf = (ids: readonly string[]) => ids.reduce((sum, id) => sum + (registry.get(id)?.priceCents ?? 0), 0);
+
+  /** Why this may not go on, when it costs more now than the person agreed to. Less is fine. */
+  const priceRose = (ids: readonly string[], agreedCents: number, currency: string): string | null => {
+    const cents = priceOf(ids);
+    if (cents <= agreedCents) return null;
+    return `The price is ${formatMoney(cents, currency)} now, more than the person agreed to. Ask them, then try again with expected_price_cents ${cents}.`;
+  };
+
   /** The hold, if this account placed it. */
   const mine = (account: string, holdId: string) => {
     const hold = openHolds.get(holdId);
@@ -92,9 +102,15 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       );
     },
 
-    /** Hold one time on a calendar, or on every one of these tables or seats of its plan. */
-    async hold(account: string, input: { calendarId: string; names: readonly string[]; start: number }): Promise<Outcome<HeldTime>> {
-      const { calendarId, names, start } = input;
+    /**
+     * Hold one time on a calendar, or on every one of these tables or seats of its plan. `agreedCents`
+     * is what the person was told it costs, perhaps by another site's search; null when nobody said.
+     */
+    async hold(
+      account: string,
+      input: { calendarId: string; names: readonly string[]; start: number; agreedCents: number | null }
+    ): Promise<Outcome<HeldTime>> {
+      const { calendarId, names, start, agreedCents } = input;
       const calendar = registry.get(calendarId);
       if (!calendar) return fail(NO_SUCH_CALENDAR);
       const byName = new Map(calendar.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
@@ -102,6 +118,8 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       if (unknown !== undefined) return fail(`There is no ${unknown} here. find_free_times lists what there is.`);
       if (calendar.floor && names.length === 0) return fail("Say which tables or seats, by the names find_free_times gives.");
       const ids = calendar.floor ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
+      const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
+      if (rose) return fail(rose);
       if (deps.holdBudget({ principalId: account }) !== "allowed") return fail("Too many holds just now. Try again later.");
       const end = start + calendar.slotMinutes * 60_000;
       const held = await holdTogether(deps, ids, start, end, account);
@@ -113,19 +131,27 @@ export function createDirectBookings(deps: DirectBookingDeps) {
           calendar,
           start,
           end,
-          totalCents: ids.reduce((sum, id) => sum + (registry.get(id)?.priceCents ?? 0), 0),
+          totalCents: priceOf(ids),
           paidByCard: ids.some((id) => payments.takesPayment(id)),
         },
       };
     },
 
-    /** Book what this account holds, or say where it is paid for, which books it. */
-    async book(account: string, input: { holdId: string; name: string; email: string | null }): Promise<Outcome<Booked>> {
-      const { holdId, name, email } = input;
+    /**
+     * Book what this account holds, or say where it is paid for, which books it. The person was told
+     * `agreedCents`; if the owner has raised the price since, nothing is booked.
+     */
+    async book(account: string, input: { holdId: string; name: string; email: string | null; agreedCents: number }): Promise<Outcome<Booked>> {
+      const { holdId, name, email, agreedCents } = input;
       const hold = mine(account, holdId);
       if (!hold) return fail(HOLD_GONE);
       const { calendarId } = hold;
-      if ([hold, ...hold.more].some((h) => payments.takesPayment(h.calendarId))) {
+      const calendar = registry.get(calendarId);
+      if (!calendar) return fail(NO_SUCH_CALENDAR);
+      const ids = [hold, ...hold.more].map((h) => h.calendarId);
+      const rose = priceRose(ids, agreedCents, calendar.currency);
+      if (rose) return fail(rose);
+      if (ids.some((id) => payments.takesPayment(id))) {
         if (!deps.bookingBase) return fail("Card payments are not set up on this server.");
         const returnUrl = `${deps.bookingBase}/b/${calendarId}/payment/${holdId}`;
         const started = await payments.start({ calendarId, holdId, bookedBy: name, email, account, returnUrl, agreed: null });

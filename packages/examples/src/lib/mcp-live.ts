@@ -1,3 +1,4 @@
+import { stillSignedIn } from "./accounts-live";
 import { authConfig, mcpAudience, mcpVerifier } from "./auth-config";
 import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
@@ -25,7 +26,7 @@ function buildDeps(): McpEndpointDeps | null {
   return {
     // One person, one id, whichever of the provider's issuers signed the token: an MCP client's token
     // and the site's session come from different WorkOS issuers for the same user (auth-config.ts).
-    verify: mcpVerifier(config, mcpAudience()),
+    verify: stillSignedIn(mcpVerifier(config, mcpAudience())),
     resourceMetadataUrl: `${publicBaseUrl}${METADATA_PATH}`,
     service: meetings,
     passes: bookingPasses,

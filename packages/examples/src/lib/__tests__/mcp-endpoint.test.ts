@@ -4,7 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
-import { ANNA, OWNER, T, annaContact } from "./meeting-fixtures";
+import { ANNA, BEN, OWNER, T, annaContact } from "./meeting-fixtures";
 import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
 import { searchCalendars } from "../calendar-search";
 import { PASS_NOT_VALID } from "../booking-pass-service";
@@ -157,10 +157,13 @@ describe("booking directly through MCP", () => {
     expect(found.body).toMatchObject({ times: [{ start }, { start: new Date(T + 3_600_000).toISOString() }] });
 
     const held = await call(anna, "hold_time", { calendar_id, start, tables_or_seats: ["stool 1", "Stool 2", "Stool 3"] });
-    expect(held.body).toMatchObject({ booked: false, price: "free" });
+    expect(held.body).toMatchObject({ booked: false, price: "free", price_cents: 0, written_by_owner: { calendar: "Bar" } });
     expect((await call(anna, "my_bookings", {})).body).toEqual({ bookings: [] });
-    const booked = await call(anna, "book_held_time", { hold_id: held.body.hold_id });
+    const booked = await call(anna, "book_held_time", { hold_id: held.body.hold_id, expected_price_cents: 0 });
     expect(booked.body).toMatchObject({ booked: true });
+    // The owner sees who; deltat, which anybody may read, does not.
+    expect(await meetings.details.get(String(booked.body.booking_id))).toMatchObject({ account: ANNA, name: annaContact.name, email: annaContact.email });
+    expect(meetings.state.bookings.map((b) => b.label).join()).not.toContain("Anna");
     expect((await call(anna, "my_bookings", {})).body).toMatchObject({
       bookings: [{ booking_id: booked.body.booking_id, written_by_owner: "Bar, Stool 1, Stool 2, Stool 3", can_cancel: true }],
     });
@@ -176,10 +179,36 @@ describe("booking directly through MCP", () => {
     const stranger = await connect(deps, "stranger");
     const held = await call(anna, "hold_time", { calendar_id, start, tables_or_seats: ["Stool 1"] });
     const hold_id = held.body.hold_id;
-    expect((await call(stranger, "book_held_time", { hold_id, your_name: "Mallory" })).isError).toBe(true);
+    expect((await call(stranger, "book_held_time", { hold_id, expected_price_cents: 0, your_name: "Mallory" })).body.message).toContain("not open");
     expect((await call(stranger, "release_held_time", { hold_id })).isError).toBe(true);
     expect((await call(anna, "release_held_time", { hold_id })).body).toEqual({ released: true });
-    expect((await call(anna, "book_held_time", { hold_id })).isError).toBe(true);
+    expect((await call(anna, "book_held_time", { hold_id, expected_price_cents: 0 })).body.message).toContain("not open");
+  });
+
+  test("a price that rose since the search or since the hold is refused until the person agrees to it", async () => {
+    const { deps, meetings } = endpoint();
+    const anna = await connect(deps, "anna");
+    const costs = (priceCents: number) => meetings.registry.updateOwned("cal2", BEN, { priceCents });
+    const hold = (cents: number) => call(anna, "hold_time", { calendar_id: "cal2", start, expected_price_cents: cents });
+    costs(2_600);
+    expect((await hold(2_400)).body.message).toContain("expected_price_cents 2600");
+    expect(meetings.state.placed).toEqual([]);
+    const held = await hold(3_000);
+    expect(held.body).toMatchObject({ price_cents: 2_600 });
+    costs(9_900);
+    const book = (cents: number) => call(anna, "book_held_time", { hold_id: held.body.hold_id, expected_price_cents: cents });
+    expect((await book(2_600)).body.message).toContain("expected_price_cents 9900");
+    expect(meetings.state.bookings).toEqual([]);
+    expect((await book(9_900)).body).toMatchObject({ booked: true });
+  });
+
+  test("thirty holds at once from one account leave it with two", async () => {
+    const { deps, meetings } = endpoint();
+    const anna = await connect(deps, "anna");
+    const starts = Array.from({ length: 30 }, (_, i) => new Date(T + i * 1_800_000).toISOString());
+    const answers = await Promise.all(starts.map((at) => call(anna, "hold_time", { calendar_id: "cal2", start: at })));
+    expect(answers.filter((a) => !a.isError).length).toBeLessThanOrEqual(2);
+    expect(meetings.state.placed.length).toBeLessThanOrEqual(2);
   });
 
   test("a wrong name, too many, none, twice the same, or a time nobody offers: refused, and nothing is held", async () => {
@@ -207,7 +236,7 @@ describe("booking directly through MCP", () => {
     expect((await call(anna, "hold_time", { calendar_id: "cal2", start, tables_or_seats: ["Table 1"] })).isError).toBe(true);
     expect(meetings.state.placed).toEqual([]);
     const held = await call(anna, "hold_time", { calendar_id: "cal2", start });
-    expect((await call(anna, "book_held_time", { hold_id: held.body.hold_id })).body).toMatchObject({ booked: true });
+    expect((await call(anna, "book_held_time", { hold_id: held.body.hold_id, expected_price_cents: 0 })).body).toMatchObject({ booked: true });
   });
 
   test("a sign-in without a name: the person's agent says it", async () => {
@@ -215,8 +244,8 @@ describe("booking directly through MCP", () => {
     const nameless = await connect(deps, "nameless");
     const held = await call(nameless, "hold_time", { calendar_id: "cal2", start });
     const hold_id = held.body.hold_id;
-    expect(await call(nameless, "book_held_time", { hold_id })).toMatchObject({ isError: true, body: { message: expect.stringContaining("your_name") } });
-    expect((await call(nameless, "book_held_time", { hold_id, your_name: "Nora" })).body).toMatchObject({ booked: true });
+    expect(await call(nameless, "book_held_time", { hold_id, expected_price_cents: 0 })).toMatchObject({ isError: true, body: { message: expect.stringContaining("your_name") } });
+    expect((await call(nameless, "book_held_time", { hold_id, expected_price_cents: 0, your_name: "Nora" })).body).toMatchObject({ booked: true });
   });
 });
 

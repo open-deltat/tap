@@ -20,3 +20,6 @@ tmp/
 # Runtime data
 demo/data/
 calendar/data/
+self-host/data/
+self-host/backups/
+self-host/before-restore-*/

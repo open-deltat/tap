@@ -14,7 +14,7 @@ const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const plusDays = (day: string, days: number): string => new Date(Date.parse(day) + days * DAY_MS).toISOString().slice(0, 10);
 
 /** Spans that touch or overlap as one, given in order of their start. */
-const joined = (spans: readonly Slot[]): Slot[] =>
+export const joined = (spans: readonly Slot[]): Slot[] =>
   spans.reduce<Slot[]>((merged, { start, end }) => {
     const last = merged.at(-1);
     return last && start <= last.end ? [...merged.slice(0, -1), { start: last.start, end: Math.max(last.end, end) }] : [...merged, { start, end }];

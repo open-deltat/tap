@@ -110,13 +110,13 @@ export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<
 /** Let search find the calendar: what it is, the words for its place, and where that is (a city or coordinates). */
 export async function listCalendarInSearch(
   id: string,
-  input: { kind: string; place: string; where: string }
+  input: { kind: string; place: string; where: string; website: string }
 ): Promise<Outcome<BookableRecord>> {
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
   const at = placeFrom(input.where);
   if (!at) return { ok: false, error: PLACE_NOT_KNOWN };
-  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: { kind: input.kind, place: input.place, lat: at.lat, lon: at.lon } });
+  return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: { kind: input.kind, place: input.place, lat: at.lat, lon: at.lon, website: input.website } });
 }
 
 export async function removeCalendarFromSearch(id: string): Promise<Outcome<BookableRecord>> {

@@ -11,13 +11,15 @@ import { MAX_OPEN_HOLDS } from "./open-holds";
 // Booking a table, some seats or a court for the signed-in person, as the booking page does it.
 
 export const DIRECT_BOOKING_INSTRUCTIONS =
-  "To book a table, seats or a time for the person on a calendar that books directly: find_free_times, then hold_time (several tables or seats go in one call, all or none), then book_held_time. Say it is booked only when book_held_time or my_bookings says so. my_bookings lists what they have, and cancel_my_booking cancels it.";
+  "To book a table, seats or a time for the person on a calendar that books directly: find_free_times, then hold_time (several tables or seats go in one call, all or none), then tell the person the name, time and price that hold_time answered, and book_held_time once they agree. Say it is booked only when book_held_time or my_bookings says so. my_bookings lists what they have, and cancel_my_booking cancels it.";
 
 const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const refused = (message: string) => ({
   content: [{ type: "text" as const, text: JSON.stringify({ error: "REFUSED", message }) }],
   isError: true,
 });
+
+const PriceCents = z.number().int().min(0);
 
 export function registerDirectBookingTools(
   server: McpServer,
@@ -58,7 +60,7 @@ export function registerDirectBookingTools(
     "hold_time",
     {
       title: "Hold a time for the person",
-      description: `Use this once the person has chosen a time, to reserve it for a few minutes while they confirm. For several tables or seats name them all in one call: all are held or none, so nobody ends up with half a group. It answers with a hold_id for book_held_time, what it costs and until when it is held. Nothing is booked yet. A person can have ${MAX_OPEN_HOLDS} holds open at a time, and holds at most a quarter of a place; give back what they do not want with release_held_time.`,
+      description: `Use this once the person has chosen a time, to reserve it for a few minutes while they confirm. For several tables or seats name them all in one call: all are held or none, so nobody ends up with half a group. It answers with a hold_id for book_held_time, what it costs and until when it is held. Nothing is booked yet. A person can have ${MAX_OPEN_HOLDS} holds open at a time, and holds at most a quarter of a place; give back what they do not want with release_held_time. If you found the place in another site's search, that copy can be old or wrong: pass what it said as expected_price_cents, and the hold is refused if it costs more now.`,
       inputSchema: {
         calendar_id: z.string().max(64),
         start: z.string().max(40).describe("A start from find_free_times: RFC 3339 with an offset"),
@@ -67,19 +69,27 @@ export function registerDirectBookingTools(
           .max(MAX_TOGETHER)
           .optional()
           .describe('Their names from find_free_times, e.g. ["A4", "A5"]. Leave out only on a calendar without a plan'),
+        expected_price_cents: PriceCents.optional().describe("The price the person agreed to, in cents, for all of them together, e.g. 2400"),
       },
     },
-    async ({ calendar_id, start, tables_or_seats }) => {
+    async ({ calendar_id, start, tables_or_seats, expected_price_cents }) => {
       const at = parseInstant(start);
       if (!at.ok) return refused(at.message);
-      const held = await direct.hold(caller.principalId, { calendarId: calendar_id, names: tables_or_seats ?? [], start: at.ms });
+      const held = await direct.hold(caller.principalId, {
+        calendarId: calendar_id,
+        names: tables_or_seats ?? [],
+        start: at.ms,
+        agreedCents: expected_price_cents ?? null,
+      });
       if (!held.ok) return refused(held.error === "SIGN_IN_REQUIRED" ? "Sign in to book this time." : held.error);
       const { calendar, holdId, expiresAt, end, totalCents, paidByCard } = held.value;
       return ok({
         hold_id: holdId,
+        written_by_owner: { calendar: calendar.name },
         when: describeSpan(at.ms, end, calendar.timezone),
         held_until: describeInstant(expiresAt, calendar.timezone),
         price: totalCents > 0 ? formatMoney(totalCents, calendar.currency) : "free",
+        price_cents: totalCents,
         booked: false,
         next: paidByCard
           ? "Tell the person the price. book_held_time then gives a link where they pay by card, and paying books it."
@@ -96,14 +106,15 @@ export function registerDirectBookingTools(
         "Use this after hold_time, once the person has said yes. Everything under the hold is booked, or nothing. The owner sees the person's name and email from their sign-in. When the time is paid by card it answers with pay_at instead: give the person that link, since only they can pay, and it is booked when they have paid; my_bookings shows it then.",
       inputSchema: {
         hold_id: z.string().max(64),
+        expected_price_cents: PriceCents.describe("The price the person agreed to: price_cents from hold_time. If the owner has raised it since, nothing is booked"),
         your_name: z.string().max(60).optional().describe("Only when the tool says the sign-in shared no name"),
       },
     },
-    async ({ hold_id, your_name }) => {
+    async ({ hold_id, expected_price_cents, your_name }) => {
       const contact = await caller.contact();
       const name = contact?.name ?? your_name?.trim();
       if (!name) return refused("The sign-in shared no name. Ask the person for their name and pass it as your_name.");
-      const done = await direct.book(caller.principalId, { holdId: hold_id, name, email: contact?.email ?? null });
+      const done = await direct.book(caller.principalId, { holdId: hold_id, name, email: contact?.email ?? null, agreedCents: expected_price_cents });
       if (!done.ok) return refused(done.error);
       return done.value.kind === "booked"
         ? ok({ booked: true, booking_id: done.value.bookingId, confirmation: done.value.mailed ? "goes to their email" : "none is sent, so tell the person yourself" })
