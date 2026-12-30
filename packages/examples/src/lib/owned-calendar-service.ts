@@ -311,11 +311,10 @@ export async function cancelOwnedBooking(
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
   const bookings = await deps.dt.bookings.get(input.id);
-  if (!bookings.some((b) => b.id === input.bookingId)) {
-    return { ok: false, error: "That booking is not on this calendar." };
-  }
+  const booking = bookings.find((b) => b.id === input.bookingId);
+  if (!booking) return { ok: false, error: "That booking is not on this calendar." };
   // Written down first, so a booking that was paid for is never gone without its refund.
-  await deps.payments.refundBooking(input.bookingId);
+  await deps.payments.refundBooking(booking);
   await deps.dt.bookings.cancel(input.bookingId);
   // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
   await deps.details.erase({ bookingId: input.bookingId }).catch(() => 0);

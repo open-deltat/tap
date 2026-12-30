@@ -52,11 +52,13 @@ export type Purchase = Readonly<z.infer<typeof Purchase>>;
 
 export interface PurchaseStore {
   get(id: string): Purchase | undefined;
-  forBooking(bookingId: string): Purchase | undefined;
+  /** By its label too: deltat shows a new booking a moment before the purchase knows the booking's id. */
+  forBooking(booking: { id: string; label?: string | null }): Purchase | undefined;
   forCalendar(calendarId: string): Purchase[];
   forAccount(account: string): Purchase[];
   /** Everything that still has a step to run. */
   unfinished(): Purchase[];
+  refundedSince(createdAt: number): Purchase[];
   save(purchase: Purchase): Purchase;
 }
 
@@ -65,30 +67,27 @@ const KEEP_VOID_MS = 86_400_000;
 
 const FINISHED: readonly Purchase["state"]["kind"][] = ["paid", "refunded", "void"];
 
+/**
+ * A file that cannot be read throws, and one row this version does not know is enough. Read as empty, it
+ * would let people cancel without getting their money back.
+ */
 function load(path: string): Purchase[] {
   if (!existsSync(path)) return [];
-  try {
-    return z.object({ rows: z.array(Purchase) }).parse(JSON.parse(readFileSync(path, "utf-8"))).rows;
-  } catch (err) {
-    // Starting empty and saving over it would destroy the only record of who paid, so it is set aside.
-    const aside = `${path}.damaged-${Date.now()}`;
-    renameSync(path, aside);
-    console.error(`The purchases file could not be read. It was moved to ${aside} and must be repaired by hand:`, err);
-    return [];
-  }
+  return z.object({ rows: z.array(Purchase) }).parse(JSON.parse(readFileSync(path, "utf-8"))).rows;
 }
 
 export function openPurchaseStore(path: string, opts?: { now?: () => number }): PurchaseStore {
   const now = opts?.now ?? Date.now;
-  const rows = new Map(load(path).map((p) => [p.id, p]));
+  const kept = { rows: new Map(load(path).map((p) => [p.id, p])) };
+  const where = (matches: (p: Purchase) => boolean): Purchase[] => [...kept.rows.values()].filter(matches);
 
   // On the disk before the next step runs, and by rename, so a crash leaves the old file or the new one.
-  const flush = (): void => {
+  const write = (rows: Purchase[]): void => {
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.tmp`;
     const file = openSync(tmp, "w");
     try {
-      writeFileSync(file, JSON.stringify({ rows: [...rows.values()] }));
+      writeFileSync(file, JSON.stringify({ rows }));
       fsyncSync(file);
     } finally {
       closeSync(file);
@@ -97,17 +96,20 @@ export function openPurchaseStore(path: string, opts?: { now?: () => number }): 
   };
 
   return {
-    get: (id) => rows.get(id),
-    forBooking: (bookingId) => [...rows.values()].find((p) => "bookingId" in p.state && p.state.bookingId === bookingId),
-    forCalendar: (calendarId) => [...rows.values()].filter((p) => p.calendarId === calendarId),
-    forAccount: (account) => [...rows.values()].filter((p) => p.account === account),
-    unfinished: () => [...rows.values()].filter((p) => !FINISHED.includes(p.state.kind)),
+    get: (id) => kept.rows.get(id),
+    forBooking: ({ id, label }) =>
+      where((p) => ("bookingId" in p.state && p.state.bookingId === id) || (typeof label === "string" && p.label === label))[0],
+    forCalendar: (calendarId) => where((p) => p.calendarId === calendarId),
+    forAccount: (account) => where((p) => p.account === account),
+    unfinished: () => where((p) => !FINISHED.includes(p.state.kind)),
+    refundedSince: (since) => where((p) => p.state.kind === "refunded" && p.createdAt >= since),
     save(purchase) {
-      [...rows.values()]
-        .filter((p) => p.state.kind === "void" && p.createdAt < now() - KEEP_VOID_MS)
-        .forEach((p) => rows.delete(p.id));
-      rows.set(purchase.id, purchase);
-      flush();
+      const next = new Map(
+        where((p) => p.state.kind !== "void" || p.createdAt >= now() - KEEP_VOID_MS).map((p) => [p.id, p])
+      ).set(purchase.id, purchase);
+      // The disk first: a purchase that only memory knows would be charged, and forgotten by a restart.
+      write([...next.values()]);
+      kept.rows = next;
       return purchase;
     },
   };

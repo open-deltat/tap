@@ -169,6 +169,12 @@ export interface PaidCalendars {
   takesPayment(calendarId: string): boolean;
 }
 
+/** The price is for one slot, so a paid time is exactly one: never ten hours at the price of one. */
+export function isOneSlot(record: Pick<BookableRecord, "slotMinutes">, start: number, end: number): boolean {
+  return end - start === record.slotMinutes * 60_000;
+}
+export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one from the list.";
+
 /** Hold a time. `account` is the verified principal who asks, or null for someone signed out. */
 export async function holdSlot(
   deps: HoldDeps & { payments: PaidCalendars },
@@ -184,10 +190,12 @@ export async function holdSlot(
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
     return { ok: false, error: "That is not a valid span of time." };
   }
+  const paid = deps.payments.takesPayment(id);
+  if (paid && !isOneSlot(record, start, end)) return { ok: false, error: NOT_ONE_SLOT };
 
   // The expiry is ours to set, never the caller's: a client-chosen expiry is a client-chosen squat.
   const holdId = ulid();
-  const expiresAt = Date.now() + (deps.payments.takesPayment(id) ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
+  const expiresAt = Date.now() + (paid ? PAID_HOLD_TTL_MS : HOLD_TTL_MS);
   const opened = deps.openHolds.open({
     holdId,
     calendarId: id,

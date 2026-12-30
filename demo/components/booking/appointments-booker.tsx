@@ -264,7 +264,7 @@ export function AppointmentsBooker({
     start(async () => {
       const agreed = autoPayCard !== null && record.priceCents !== null ? { amountCents: record.priceCents, currency: record.currency } : null;
       const result = await startPayment(record.id, held.holdId, name.trim(), email.trim() || null, agreed).catch(
-        () => ({ ok: false, error: "We could not reach the server. Nothing was charged. Try again." }) as const
+        () => ({ ok: false, error: "No answer, so we can't tell if it went through. Press again: you never pay twice for this time." }) as const
       );
       if (!result.ok) {
         const refused = refusalOf(result.error);

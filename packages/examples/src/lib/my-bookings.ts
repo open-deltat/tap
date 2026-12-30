@@ -82,11 +82,13 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
 
   const booking = await find().catch(() => null);
   if (booking === null) return failed;
-  if (booking && booking.start <= deps.now()) {
+  // deltat forgets a finished booking after a week. The payment still knows when it was.
+  const startsAt = booking?.start ?? deps.payments.paidFor(bookingId)?.start;
+  if (startsAt !== undefined && startsAt <= deps.now()) {
     return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
   }
   // Written down first, so a booking that was paid for is never gone without its refund.
-  const refund = await deps.payments.refundBooking(bookingId);
+  const refund = await deps.payments.refundBooking(booking ?? { id: bookingId });
   if (booking) {
     // A cancel that reports an error may still have happened, so deltat is asked whether it did.
     const stillThere = await deps.dt.bookings.cancel(bookingId).then(

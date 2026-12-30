@@ -165,10 +165,10 @@ export function setupPurchases() {
   const purchasesPath = tmpPath(`purchases_${crypto.randomUUID()}`);
   const savedCardsPath = tmpPath(`saved_cards_${crypto.randomUUID()}`);
   const sellers = openSellerAccountStore(tmpPath(`sellers_${crypto.randomUUID()}`));
-  sellers.save({ owner: BEN, accountId: SELLER, ready: true });
+  sellers.save({ owner: BEN, accountId: SELLER, status: "ready" });
 
   /** A server over what is on the disk now. Starting another one is a restart. */
-  const server = (kill?: ReturnType<typeof killer>) => {
+  const server = (kill?: ReturnType<typeof killer>, odd?: Pick<PurchaseDeps, "dt" | "answerWithinMs">) => {
     const purchases = openPurchaseStore(purchasesPath, { now: () => clock.now });
     const guard = kill?.guard ?? (<A extends unknown[], R>(run: (...args: A) => R) => run);
     const autoPay = createAutoPay({ saved: openSavedCardStore(savedCardsPath), cards: cards.api });
@@ -193,6 +193,7 @@ export function setupPurchases() {
         giveBack: guard(cards.api.giveBack),
       },
       now: () => clock.now,
+      ...odd,
     };
     const payments = createPurchases(deps);
     /** How far a payment got, which is what most tests ask. */

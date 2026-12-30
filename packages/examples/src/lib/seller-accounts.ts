@@ -8,8 +8,11 @@ const SellerAccount = z.object({
   /** The owner's principal (`iss#sub`). */
   owner: z.string(),
   accountId: z.string(),
-  /** Stripe has what it needs from the owner, so cards can be charged on it. */
-  ready: z.boolean(),
+  /**
+   * "new" until Stripe has what it needs from the owner, "ready" while cards can be charged, "paused"
+   * when Stripe stops that later. A paused owner's times are still paid times: never given away free.
+   */
+  status: z.enum(["new", "ready", "paused"]),
 });
 export type SellerAccount = Readonly<z.infer<typeof SellerAccount>>;
 

@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import type { AutoPay } from "./auto-pay";
-import { bookableHold, type HoldDeps, type Outcome } from "./bookable-service";
+import { NOT_ONE_SLOT, bookableHold, isOneSlot, type HoldDeps, type Outcome } from "./bookable-service";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
 import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
 import { describeSpan } from "./meeting-request-service";
 import type { Purchase, PurchaseStore } from "./purchases";
-import type { SellerAccountStore } from "./seller-accounts";
+import type { SellerAccount, SellerAccountStore } from "./seller-accounts";
+import { within } from "./time-limit";
 
 // Paying for a held time. In this order, always: the card is reserved, the hold becomes a booking,
 // the card is charged (FED-07). So nobody is charged without a booking, and whoever loses the time
@@ -24,6 +25,8 @@ export interface PurchaseDeps extends HoldDeps {
   /** Null when this server has no card provider set up. */
   cards: CardPayments | null;
   now: () => number;
+  /** How long deltat may take to answer before a step counts as unclear and runs again. */
+  answerWithinMs?: number;
 }
 
 export type PurchaseStatus =
@@ -37,7 +40,8 @@ export type PurchaseStatus =
 
 export type PurchaseView = Pick<Purchase, "start" | "end" | "amountCents" | "currency"> & { readonly status: PurchaseStatus };
 
-export type SellerState = "unavailable" | "none" | "unfinished" | "ready";
+/** "paused": it worked before and Stripe stopped it, so nobody can book a paid time until that is solved. */
+export type SellerState = "unavailable" | "none" | "unfinished" | "paused" | "ready";
 
 export interface Purchases {
   /** Whether a time on this calendar is paid by card here, because its owner takes card payments. */
@@ -53,17 +57,19 @@ export interface Purchases {
     agreed: { amountCents: number; currency: string } | null;
   }): Promise<Outcome<{ url: string }>>;
   view(account: string, purchaseId: string): Promise<Outcome<PurchaseView>>;
-  /** What was paid for a booking and would be refunded, or null if it was not paid for here. */
-  paidFor(bookingId: string): { amountCents: number; currency: string } | null;
+  /** What was paid for a booking and would be refunded, and when it begins. Null if it was not paid for here. */
+  paidFor(bookingId: string): { amountCents: number; currency: string; start: number } | null;
   /**
    * The booking is being cancelled. Once this resolves it will be gone and the money given back, even
    * if the server stops right then. So it is awaited before the booking is cancelled, never after.
    * "started" goes to one caller only, however many cancel at once.
    */
-  refundBooking(bookingId: string): Promise<"not_paid" | "started" | "under_way">;
+  refundBooking(booking: { id: string; label?: string | null }): Promise<"not_paid" | "started" | "under_way">;
   /** The same for everything still ahead on a calendar that is being deleted. */
   refundCalendar(calendarId: string): Promise<void>;
   settleAll(): Promise<void>;
+  /** Refund again whatever a bank or an empty balance turned back after Stripe had accepted it. */
+  recheckRefunds(): Promise<void>;
   sellerState(owner: string): Promise<SellerState>;
   /** Where the owner sets up card payments with Stripe. */
   connectSeller(owner: string, returnUrl: string): Promise<Outcome<{ url: string }>>;
@@ -74,8 +80,23 @@ const NOT_STARTED = "The payment could not be started. Nothing was charged. Try 
 /** Someone in a stolen session could book their own calendar. Past this, the card has to be typed at Stripe. */
 export const AUTO_PAY_A_DAY_CENTS = 20_000;
 
+/** A booking is at most two months ahead, and Stripe gives up on a refund after 45 days. */
+const RECHECK_REFUNDS_MS = 120 * 86_400_000;
+
 export function createPurchases(deps: PurchaseDeps): Purchases {
-  const { dt, registry, purchases, sellers, autoPay, details, openHolds, now } = deps;
+  const { registry, purchases, sellers, autoPay, details, openHolds, now } = deps;
+  // Purchases are settled one after the other, so one answer that never comes would stop every refund.
+  const answered = <T>(answer: Promise<T>): Promise<T> => within(deps.answerWithinMs ?? 10_000, answer);
+  const dt = {
+    holds: {
+      commit: (...args: Parameters<HoldDeps["dt"]["holds"]["commit"]>) => answered(deps.dt.holds.commit(...args)),
+      release: (id: string) => answered(deps.dt.holds.release(id)),
+    },
+    bookings: {
+      get: (...args: Parameters<HoldDeps["dt"]["bookings"]["get"]>) => answered(deps.dt.bookings.get(...args)),
+      cancel: (id: string) => answered(deps.dt.bookings.cancel(id)),
+    },
+  };
   // One step at a time for each purchase: the person's page and the timer often arrive together.
   const inTurn = createCalendarWrites();
 
@@ -85,10 +106,20 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
   };
   const to = (p: Purchase, state: Purchase["state"], booker = p.booker): Purchase => purchases.save({ ...p, state, booker });
 
-  const sellerOf = (calendarId: string): string | null => {
+  /** Whoever is paid for times on this calendar, or null where booking is free or paid on the spot. */
+  const sellerOf = (calendarId: string): SellerAccount | null => {
     const owner = registry.ownerOf(calendarId);
     const seller = owner === undefined ? undefined : sellers.get(owner);
-    return seller?.ready && (registry.get(calendarId)?.priceCents ?? 0) > 0 ? seller.accountId : null;
+    return seller && seller.status !== "new" && (registry.get(calendarId)?.priceCents ?? 0) > 0 ? seller : null;
+  };
+
+  /** Ask Stripe whether cards can be charged for this owner now, and remember it. */
+  const refreshSeller = async (seller: SellerAccount): Promise<SellerAccount> => {
+    const can = deps.cards ? await deps.cards.canCharge(seller.accountId).catch(() => seller.status === "ready") : false;
+    const status = can ? "ready" : seller.status === "new" ? "new" : "paused";
+    const seen = { ...seller, status } as const;
+    if (status !== seller.status) sellers.save(seen);
+    return seen;
   };
 
   /** What this account paid or is paying for in the last 24 hours, whatever the way. */
@@ -144,8 +175,10 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           ? ({ kind: "booked", bookingId: earlier } as const)
           : await commitAndConfirm(dt, { resourceId: p.calendarId, holdId: p.id, start: p.start, end: p.end, label: p.label });
         if (outcome.kind === "unknown") return p;
+        // A refused hold may be one that an earlier, unanswered commit used up only just now.
+        const bookingId = outcome.kind === "booked" ? outcome.bookingId : await alreadyBooked(p);
         openHolds.close(p.id);
-        if (outcome.kind === "booked") return to(p, { kind: "booked", paymentId, bookingId: outcome.bookingId });
+        if (bookingId) return to(p, { kind: "booked", paymentId, bookingId });
         await provider().giveBack(p.seller, paymentId);
         return to(p, { kind: "void", why: "taken" }, null);
       }
@@ -214,6 +247,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           ? { kind: "unpaid", url: p.state.checkout.url, until: p.holdExpiresAt }
           : { kind: "working" };
       case "reserving":
+        // Without the hold it can no longer become a booking, so whatever Stripe answers is given back.
+        return now() < p.holdExpiresAt ? { kind: "working" } : { kind: "not_charged", why: "unpaid" };
       case "authorized":
       case "booked":
         return { kind: "working" };
@@ -231,14 +266,18 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
     takesPayment: (calendarId) => sellerOf(calendarId) !== null,
 
     async start({ calendarId, holdId, bookedBy, email, account, returnUrl, agreed }) {
-      const checked = bookableHold(deps, calendarId, holdId, bookedBy, email, account);
-      if (!checked.ok) return checked;
-      const { hold, name, mail, record } = checked.value;
-      const seller = sellerOf(calendarId);
-      if (seller === null || record.priceCents === null) return fail("This time is not paid by card here.");
-      const { priceCents: amountCents, currency } = record;
+      const known = sellerOf(calendarId);
+      const paidTo = known?.status === "paused" ? await refreshSeller(known) : known;
 
-      if (!purchases.get(holdId)) {
+      // Pressed again after a lost answer: the hold may be booked and gone by now, so it is not asked.
+      if (purchases.get(holdId)?.account !== account) {
+        const checked = bookableHold(deps, calendarId, holdId, bookedBy, email, account);
+        if (!checked.ok) return checked;
+        const { hold, name, mail, record } = checked.value;
+        if (paidTo === null || record.priceCents === null) return fail("This time is not paid by card here.");
+        if (paidTo.status !== "ready") return fail("The owner cannot take card payments right now, so this time cannot be booked. Nothing was charged.");
+        if (!isOneSlot(record, hold.start, hold.end)) return fail(NOT_ONE_SLOT);
+        const { priceCents: amountCents, currency } = record;
         // Nobody sees the price again after an auto-pay click, so it has to be the one they clicked on.
         const seenThisPrice = agreed?.amountCents === amountCents && agreed.currency === currency;
         const card = seenThisPrice && spentToday(account) + amountCents <= AUTO_PAY_A_DAY_CENTS ? autoPay.cardFor(account) : null;
@@ -249,7 +288,7 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
           end: hold.end,
           holdExpiresAt: hold.expiresAt,
           account,
-          seller,
+          seller: paidTo.accountId,
           amountCents,
           currency,
           label: opaqueRef(),
@@ -279,12 +318,13 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
     },
 
     paidFor(bookingId) {
-      const p = purchases.forBooking(bookingId);
-      return p && (p.state.kind === "paid" || p.state.kind === "booked") ? { amountCents: p.amountCents, currency: p.currency } : null;
+      const p = purchases.forBooking({ id: bookingId });
+      if (p?.state.kind !== "paid" && p?.state.kind !== "booked") return null;
+      return { amountCents: p.amountCents, currency: p.currency, start: p.start };
     },
 
-    async refundBooking(bookingId) {
-      const p = purchases.forBooking(bookingId);
+    async refundBooking(booking) {
+      const p = purchases.forBooking(booking);
       if (!p) return "not_paid";
       return (await markForRefund(p)) ? "started" : "under_way";
     },
@@ -301,13 +341,25 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
       }
     },
 
+    async recheckRefunds() {
+      for (const p of purchases.refundedSince(now() - RECHECK_REFUNDS_MS)) {
+        const { state } = p;
+        if (state.kind !== "refunded") continue;
+        // Does nothing where the refund stands, and starts a new one where it failed.
+        await provider()
+          .giveBack(p.seller, state.paymentId)
+          .catch((err: unknown) => {
+            console.warn(`The refund of purchase ${p.id} could not be checked:`, err instanceof Error ? err.message : "unknown error");
+          });
+      }
+    },
+
     async sellerState(owner) {
       if (!deps.cards) return "unavailable";
       const seller = sellers.get(owner);
       if (!seller) return "none";
-      const ready = await deps.cards.canCharge(seller.accountId).catch(() => seller.ready);
-      if (ready !== seller.ready) sellers.save({ ...seller, ready });
-      return ready ? "ready" : "unfinished";
+      const { status } = await refreshSeller(seller);
+      return status === "new" ? "unfinished" : status;
     },
 
     async connectSeller(owner, returnUrl) {
@@ -316,7 +368,7 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         const known = sellers.get(owner);
         // Stripe sees a reference that names nobody. It is the same each time, so two clicks make one account.
         const accountId = known?.accountId ?? (await deps.cards.createSeller(createHash("sha256").update(owner).digest("hex")));
-        if (!known) sellers.save({ owner, accountId, ready: false });
+        if (!known) sellers.save({ owner, accountId, status: "new" });
         return { ok: true, value: { url: await deps.cards.onboardingUrl(accountId, returnUrl) } };
       } catch (err) {
         console.error("Stripe setup for a calendar owner could not be started:", err instanceof Error ? err.message : "unknown error");

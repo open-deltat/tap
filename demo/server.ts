@@ -344,3 +344,10 @@ async function settlePayments(): Promise<void> {
   setTimeout(() => void settlePayments(), SETTLE_EVERY_MS);
 }
 void settlePayments();
+
+// A refund can still fail weeks after Stripe accepted it, for example when the owner's balance is empty.
+async function recheckRefunds(): Promise<void> {
+  await payments.recheckRefunds().catch((err: unknown) => console.error(`refunds could not be checked: ${String(err)}`));
+}
+void recheckRefunds();
+setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);

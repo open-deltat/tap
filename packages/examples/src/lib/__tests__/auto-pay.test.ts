@@ -28,6 +28,28 @@ describe("booking with auto-pay", () => {
     expect(f.cards.checkouts.size).toBe(0);
   });
 
+  test("the answer to the click got lost: clicking again finds the booking, and charges nothing more", async () => {
+    const { f, payments } = await ready();
+    const holdId = await f.hold(payments);
+    const first = await f.start(payments, holdId, ANNA, AGREED);
+    expect(await f.start(payments, holdId, ANNA, AGREED)).toEqual(first);
+    expect((await f.start(payments, holdId, BEN, AGREED)).ok).toBe(false);
+    expect(await f.books()).toEqual(ONE_SALE);
+  });
+
+  test("Stripe is down until the hold is over: it says nothing was paid, and cleans up when Stripe is back", async () => {
+    const { f, payments } = await ready();
+    const holdId = await f.hold(payments);
+    f.cards.state.down = true;
+    await f.start(payments, holdId, ANNA, AGREED);
+    f.clock.now += PAID_HOLD_TTL_MS + 1;
+    expect(await payments.status(ANNA, holdId)).toEqual({ ok: true, value: { kind: "not_charged", why: "unpaid" } });
+    f.cards.state.down = false;
+    f.state.commitFails = true;
+    await payments.settleAll();
+    expect(await f.books()).toEqual(NOTHING);
+  });
+
   test("twenty clicks at once are one booking and one charge", async () => {
     const { f, payments } = await ready();
     const holdId = await f.hold(payments);

@@ -35,7 +35,9 @@ export function CardPayments({
     return (
       <div className="flex flex-col items-start gap-3">
         <p className="text-muted-foreground max-w-prose text-sm">
-          Visitors pay when they book, and the money goes straight to your own Stripe account.
+          {state === "paused"
+            ? "Stripe has paused your card payments, so nobody can book a paid time here. Stripe shows what it needs from you."
+            : "Visitors pay when they book, and the money goes straight to your own Stripe account."}
           {price === null ? " This calendar is free until you set a price under Availability." : null}
         </p>
         <Button variant="outline" className="h-11 sm:h-9" onClick={goToStripe} disabled={pending}>

@@ -1,9 +1,9 @@
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
-import { PAID_HOLD_TTL_MS } from "../bookable-service";
+import { PAID_HOLD_TTL_MS, holdSlot } from "../bookable-service";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../owned-calendar-service";
+import type { PurchaseDeps } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
@@ -26,7 +26,7 @@ describe("paying for a held time", () => {
       value: { start: T, end: T + 60 * MIN, amountCents: PRICE, currency: "EUR", status: { kind: "paid" } },
     });
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
-    expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR" });
+    expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
     // The person's name is kept in one place, so an erase there is a real erase.
     expect(readFileSync(f.purchasesPath, "utf-8")).not.toContain("Anna Example");
   });
@@ -151,6 +151,17 @@ describe("attacks", () => {
     expect(tried.ok).toBe(false);
   });
 
+  test("ten hours cannot be bought at the price of one slot, not even if the slot got shorter meanwhile", async () => {
+    const f = setupPurchases();
+    const { payments } = f.server();
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, payments };
+    expect((await holdSlot(deps, "court", T, T + 600 * MIN, ANNA)).ok).toBe(false);
+    expect((await holdSlot(deps, "court", T, T + 30 * MIN, ANNA)).ok).toBe(false);
+    const holdId = await f.hold(payments);
+    f.registry.updateOwned("court", BEN, { slotMinutes: 30 });
+    expect((await f.start(payments, holdId)).ok).toBe(false);
+  });
+
   test("the page and the timer arriving fifty times at once make one booking and one charge", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
@@ -180,6 +191,73 @@ describe("attacks", () => {
       const { charged, reserved, bookings } = await f.books();
       expect({ delay, charged, reserved }).toEqual({ delay, charged: bookings, reserved: 0 });
     }
+  });
+});
+
+describe("deltat answers late, twice or never", () => {
+  /** A deltat whose commit misbehaves, and a payment for one held time that the person has just made. */
+  async function payOver(commit: (f: ReturnType<typeof setupPurchases>) => PurchaseDeps["dt"]["holds"]["commit"], release?: () => Promise<void>) {
+    const f = setupPurchases();
+    const dt = { ...f.dt, holds: { ...f.dt.holds, commit: commit(f), ...(release && { release }) } } as PurchaseDeps["dt"];
+    const { payments } = f.server(undefined, { dt, answerWithinMs: 30 });
+    const holdId = await f.hold(payments);
+    const started = await f.start(payments, holdId);
+    if (started.ok) f.cards.pay(started.value.url);
+    return { f, payments, holdId };
+  }
+
+  test("one commit that never answers does not stop another person's refund", async () => {
+    const silent = { fromNow: false };
+    const { f, payments, holdId } = await payOver((g) => (...args) => (silent.fromNow ? new Promise(() => {}) : g.dt.holds.commit(...args)));
+    await payments.settleAll();
+    const [{ id }] = await f.dt.bookings.get("court");
+    silent.fromNow = true;
+    const stuck = await f.hold(payments, BEN, T + 300 * MIN);
+    const started = await f.start(payments, stuck, BEN);
+    if (started.ok) f.cards.pay(started.value.url);
+    await payments.refundBooking({ id });
+    await payments.settleAll();
+    expect(await payments.status(ANNA, holdId)).toEqual({ ok: true, value: { kind: "refunded" } });
+    expect(await f.books()).toEqual(NOTHING);
+  });
+
+  test("the owner cancels while the answer to the booking is still on its way: the money goes back", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { f, payments } = await payOver((g) => async (...args) => {
+      const booked = await g.dt.holds.commit(...args);
+      await gate.promise;
+      return booked;
+    });
+    const charging = payments.settleAll();
+    await Bun.sleep(5);
+    const [booking] = await f.dt.bookings.get("court");
+    const cancel = cancelOwnedBooking({ dt: f.dt, registry: f.registry, details: f.details, payments }, { id: "court", owner: BEN, bookingId: booking.id });
+    gate.resolve();
+    expect((await cancel).ok).toBe(true);
+    await charging;
+    await payments.settleAll();
+    expect(await f.books()).toEqual(NOTHING);
+  });
+
+  test("a first commit that lands during the second one is still found and charged", async () => {
+    const lost = () => new Error("read ECONNRESET");
+    const first: { label: { label?: string } | undefined } = { label: undefined };
+    const { f, payments } = await payOver(
+      (g) => async (id, opts) => {
+        if (first.label === undefined) {
+          first.label = opts;
+          throw lost();
+        }
+        await g.dt.holds.commit(id, first.label);
+        return g.dt.holds.commit(id, opts);
+      },
+      async () => {
+        throw lost();
+      }
+    );
+    await payments.settleAll();
+    await payments.settleAll();
+    expect(await f.books()).toEqual(ONE_SALE);
   });
 });
 
@@ -232,6 +310,28 @@ describe("cancelling", () => {
     expect((await cancelMyBooking(mine(f, payments), ANNA, bookingId)).ok).toBe(false);
     await payments.settleAll();
     expect(await f.books()).toEqual(ONE_SALE);
+  });
+
+  test("a visit from last week cannot be refunded, although deltat has forgotten it", async () => {
+    const f = setupPurchases();
+    const { payments } = f.server();
+    const { bookingId } = await f.paid(payments);
+    f.clock.now = T + 7 * 24 * 60 * MIN;
+    f.state.cancelled.push(bookingId);
+    expect((await cancelMyBooking(mine(f, payments), ANNA, bookingId)).ok).toBe(false);
+    await payments.settleAll();
+    expect((await f.books()).charged).toBe(1);
+  });
+
+  test("a refund the bank turned back is started again", async () => {
+    const f = setupPurchases();
+    const { payments } = f.server();
+    const { bookingId } = await f.paid(payments);
+    await cancelMyBooking(mine(f, payments), ANNA, bookingId);
+    await payments.settleAll();
+    f.cards.cards.forEach((card) => (card.refunded = false));
+    await payments.recheckRefunds();
+    expect(await f.books()).toEqual(NOTHING);
   });
 
   test("the owner cancels one booking: only that one is refunded", async () => {
@@ -313,7 +413,7 @@ describe("who takes payment", () => {
     const { payments } = f.server();
     expect(payments.takesPayment("court")).toBe(true);
     expect(payments.takesPayment("cal1")).toBe(false);
-    f.sellers.save({ owner: BEN, accountId: SELLER, ready: false });
+    f.sellers.save({ owner: BEN, accountId: SELLER, status: "new" });
     expect(payments.takesPayment("court")).toBe(false);
     f.cards.state.sellersReady.delete(SELLER);
     expect(await payments.sellerState(BEN)).toBe("unfinished");
@@ -324,23 +424,49 @@ describe("who takes payment", () => {
     expect(payments.takesPayment("court")).toBe(false);
   });
 
+  test("while Stripe has paused the owner a paid time is not given away, and it sells again by itself", async () => {
+    const f = setupPurchases();
+    const { payments } = f.server();
+    const holdId = await f.hold(payments);
+    f.cards.state.sellersReady.delete(SELLER);
+    expect(await payments.sellerState(BEN)).toBe("paused");
+    expect((await f.bookFree(payments, holdId)).ok).toBe(false);
+    expect((await f.start(payments, holdId)).ok).toBe(false);
+    expect(await f.books()).toEqual(NOTHING);
+    f.cards.state.sellersReady.add(SELLER);
+    expect((await f.start(payments, holdId)).ok).toBe(true);
+  });
+
   test("Stripe turning an owner off mid-payment does not strand the money", async () => {
     const f = setupPurchases();
     const { payments } = f.server();
     const { bookingId } = await f.paid(payments);
-    f.sellers.save({ owner: BEN, accountId: SELLER, ready: false });
-    await payments.refundBooking(bookingId);
+    f.sellers.save({ owner: BEN, accountId: SELLER, status: "paused" });
+    await payments.refundBooking({ id: bookingId });
     await payments.settleAll();
     expect(await f.books()).toEqual(NOTHING);
   });
 });
 
 describe("what is on the disk", () => {
-  test("a damaged purchases file is set aside, never overwritten", () => {
-    const path = tmpPath(`damaged_${crypto.randomUUID()}`);
-    writeFileSync(path, "{ half a file");
-    expect(openPurchaseStore(path).unfinished()).toEqual([]);
-    expect(readdirSync(dirname(path)).some((name) => name.startsWith(`${basename(path)}.damaged-`))).toBe(true);
+  test("one purchase this version cannot read stops the start, or a cancel would keep the money", async () => {
+    const f = setupPurchases();
+    await f.paid(f.server().payments);
+    const { rows } = JSON.parse(readFileSync(f.purchasesPath, "utf-8"));
+    writeFileSync(f.purchasesPath, JSON.stringify({ rows: [...rows, { ...rows[0], id: "x", state: { kind: "from_a_newer_version" } }] }));
+    expect(() => openPurchaseStore(f.purchasesPath)).toThrow();
+  });
+
+  test("while the disk refuses writes nothing can be paid, so a restart forgets no charge", async () => {
+    const f = setupPurchases();
+    const { payments, purchases } = f.server();
+    const holdId = await f.hold(payments);
+    mkdirSync(`${f.purchasesPath}.tmp`, { recursive: true });
+    for (const _ of [1, 2]) await expect(f.start(payments, holdId)).rejects.toThrow();
+    expect(purchases.get(holdId)).toBeUndefined();
+    expect(f.cards.checkouts.size).toBe(0);
+    rmSync(`${f.purchasesPath}.tmp`, { recursive: true });
+    expect((await f.start(payments, holdId)).ok).toBe(true);
   });
 
   test("a damaged list of owners stops the start, or paid calendars would be free", () => {
