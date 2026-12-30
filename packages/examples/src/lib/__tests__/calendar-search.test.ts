@@ -117,6 +117,15 @@ describe("what a search finds", () => {
     expect(hits[0]?.slots.map((s) => s.start)).toEqual([22, 23, 24, 25].map((h) => berlin(8, h)));
   });
 
+  test("the night the clocks go forward, when the hours of two days overlap, each time is there once", async () => {
+    const { add, search } = setup();
+    // New York skips from 2:00 to 3:00, so the hours until 2:45 end at 3:45, after the next ones began.
+    const three = Date.UTC(2026, 2, 8, 7);
+    add("early", { zone: "America/New_York", minutes: 15, free: [{ start: three, end: three + 0.75 * HOUR }] });
+    const { hits } = await search({ day: "2026-03-07", days: 2, from: "03:00", to: "02:45" });
+    expect(hits[0]?.slots.map((s) => s.start)).toEqual([three, three + 0.25 * HOUR, three + 0.5 * HOUR]);
+  });
+
   test("during opening hours it offers the calendar's own starts, not ones counted from this second", async () => {
     const { add, search } = setup();
     add("open now", { free: [{ start: berlin(7, 9), end: berlin(7, 13) }] });
