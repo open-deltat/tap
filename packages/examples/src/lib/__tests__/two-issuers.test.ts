@@ -88,6 +88,8 @@ describe("one person, two issuers", () => {
           passes: meetings.passes,
           calendars: meetings.calendars,
           calendarOf: (id) => meetings.registry.get(id),
+          searchFor: () => async () => ({ ok: true, value: { hits: [], farther: 0 } }),
+          bookingBase: null,
           contactFor: async () => annaContact,
           limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
         }),

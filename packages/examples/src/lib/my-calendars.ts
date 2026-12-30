@@ -7,9 +7,11 @@ import {
   deleteOwnedCalendar,
   renameOwnedCalendar,
   saveAvailability,
+  setOwnedCalendarListing,
   setOwnedCalendarShape,
 } from "./owned-calendar-service";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
+import type { Listing, ListingInput } from "./listings";
 
 // The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
 // Calendars are created only here (the website shows calendars, it never creates one), so they can be
@@ -63,6 +65,8 @@ export interface MyCalendar {
   readonly bufferMinutes: number;
   /** How its public booking page looks. */
   readonly display: Display;
+  /** What and where search shows it as; null while it is not in search. */
+  readonly listing: Listing | null;
   /** The public page where people book (or ask for) a time. */
   readonly bookingLink: string | null;
   readonly createdAt: number;
@@ -100,6 +104,8 @@ export interface MyCalendarsService {
   delete(owner: string, calendarId: string): Promise<Outcome<{ id: string; revokedPasses: number }>>;
   /** Change how a calendar the caller owns shows publicly; refused when the view does not fit it. */
   setDisplay(owner: string, calendarId: string, display: string): Promise<Outcome<MyCalendar>>;
+  /** Let search find a calendar the caller owns, or take it out again with null. */
+  setListing(owner: string, calendarId: string, listing: ListingInput | null): Promise<Outcome<MyCalendar>>;
 }
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
@@ -193,6 +199,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
     display: record.display,
+    listing: record.listing,
     bookingLink: deps.bookingBase ? `${deps.bookingBase}/b/${record.id}` : null,
     createdAt: record.createdAt,
   });
@@ -398,6 +405,13 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       const updated = deps.registry.updateOwned(calendarId, owner, { display: fits.value });
       if (!updated) return fail(NOT_YOURS);
       return ok(view(updated, resource));
+    },
+
+    async setListing(owner, calendarId, listing) {
+      const set = setOwnedCalendarListing(deps, { id: calendarId, owner, listing });
+      if (!set.ok) return set;
+      const resource = await deps.dt.resources.find(calendarId).catch(() => null);
+      return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
     },
   };
 }

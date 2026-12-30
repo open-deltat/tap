@@ -5,7 +5,8 @@ import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
 import { ANNA, OWNER, T, annaContact } from "./meeting-fixtures";
-import { STRANGER, setupPasses } from "./pass-fixtures";
+import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
+import { searchCalendars } from "../calendar-search";
 import { PASS_NOT_VALID } from "../booking-pass-service";
 import { calendarGuide } from "../calendar-guide";
 import { ALL_EXAMPLE_IDS } from "../../examples/config";
@@ -31,6 +32,8 @@ function endpoint(overrides: Partial<McpEndpointDeps> = {}) {
     passes: meetings.passes,
     calendars: meetings.calendars,
     calendarOf: (id) => meetings.registry.get(id),
+    searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
+    bookingBase: BOOKING_BASE,
     contactFor: async (_token, principal) => (principal.sub === "anna" ? annaContact : null),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
     ...overrides,
@@ -114,6 +117,57 @@ describe("who gets in", () => {
   });
 });
 
+describe("finding a calendar through MCP", () => {
+  const here = { latitude: 50.94, longitude: 6.96 };
+  const court = { calendar_id: "cal1", kind: "sport/tennis-court", place: "Court 1, Cologne", ...here };
+
+  test("the owner lists a calendar, a stranger's agent finds it with its free times, and the owner takes it out again", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const stranger = await connect(deps, "stranger");
+    expect((await call(stranger, "search_bookable", here)).body).toMatchObject({ results: [], farther_away: 0 });
+
+    const listed = await call(owner, "list_calendar_in_search", court);
+    expect(listed.body).toMatchObject({ search_listing: { kind: "sport/tennis-court", place: "Court 1, Cologne", ...here } });
+
+    const day = new Date(T).toISOString().slice(0, 10);
+    const found = await call(stranger, "search_bookable", { ...here, kind: "sport", day, from: "11:00", to: "12:00" });
+    expect(found.isError).toBe(false);
+    expect(found.body.results).toEqual([
+      expect.objectContaining({
+        calendar_id: "cal1",
+        written_by_owner: { name: "Simon's week", place: "Court 1, Cologne" },
+        distance_km: 0,
+        price_per_slot: "free",
+        booking_link: `${BOOKING_BASE}/b/cal1`,
+        more_free_times: 0,
+        free: [
+          expect.objectContaining({ start: new Date(T).toISOString() }),
+          expect.objectContaining({ start: new Date(T + 30 * 60_000).toISOString() }),
+        ],
+      }),
+    ]);
+
+    expect((await call(owner, "remove_calendar_from_search", { calendar_id: "cal1" })).body).toMatchObject({ search_listing: null });
+    expect((await call(stranger, "search_bookable", here)).body).toMatchObject({ results: [] });
+  });
+
+  test("nobody lists or unlists someone else's calendar", async () => {
+    const { deps, meetings } = endpoint();
+    const anna = await connect(deps, "anna");
+    expect((await call(anna, "list_calendar_in_search", court)).isError).toBe(true);
+    await call(await connect(deps, "owner"), "list_calendar_in_search", court);
+    expect((await call(anna, "remove_calendar_from_search", { calendar_id: "cal1" })).isError).toBe(true);
+    expect(meetings.registry.get("cal1")?.listing).not.toBeNull();
+  });
+
+  test("a question out of bounds is refused with what to change", async () => {
+    const client = await connect(endpoint().deps, "anna");
+    const refused = await call(client, "search_bookable", { ...here, within_km: 5_000 });
+    expect(refused).toMatchObject({ isError: true, body: { error: "REFUSED", message: "Search at most 100 km around." } });
+  });
+});
+
 describe("asking for and answering a meeting through MCP", () => {
   test("offers exactly the meeting and booking-pass tools, each described for a model to pick correctly", async () => {
     const client = await connect(endpoint().deps, "anna");
@@ -130,12 +184,15 @@ describe("asking for and answering a meeting through MCP", () => {
       "hold_with_pass",
       "how_to_model_calendars",
       "list_booking_passes",
+      "list_calendar_in_search",
       "list_meeting_requests",
       "list_my_calendars",
       "my_meeting_requests",
       "release_with_pass",
+      "remove_calendar_from_search",
       "request_meeting",
       "revoke_booking_pass",
+      "search_bookable",
       "set_calendar_display",
       "update_calendar",
       "withdraw_meeting_request",
@@ -302,6 +359,7 @@ describe("booking directly with a pass through MCP", () => {
           capacity: 1,
           buffer_minutes: 0,
           display: "appointments",
+          search_listing: null,
           booking_link: "https://delt.at/b/cal1",
           weekly_hours: {},
           created_at: expect.any(String),

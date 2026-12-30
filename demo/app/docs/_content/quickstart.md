@@ -4,13 +4,15 @@ This page gets an agent working on a real calendar in a few minutes, with no cod
 
 <!--CONNECT_AGENT-->
 
-The first time your agent connects, it asks you to sign in. Every calendar it creates belongs to your account: you see it on your dashboard at delt.at, nobody else can see or change it, and other people reach it only through what you hand out, its booking link or a booking pass. Calendars are created this way only; the website shows them but does not make them.
+The first time your agent connects, it asks you to sign in. Every calendar it creates belongs to your account: you see it on your dashboard at delt.at, nobody else can see or change it, and other people reach it only through what you hand out, its booking link or a booking pass, unless you list it for [search](/search). Calendars are created this way only; the website shows them but does not make them.
 
 | Tool | The agent uses it to |
 | --- | --- |
 | `create_calendar` | Make a calendar in your account: name, time zone, slot length, weekly hours, places at the same time, time between bookings |
 | `list_my_calendars` | See your calendars, with their ids and booking links |
 | `how_to_model_calendars` | Learn how to set up a business as calendars, from the examples on this site, before creating them |
+| `list_calendar_in_search`, `remove_calendar_from_search` | Let search find one of your calendars by what it is and where, or take it out again; calendars start out of search |
+| `search_bookable` | Find listed calendars near a place, with their price and the times free right now |
 | `find_meeting_times`, `request_meeting` | Ask for a meeting on someone's calendar; nothing is booked until its owner approves |
 | `list_meeting_requests`, `approve_meeting_request` | Answer the requests on your own calendars |
 | `create_booking_pass` | Let one person's agent book directly on your calendar, once, within a window |

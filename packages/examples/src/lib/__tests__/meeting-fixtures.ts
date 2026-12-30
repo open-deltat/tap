@@ -131,6 +131,8 @@ export function fakeDeltaT() {
         state.free
           .filter((s) => s.end > start && s.start < end)
           .map((s) => ({ start: Math.max(s.start, start), end: Math.min(s.end, end) })),
+      getMany: async ({ resourceIds, ...window }: { resourceIds: string[]; start: number; end: number }) =>
+        Object.fromEntries(await Promise.all(resourceIds.map(async (id) => [id, await dt.availability.get(window)] as const))),
     },
     holds: {
       place: async (h: { id?: string; start: number; end: number; expiresAt: number }) => {

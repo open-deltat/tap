@@ -4,6 +4,7 @@ import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { calendarGuide } from "./calendar-guide";
 import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type MyCalendar, type MyCalendarsService } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
+import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
 import type { WeekHours } from "../examples/builder/schedule";
 import type { MeetingsCaller } from "./meetings-mcp";
 
@@ -59,6 +60,7 @@ const describeCalendar = (c: MyCalendar) => ({
   capacity: c.capacity,
   buffer_minutes: c.bufferMinutes,
   display: c.display,
+  search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon },
   booking_link: c.bookingLink,
   created_at: new Date(c.createdAt).toISOString(),
 });
@@ -84,7 +86,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "My calendars",
       description:
-        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, how its booking page looks (display), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
+        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, how its booking page looks (display), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {},
     },
@@ -125,7 +127,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
       if (!made.ok) return refused(made.error);
       return ok({
         ...describeCalendar(made.value),
-        next: "Share the booking_link, or call create_booking_pass with this calendar_id to let one person's agent book directly.",
+        next: "Share the booking_link, or call create_booking_pass with this calendar_id to let one person's agent book directly. Only people with the link can find it; list_calendar_in_search opens it to strangers, if the person wants that.",
       });
     }
   );
@@ -188,6 +190,41 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     async ({ calendar_id, display }) => {
       const set = await calendars.setDisplay(caller.principalId, calendar_id, display);
       return set.ok ? ok(describeCalendar(set.value)) : refused(set.error);
+    }
+  );
+
+  server.registerTool(
+    "list_calendar_in_search",
+    {
+      title: "Let people find a calendar",
+      description:
+        "Use this when a calendar's owner wants strangers to find it on the search page and through search_bookable. A new calendar is not in search: only people with its booking_link reach it. Listing it publishes its name, place, price and free times to anyone, so do it only when the person asked for it, and tell them what becomes public. Take it out again with remove_calendar_from_search. Only the calendar's owner can do this.",
+      inputSchema: {
+        calendar_id: CalendarId,
+        kind: z.enum(KIND_NAMES).describe("What it is; pick the closest"),
+        place: z.string().max(MAX_PLACE_LENGTH).describe("Where it is, in the words people read, e.g. \"Sporthalle Süd, Cologne\""),
+        latitude: z.number().describe("Its position; kept to about 100 m. For a home address, the middle of the neighbourhood is enough"),
+        longitude: z.number(),
+      },
+    },
+    async ({ calendar_id, kind, place, latitude, longitude }) => {
+      const listed = await calendars.setListing(caller.principalId, calendar_id, { kind, place, lat: latitude, lon: longitude });
+      return listed.ok ? ok(describeCalendar(listed.value)) : refused(listed.error);
+    }
+  );
+
+  server.registerTool(
+    "remove_calendar_from_search",
+    {
+      title: "Take a calendar out of search",
+      description:
+        "Use this when a calendar's owner no longer wants strangers to find it. It disappears from search at once and its place is deleted. The calendar, its bookings and its booking_link stay as they are. Only the calendar's owner can do this.",
+      annotations: { idempotentHint: true },
+      inputSchema: { calendar_id: CalendarId },
+    },
+    async ({ calendar_id }) => {
+      const removed = await calendars.setListing(caller.principalId, calendar_id, null);
+      return removed.ok ? ok(describeCalendar(removed.value)) : refused(removed.error);
     }
   );
 

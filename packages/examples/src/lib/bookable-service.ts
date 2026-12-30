@@ -23,8 +23,8 @@ export type Outcome<T> = { ok: true; value: T } | { ok: false; error: string };
 /** How far ahead a new bookable's open hours are written as concrete rules. */
 export const HORIZON_DAYS = 60;
 
-/** Matches the horizon, with slack for a timezone-shifted month view. */
-export const MAX_QUERY_WINDOW_MS = 62 * 24 * 60 * 60 * 1000;
+/** Matches the horizon, with slack for a timezone-shifted month view and for slotReadStart (slots.ts). */
+export const MAX_QUERY_WINDOW_MS = 63 * 24 * 60 * 60 * 1000;
 
 /** Server-assigned, per MCP-T7: long enough to survive someone leaving to check with a colleague. */
 export const HOLD_TTL_MS = 5 * 60_000;

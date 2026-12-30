@@ -2,7 +2,8 @@ import Link from "next/link";
 import { SignOutButton } from "@/components/dashboard/sign-out-button";
 
 // The top of the signed-in pages: the calendars you own and the bookings you made, each one click
-// from the other.
+// from the other, and the search. Search is linked here and not from the site's navigation while few
+// calendars are listed: a first visitor would find it empty.
 
 const PAGES = {
   calendars: { title: "Your calendars", href: "/dashboard" },
@@ -17,6 +18,9 @@ export function DashboardHeader({ page }: { page: keyof typeof PAGES }) {
       <div className="flex items-center gap-4">
         <Link href={other.href} className="py-2 text-sm font-medium text-dt-ink-2 transition-colors hover:text-dt-ink">
           {other.title}
+        </Link>
+        <Link href="/search" className="py-2 text-sm font-medium text-dt-ink-2 transition-colors hover:text-dt-ink">
+          Search
         </Link>
         <SignOutButton />
       </div>
