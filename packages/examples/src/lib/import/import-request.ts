@@ -12,6 +12,8 @@ const switching = {
   importId: z.string().max(64),
   nothingChanged: z.boolean(),
   gone: z.enum(["remove", "keep"]),
+  goneEach: z.record(z.string().max(64), z.enum(["remove", "keep"])),
+  roomFor: ChoicesSchema.shape.roomFor.unwrap(),
   rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)),
   freeDays: ChoicesSchema.shape.freeDays.unwrap(),
   until: z.iso.date().nullable(),

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { accountsFile } from "./accounts";
 import { bookingDetailsFile } from "./booking-details";
 import { bookingPassesFile } from "./booking-passes";
@@ -6,7 +6,7 @@ import { cancellingFile } from "./cancelling";
 import { guestMailFile } from "./guest-mail";
 import { importsFile } from "./import/imports";
 import { meetingRequestsFile } from "./meeting-requests";
-import { isOldFile, type Store, type StoreFile } from "./move-files";
+import { isDamaged, type Store, type StoreFile } from "./move-files";
 import { signInsFile } from "./oidc-store";
 import { openHoldsFile } from "./open-holds";
 import { publicBookablesFile } from "./public-bookables";
@@ -42,7 +42,7 @@ const FILES = {
 /** Every setting that says where one of these is. */
 export const dataSettings: readonly string[] = [...Object.keys(MOVED), ...Object.keys(FILES)];
 
-type Env =Readonly<Record<string, string | undefined>>;
+type Env = Readonly<Record<string, string | undefined>>;
 const pathOf = (env: Env, setting: string, usual: string): string => env[setting]?.trim() || usual;
 
 export const movedStores = (env: Env): Store[] => Object.entries(MOVED).map(([setting, { usual, file }]) => ({ path: pathOf(env, setting, usual), file }));
@@ -56,13 +56,4 @@ export const dataFiles = (env: Env): string[] => [
   ...Object.entries(FILES).map(([setting, usual]) => pathOf(env, setting, usual)),
 ];
 
-export const unreadableFiles = (paths: readonly string[]): string[] =>
-  paths.filter((path) => {
-    if (!existsSync(path) || !isOldFile(path)) return false;
-    try {
-      JSON.parse(readFileSync(path, "utf-8"));
-      return false;
-    } catch {
-      return true;
-    }
-  });
+export const unreadableFiles = (paths: readonly string[]): string[] => paths.filter((path) => isDamaged(path, () => JSON.parse(readFileSync(path, "utf-8"))));

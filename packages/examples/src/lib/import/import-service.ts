@@ -14,7 +14,7 @@ import type { PublicFetch } from "../public-fetch";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
 import { notPlaced, readTaken, stillFree } from "./audit";
-import { applyChanges, beforeOn, compare, placesOf, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
+import { applyChanges, beforeOn, closeLeftOpen, compare, entryIdOf, entryIn, keyOf, placesOf, planChange, readPresent, whereBefore, whoIs, type Before, type Said, type Target, type Wanted } from "./copy-bookings";
 import { calendarUrl, readLink } from "./calendar-link";
 import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
@@ -25,7 +25,7 @@ import { FURTHEST_MS, FURTHEST_YEARS, Temporal, leftOutBecause, nameOf, sayDay, 
 import type { StillTaken } from "./still-taken";
 import type { GivenTable } from "./strict-table";
 import { TooMuchWork } from "./turns";
-import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
+import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, roomlessLines, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type RoomlessLine, type Summary, type Understanding, type Until } from "./understand";
 import type { Underway } from "./underway";
 import { notBlocked, type FreeLine, type UnsureLine } from "./unsure";
 
@@ -82,6 +82,13 @@ export interface ImportView {
   readonly text: { readonly deleted: boolean; readonly on: string } | null;
 }
 
+/** A booking the old calendar no longer has. */
+export interface GoneLine extends Line {
+  readonly id: string;
+  /** Whether its time stays taken here. */
+  readonly choice: Look["gone"];
+}
+
 /** What the old calendar says now against what was copied from it. */
 export interface Difference {
   /** `copy`: nothing newer was read, because its owner says nothing changed. */
@@ -93,8 +100,10 @@ export interface Difference {
   readonly moved: Listed;
   /** At the same time as before, with something else said about it. `note` says what. */
   readonly changed: Listed;
-  /** Copied before, and no longer there. */
-  readonly gone: Listed;
+  /** Copied before, and no longer there. `note` says where the same name is new. */
+  readonly gone: Listed<GoneLine>;
+  /** Those that name no room, and where they are here. What the owner has seen before is left out once it is open. */
+  readonly roomless: Listed<RoomlessLine>;
   /** At a time somebody has booked here. Both are sold, so the owner has to talk to one of them. */
   readonly clashes: Listed;
   /** At a time that something else in the old calendar has already. */
@@ -129,8 +138,11 @@ export interface Look {
   readonly source: Source | null;
   /** The owner's word that nothing changed since the copy, for a file, or a link that no longer answers. */
   readonly nothingChanged: boolean;
-  /** What happens to bookings the old calendar no longer has. */
+  /** What happens to bookings the old calendar no longer has, and to single ones of them by their id. */
   readonly gone: "remove" | "keep";
+  readonly goneEach?: Readonly<Record<string, "remove" | "keep">>;
+  /** For an entry that names no room, by its id, the calendar or table it takes. */
+  readonly roomFor?: Readonly<Record<string, string>>;
   /** For each new room the ids of the calendars or tables it takes. None leaves it out. */
   readonly rooms: Readonly<Record<string, readonly string[]>>;
   /** For each new entry over whole days that is marked as free, by its id, whether those days are closed. What was said at the copy is not asked again. */
@@ -199,9 +211,11 @@ const NO_ROOM = "This server has no room for that many bookings right now, so no
 const NOT_READ = "Something broke while reading that calendar. Try again.";
 const NOT_MADE = "Something broke on the way, and nothing was created. Try again.";
 const NOT_FINISHED = "Something broke on the way. Nothing is lost: do the same again and it goes on where it stopped.";
+const OPENS_BY_ITSELF = "Your yes is saved, and every booking is in. Something broke while opening, so the rest opens by itself, usually within a minute. There is nothing more to do: look again in a moment.";
 const TOO_MANY = `One account can bring over ${MAX_BOOKINGS.toLocaleString("en")} bookings in all, and with this it would be more. Delete a calendar you brought over and no longer need, export a shorter period, or choose an earlier last day for repeating bookings.`;
 const BAD_UNTIL = "Repeating bookings can be copied for any day from today to a year ahead.";
 const NO_LATER = "To copy repeating bookings for longer, give us an export of your old calendar again.";
+const NO_OTHER_ROOM = "To put a booking into another room, give us your old calendar again as a file.";
 const LINKED_TABLE = "That link gives a table and not a calendar. Download it, then bring it as a file or give it to your assistant.";
 const NOT_SAID = "Say first whether everything from your old calendar is in the table. If not, write what is missing.";
 const EARLIER_UNTIL = "Repeating bookings are copied for longer than that already. Pick a later day.";
@@ -343,7 +357,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       if (!opened.ok) return opened;
     }
     // Which free entries there were stays known without what they say, so that a later export shows only new ones.
-    const opened: ImportRecord = { ...record, doing: null, link: null, unsure: [], free: record.free.map((f) => ({ ...f, line: null })), notInTable: undefined };
+    const opened: ImportRecord = { ...record, doing: null, link: null, unsure: [], guessed: [], free: record.free.map((f) => ({ ...f, line: null })), notInTable: undefined };
     deps.imports.put(opened);
     return ok(opened);
   }
@@ -436,7 +450,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   /** Make one calendar and its tables as the targets say. */
   async function bringUpToDate(calendarId: string, targets: readonly Target[], by: ImportRecord["by"]): Promise<{ refused: number }> {
     const ids = targets.map((t) => t.resourceId);
-    return deps.stillTaken.after(ids, () =>
+    const copying = deps.stillTaken.after(ids, () =>
       calendarWrites(calendarId, () =>
         whileClosing([calendarId, ...ids], async () => {
           const present = await readPresent(copy, calendarId, ids);
@@ -449,6 +463,29 @@ export function createImportService(deps: ImportDeps): ImportService {
         })
       )
     );
+    return copying.catch((err: unknown) => {
+      maybeWide.ids?.add(calendarId);
+      throw err;
+    });
+  }
+
+  /** Calendars that a copy may have left open around the clock when it was cut off. Null until all were looked at once. */
+  const maybeWide: { ids: Set<string> | null } = { ids: null };
+
+  async function closeAllLeftOpen(records: readonly ImportRecord[]): Promise<void> {
+    const ids = (maybeWide.ids ??= new Set(records.flatMap((r) => r.calendarIds)));
+    for (const id of ids) {
+      const owner = deps.registry.ownerOf(id);
+      // While it is copied into, here or in another process, it is meant to be.
+      if (owner !== undefined && deps.underway.isBusy(owner)) continue;
+      try {
+        // After whatever gives a time to an old entry just now, which opens it as wide.
+        if (owner !== undefined) await deps.stillTaken.after([id], () => calendarWrites(id, () => closeLeftOpen(deps.dt, id)));
+        ids.delete(id);
+      } catch (err) {
+        console.error(`could not look yet whether a calendar was left open too wide (${id}): ${messageOf(err)}`);
+      }
+    }
   }
 
   async function create(owner: string, input: PreviewInput, contact?: Contact): Promise<Outcome<{ import: ImportView; summary: Summary }>> {
@@ -510,6 +547,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       oldRows: summary.oldRows,
       unsure: [...summary.unsure.lines],
       free: summary.free.map(rememberFree),
+      guessed: [...layout.guessed],
       textDeleted: false,
     };
     // From here on it exists, all of it. What is still "loading" after a restart, `settle` finds in it.
@@ -553,13 +591,14 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (!read.ok) return read;
     const { from, reading } = read.value;
     if (reading === null && until !== record.until) return fail(NO_LATER);
+    if (reading === null && Object.keys(look.roomFor ?? {}).length > 0) return fail(NO_OTHER_ROOM);
 
     // A calendar or table the owner has deleted since stays deleted.
     const wanted = new Set(record.parts.flatMap((p) => p.resourceIds));
     const calendars = calendarsOf(record).map((c) => ({ calendar: c, places: [{ id: c.id, name: c.name }, ...(c.floor?.items ?? [])].filter((p) => wanted.has(p.id)).map(({ id, name }) => ({ id, name })) }));
     const places = calendars.flatMap((c) => c.places);
     const nameHere = new Map(places.map((p) => [p.id, p.name]));
-    if (Object.values(look.rooms).flat().some((id) => !nameHere.has(id))) return fail("Only the calendars or tables of this import can be picked for a room.");
+    if ([...Object.values(look.rooms).flat(), ...Object.values(look.roomFor ?? {})].some((id) => !nameHere.has(id))) return fail("Only the calendars or tables of this import can be picked for a room.");
     const present = (await Promise.all(calendars.map((c) => readPresent(copy, c.calendar.id, c.places.map((p) => p.id))))).flat();
 
     const labels = new Map(record.parts.map((p) => [sameName(p.label ?? ""), p]));
@@ -583,12 +622,19 @@ export function createImportService(deps: ImportDeps): ImportService {
     const split = record.by === null ? { parts: [{ name: "", entries }], without: [] } : splitBy(entries, record.by);
     const answered = new Map(Object.entries(look.rooms).map(([name, ids]) => [sameName(name), [...ids]]));
     const takes = (name: string): readonly string[] | null => labels.get(sameName(name))?.resourceIds ?? answered.get(sameName(name)) ?? null;
+    const picked = (entry: SourceEntry): string | undefined => look.roomFor?.[entryIdOf(entry)];
+    const hadBefore = whereBefore(present);
     const shared = await shareOut(
       { parts: places.map((p) => ({ name: p.id, entries: split.parts.filter((s) => takes(s.name)?.includes(p.id)).flatMap((s) => s.entries) })), without: split.without },
       Math.max(1, ...present.map((p) => p.capacity)),
-      { takenOn: (id) => present.find((p) => p.resourceId === id)?.own ?? [], givenBefore: whereBefore(present) }
+      { takenOn: (id) => present.find((p) => p.resourceId === id)?.own ?? [], givenBefore: (entry) => picked(entry) ?? hadBefore(entry) }
     );
     const entriesOn = new Map(shared.map((s) => [s.name, s.entries]));
+    // Where its owner hasn't seen yet which room an entry got, or is picking one right now.
+    const guessedBefore = new Set(record.guessed);
+    const nameless = new Set(split.without.filter((e) => !e.wholeDay));
+    const isToSay = (e: SourceEntry): boolean => nameless.has(e) && (picked(e) !== undefined || hadBefore(e) === undefined || guessedBefore.has(keyOf(e)));
+    const roomless = shared.flatMap((s) => s.entries.filter(isToSay).map((entry) => ({ entry, on: s.name })));
 
     // Whatever is on none of the calendars has to be named, also where nobody thought of a reason. A room
     // that is new is asked about, with all of its entries.
@@ -611,7 +657,8 @@ export function createImportService(deps: ImportDeps): ImportService {
     }
 
     // Without a newer reading everything stays as it is.
-    const compared = reading === null ? null : compare(present, (id) => entriesOn.get(id) ?? [], look.gone);
+    const choiceFor = (b: Before): Look["gone"] => look.goneEach?.[b.key] ?? look.gone;
+    const compared = reading === null ? null : compare(present, (id) => entriesOn.get(id) ?? [], (b) => choiceFor(b) === "keep");
     const targets = compared?.targets ?? [];
     const changes = await Promise.all(
       targets.map((t, i) => {
@@ -632,14 +679,30 @@ export function createImportService(deps: ImportDeps): ImportService {
     const spot = (entry: SourceEntry, resourceId: string) => `${resourceId} ${entry.uid} ${entry.start} ${entry.end}`;
     const placed = new Set(changes.flatMap((c) => c.placed.map((entry) => spot(entry, c.resourceId))));
     const unchanged = new Set(compared?.unchanged.map((w) => spot(w.entry, w.resourceId)));
-    const nameless = new Set(split.without);
+    // An export that numbers its bookings by what they say can't tell that one was moved. One name that
+    // is gone once and new once is said to its owner, and who it is only they know.
+    const goneOnce = [...Map.groupBy(compared?.gone ?? [], (b) => b.key).values()];
+    const newOnce = [...Map.groupBy(compared?.added ?? [], (w) => w.key).values()];
+    const mayHaveMoved = new Map(
+      [...Map.groupBy(goneOnce, ([b]) => b?.name)].flatMap(([name, [first, second]]) => {
+        const [to, other] = newOnce.filter(([w]) => w && whoIs(w.entry) === name);
+        const [from, now] = [first?.[0], to?.[0]];
+        return from && now && !second && !other ? [[from.key, { from, now }] as const] : [];
+      })
+    );
+    const mayComeFrom = new Map([...mayHaveMoved.values()].map(({ from, now }) => [now.key, from]));
+    const roomNote = (w: Wanted): string | null => {
+      const from = mayComeFrom.get(w.key);
+      if (from) return `the same name is gone on ${sayWhen({ ...from, wholeDay: false }, zone)}, so it may have been moved`;
+      return nameless.has(w.entry) && picked(w.entry) === undefined && places.length > 1 ? "doesn’t say which room, so it got one that is free" : null;
+    };
     const crowded = changes.flatMap((c) => c.crowded.map((x) => ({ ...x, resourceId: c.resourceId }))).sort(byTime);
     const lines = {
       // One that found no room at all is under the overlaps or the clashes.
       added: (compared?.added ?? [])
         .filter((w) => placed.has(spot(w.entry, w.resourceId)))
         .sort(byTime)
-        .map((w) => entryLine(w.entry, zone, { in: inHere(w.resourceId), note: nameless.has(w.entry) && !w.entry.wholeDay && places.length > 1 ? "doesn’t say which room, so it got one that is free" : null })),
+        .map((w) => entryLine(w.entry, zone, { in: inHere(w.resourceId), note: roomNote(w) })),
       moved: [...(compared?.moved ?? [])].sort((a, b) => byTime(a.to, b.to)).map(({ from: b, to: w }) => {
         const [before, after] = [inHere(b.resourceId), inHere(w.resourceId)];
         return entryLine(w.entry, zone, { in: after, note: `was ${sayWhen({ ...b, wholeDay: false }, zone)}${before === after ? "" : `, ${before}`}` });
@@ -648,7 +711,19 @@ export function createImportService(deps: ImportDeps): ImportService {
         .flatMap((c) => c.update.map((u) => ({ ...u, resourceId: c.resourceId })))
         .sort(byTime)
         .map((u) => entryLine(u.entry, zone, { in: inHere(u.resourceId), note: whatChanged(u.before, u.after) })),
-      gone: [...(compared?.gone ?? [])].sort((a, b) => a.start - b.start).map((b): Line => ({ when: sayWhen({ ...b, wholeDay: false }, zone), what: b.name, in: inHere(b.resourceId), note: null })),
+      gone: goneOnce
+        .flatMap(([b, ...others]) => (b ? [{ b, rooms: [b, ...others].flatMap((o) => inHere(o.resourceId) ?? []) }] : []))
+        .sort((x, y) => x.b.start - y.b.start)
+        .map(({ b, rooms }): GoneLine => {
+          const moved = mayHaveMoved.get(b.key);
+          return { when: sayWhen({ ...b, wholeDay: false }, zone), what: b.name, in: rooms.length > 0 ? rooms.join(", ") : null, note: moved ? `the same name is new on ${sayWhen(moved.now.entry, zone)}, so it may have been moved` : null, id: b.key, choice: choiceFor(b) };
+        }),
+      roomless: roomlessLines(
+        reading === null
+          ? present.flatMap((p) => beforeOn(p).filter((b) => guessedBefore.has(b.key)).map((b) => ({ id: entryIn(b.key), start: b.start, end: b.end, what: b.name, goesTo: p.resourceId, in: nameHere.get(p.resourceId) ?? "" })))
+          : roomless.map(({ entry, on }) => ({ ...takenBy(entry), id: entryIdOf(entry), goesTo: on, in: nameHere.get(on) ?? "" })),
+        zone
+      ),
       clashes: crowded.filter((x) => x.by === "booked here").map((x) => entryLine(x.entry, zone, { in: inHere(x.resourceId) })),
       overlaps: crowded.filter((x) => x.by === "old calendar" && !unchanged.has(spot(x.entry, x.resourceId))).map((x) => entryLine(x.entry, zone, { in: inHere(x.resourceId) })),
       unsure:
@@ -725,7 +800,8 @@ export function createImportService(deps: ImportDeps): ImportService {
       added: listed(lines.added),
       moved: listed(lines.moved),
       changed: listed(lines.changed),
-      gone: listed(lines.gone),
+      gone: { count: lines.gone.length, lines: lines.gone },
+      roomless: { count: lines.roomless.length, lines: lines.roomless },
       clashes: listed(lines.clashes),
       overlaps: listed(lines.overlaps),
       unsure: { count: lines.unsure.length, lines: lines.unsure },
@@ -756,6 +832,7 @@ export function createImportService(deps: ImportDeps): ImportService {
         repeats,
         untilChosen: record.untilChosen || look.until !== null,
         readAt: difference.readAt,
+        guessed: reading === null ? record.guessed : roomless.filter(({ entry }) => picked(entry) === undefined).map(({ entry }) => keyOf(entry)),
       },
       grows: changes.reduce((n, c) => n + c.add.length - c.remove.length, 0),
     });
@@ -794,8 +871,10 @@ export function createImportService(deps: ImportDeps): ImportService {
     // The yes. Whatever happens from here on, every one of its calendars opens.
     const yesSaid: ImportRecord = { ...after, doing: "opening", saidYesTo: yes.seen };
     deps.imports.put(yesSaid);
-    const opened = await openAll(yesSaid);
-    return opened.ok ? ok({ switched: true, import: view(opened.value) }) : opened;
+    const opened = await openAll(yesSaid).catch((err: unknown) => fail(messageOf(err)));
+    if (opened.ok) return ok({ switched: true, import: view(opened.value) });
+    console.error(`an import could not be opened yet (${after.id}): ${opened.error}`);
+    return fail(OPENS_BY_ITSELF);
   }
 
   /** `known` is the import as it was when they asked. If a restart had cut it off, it may be taken back by now. */
@@ -805,7 +884,8 @@ export function createImportService(deps: ImportDeps): ImportService {
     if (calendarsOf(record).some((c) => c.notOpenYet === null)) return fail(OPEN);
     const goes: ImportRecord = { ...record, doing: "undoing" };
     deps.imports.put(goes);
-    await takeBack(goes);
+    // What is left goes by itself, and for its owner it is gone from here on.
+    await takeBack(goes).catch((err: unknown) => console.error(`an import could not be taken back yet (${record.id}): ${messageOf(err)}`));
     return ok(null);
   }
 
@@ -848,6 +928,7 @@ export function createImportService(deps: ImportDeps): ImportService {
             if (!done.ok) console.error("an import that was cut off could not be finished yet, and is tried again");
           })
       );
+      await closeAllLeftOpen(records);
     },
   };
 }

@@ -108,6 +108,7 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
           ) : (
             <LiveSchedule
               calendarId={id}
+              open={record.notOpenYet === null}
               timezone={record.timezone}
               week={record.week}
               initialBookings={bookings}

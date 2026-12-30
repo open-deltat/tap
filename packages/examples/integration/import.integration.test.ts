@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
-import { NOT_OPEN_YET, commitHold, holdSlot, holdTogether } from "../src/lib/bookable-service";
+import { GONE, NOT_OPEN_YET, commitHold, holdSlot, holdTogether, openTime } from "../src/lib/bookable-service";
 import { DetailsFull, openBookingDetailsStore } from "../src/lib/booking-details";
 import { searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
 import { openCancelling } from "../src/lib/cancelling";
@@ -281,6 +281,26 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     expect([change.moved.count, change.gone.count, change.unchanged]).toEqual([0, 0, 14]);
   });
 
+  test("where a booking without a room was put is said again at the switch, and its owner can pick another", async () => {
+    const s = site();
+    const lines: Old[] = [...[0, 1, 2, 3, 4, 5].map((d): Old => ({ uid: `g${d}`, start: at(d, 10), end: at(d, 11), title: `Game ${d}`, rooms: [`Court ${(d % 2) + 1}`] })), { uid: "n", start: at(6, 10), end: at(6, 11), title: "Nobody" }];
+    const made = must(await s.copyOf(fromIcs(lines), { week: EVERY_DAY, slotMinutes: 60, splitBy: "room" })).import;
+    const [one, two] = made.calendars.map((c) => c.id);
+    const copied = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED)).roomless;
+    expect(copied.lines).toMatchObject([{ what: "Nobody", in: "Court 1", goesTo: one }]);
+    const look: Look = { source: fromIcs(lines), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
+    const [line] = must(await s.service.look(OWNER, made.id, look)).roomless.lines;
+    const pick: Look = { ...look, roomFor: { [the(line).id]: the(two) } };
+    expect(refusal(await s.service.look(OWNER, made.id, { ...pick, source: null, nothingChanged: true }))).toContain("as a file");
+    expect(refusal(await s.service.look(OWNER, made.id, { ...look, roomFor: { [the(line).id]: "elsewhere" } }))).toContain("Only the calendars");
+    const { difference } = await s.agree(made.id, pick);
+    expect(difference).toMatchObject({ roomless: { lines: [{ goesTo: two }] }, moved: { count: 1, lines: [{ in: "Court 2" }] } });
+    must(await s.hold(the(one), at(6, 10), at(6, 11)));
+    expect(refusal(await s.hold(the(two), at(6, 10), at(6, 11)))).not.toBeNull();
+    // Seen and answered, it is not said again, and it stays where it was put.
+    expect(await s.again(made.id, fromIcs(lines))).toMatchObject({ roomless: { count: 0 }, moved: { count: 0 }, added: { count: 0 } });
+  });
+
   test("one booking of two rooms takes both, from a row for each or from two rooms invited", async () => {
     const s = site();
     const table = must(await s.bringFrom(fromTable([...rooms(2, "Court"), row(at(6, 10), "Match", "Court 1"), row(at(6, 10), "Match", "Court 2")]), { week: EVERY_DAY })).import;
@@ -423,6 +443,37 @@ describe.skipIf(!enabled)("the same calendar again", () => {
     expect(refusal(await s.hold(id, at(0, 14), at(0, 15)))).not.toBeNull();
   });
 
+  test("one date of a series is cancelled and another added at its end: nobody moved anything", async () => {
+    const s = site();
+    const trips = (count: number, ...more: string[]): Old => ({ uid: "trip", start: at(0, 9), end: at(0, 11), title: "Trip", lines: [`RRULE:FREQ=WEEKLY;COUNT=${count}`, ...more] });
+    const made = must(await s.bring([trips(8)], { week: EVERY_DAY })).import;
+    const difference = await s.again(made.id, fromIcs([trips(9, `EXDATE:${stamp(at(14, 9))}`)]), "keep");
+    expect(difference).toMatchObject({ unchanged: 7, moved: { count: 0 }, added: { count: 1 }, gone: { count: 1 } });
+    // One that was put on another day is, and so is the whole series an hour later.
+    const change = trips(9, `EXDATE:${stamp(at(14, 9))}`);
+    const one: Old = { uid: "trip", start: at(8, 9), end: at(8, 11), title: "Trip", lines: [`RECURRENCE-ID:${stamp(at(7, 9))}`] };
+    expect(await s.again(made.id, fromIcs([change, one]))).toMatchObject({ moved: { count: 1, lines: [{ note: expect.stringContaining("was ") }] }, added: { count: 0 } });
+    const later = { ...trips(9, `EXDATE:${stamp(at(14, 10))}`), start: at(0, 10), end: at(0, 12) };
+    expect(await s.again(made.id, fromIcs([later]))).toMatchObject({ moved: { count: 8 }, added: { count: 0 }, gone: { count: 0 } });
+  });
+
+  test("a table can't say that a booking was moved, so its owner hears where the name is new, and answers for each", async () => {
+    const s = site();
+    const made = must(await s.bringFrom(fromTable([row(at(0, 9), "Anna"), row(at(0, 10), "Ben"), row(at(1, 9), "Cem"), row(at(2, 9), "Lena"), row(at(3, 9), "Lena")]), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    const look: Look = { source: fromTable([row(at(1, 9), "Cem"), row(at(4, 9), "Anna"), row(at(5, 9), "Lena")]), nothingChanged: false, gone: "keep", rooms: {}, freeDays: {}, until: null };
+    const { gone, added, seen } = must(await s.service.look(OWNER, made.id, look));
+    expect(gone.lines.map((l) => [l.what, l.choice, l.note !== null])).toEqual([["Anna", "keep", true], ["Ben", "keep", false], ["Lena", "keep", false], ["Lena", "keep", false]]);
+    expect(added.lines.map((l) => [l.what, l.note !== null])).toEqual([["Anna", true], ["Lena", false]]);
+    const answered: Look = { ...look, goneEach: { [the(gone.lines[0]).id]: "remove" } };
+    // The yes to the one answer is no yes to the other.
+    expect(must(await s.service.switchOver(OWNER, made.id, { ...answered, seen, notCopied: 0 })).switched).toBe(false);
+    await s.agree(made.id, answered);
+    must(await s.hold(id, at(0, 9), at(0, 10)));
+    expect(refusal(await s.hold(id, at(0, 10), at(0, 11)))).not.toBeNull();
+    expect(refusal(await s.hold(id, at(4, 9), at(4, 10)))).not.toBeNull();
+  });
+
   test("a feed that numbers everything anew each time is still the same calendar", async () => {
     const s = site();
     const made = must(await s.bring(tenDays())).import;
@@ -474,11 +525,14 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     const s = site();
     const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
     const id = the(made.calendars[0]).id;
-    expect(refusal(await s.hold(id, at(0, 12), at(0, 13)))).toBe(NOT_OPEN_YET);
+    const asOwner = () => holdSlot(s.booking, id, at(0, 12), at(0, 13), OWNER);
+    expect(refusal(await asOwner())).toBe(NOT_OPEN_YET);
     must(await saveAvailability(s.mine, { id, owner: OWNER, week: EVERY_DAY, slotMinutes: 60, priceCents: null }));
     await rollOpenHours({ ...s.mine, now: Date.now });
     expect(await s.dt.rules.get(id)).toEqual([]);
-    expect(refusal(await s.hold(id, at(0, 12), at(0, 13)))).toBe(NOT_OPEN_YET);
+    expect(refusal(await asOwner())).toBe(NOT_OPEN_YET);
+    // For everybody else there is nothing by that id.
+    expect(refusal(await s.hold(id, at(0, 12), at(0, 13)))).toBe(GONE.error);
     expect((await s.agree(made.id, NOTHING_CHANGED)).import.open).toBe(true);
     must(await s.hold(id, at(0, 12), at(0, 13)));
     expect(refusal(await s.hold(id, at(0, 9), at(0, 10)))).not.toBeNull();
@@ -899,7 +953,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     const half = must(await s.calendars.create(OWNER, { name: "Half", timezone: UTC, notOpenYet: "loading" }));
     await s.dt.bookings.create([{ resourceId: half.id, start: at(0, 9), end: at(0, 10) }]);
     const registry = openBookableRegistry(s.files.registry);
-    expect(refusal(await holdSlot({ ...s.booking, registry }, half.id, at(3, 12), at(3, 13), "https://issuer.test#x"))).toBe(NOT_OPEN_YET);
+    expect(refusal(await holdSlot({ ...s.booking, registry }, half.id, at(3, 12), at(3, 13), OWNER))).toBe(NOT_OPEN_YET);
     await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports), underway: openUnderway(`${s.files.underway}-after`) }).finish();
     expect(registry.list().map((r) => [r.id, r.notOpenYet])).toEqual([[the(whole.calendars[0]).id, "old calendar"]]);
     expect(await s.dt.resources.find(half.id)).toBeNull();
@@ -981,7 +1035,7 @@ describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
       if (id === second) throw new Error("the process is gone");
       return real(id, owner, patch);
     });
-    expect((await quietly(() => s.service.switchOver(OWNER, made.id, yes))).ok).toBe(false);
+    expect(refusal(await quietly(() => s.service.switchOver(OWNER, made.id, yes)))).toContain("the rest opens by itself");
     expect(the(s.service.list(OWNER)[0])).toMatchObject({ open: false, opening: true, calendars: [{ open: true }, { open: false }, { open: false }] });
     expect(refusal(await s.service.undo(OWNER, made.id))).toContain("It is opening");
     update.mockRestore();
@@ -994,6 +1048,28 @@ describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
     expect(must(await next.service.switchOver(OWNER, made.id, yes))).toMatchObject({ switched: true, import: { open: true } });
   });
 
+  test.each([["closed", false], ["open", true]] as const)("while it copies into a calendar that is %s: the next start takes the wide opening away again", async (_name, isOpen) => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    if (isOpen) await s.agree(made.id, NOTHING_CHANGED);
+    const hours = (await s.dt.rules.get(id)).length;
+    // Killed, a process takes nothing away any more.
+    const keep = spyOn(s.dt.rules, "delete").mockRejectedValue(new Error("the process is gone"));
+    const newer = newerFile([...tenDays(), { uid: "night", start: at(3, 2), end: at(3, 3) }]);
+    await quietly(async () => s.service.switchOver(OWNER, made.id, { ...newer, seen: must(await s.service.look(OWNER, made.id, newer)).seen, notCopied: 0 }));
+    keep.mockRestore();
+    expect(await s.dt.rules.get(id)).toHaveLength(hours + 1);
+    if (!isOpen) expect((await openTime(s.booking, id, at(0, 0), at(9, 0))).spans).toEqual([]);
+
+    const next = process(s);
+    await next.service.finish();
+    expect(await s.dt.rules.get(id)).toHaveLength(hours);
+    // This one is alive after all, and needs no start.
+    await s.service.finish();
+    expect(await s.dt.rules.get(id)).toHaveLength(hours);
+  });
+
   test("while it is taken back: it is gone for its owner, and the next start removes the rest", async () => {
     const s = site();
     const made = await copyCourts(s);
@@ -1003,7 +1079,7 @@ describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
       if (id === second) throw new Error("connection lost");
       return real(id);
     });
-    expect((await quietly(() => s.service.undo(OWNER, made.id))).ok).toBe(false);
+    must(await quietly(() => s.service.undo(OWNER, made.id)));
     expect([s.service.list(OWNER), s.registry.listOwned(OWNER).length]).toEqual([[], 2]);
     remove.mockRestore();
     const next = process(s);
@@ -1123,7 +1199,7 @@ describe.skipIf(!enabled)("closed to everybody until it is switched on, and then
         return (await listingsDocument({ dt: s.dt, registry: s.registry, key, address: "https://here.example", name: "Here", assistants: true, operatorsOnly: true, now: Date.now })).listings.length === 1;
       },
     ],
-    ["the times an assistant is given", async (s: ReturnType<typeof site>, id: string) => (await s.direct.free(id, new Date(at(0, 0)).toISOString().slice(0, 10))).ok],
+    ["the times an assistant is given", async (s: ReturnType<typeof site>, id: string) => (await s.direct.free(anna.account, id, new Date(at(0, 0)).toISOString().slice(0, 10))).ok],
     ["an assistant's hold", async (s: ReturnType<typeof site>, id: string) => (await s.direct.hold(anna, { calendarId: id, names: [], start: at(0, 13), agreedCents: null })).ok],
   ])("%s", async (_name, isThere) => {
     const s = site();
@@ -1142,7 +1218,9 @@ describe.skipIf(!enabled)("closed to everybody until it is switched on, and then
     const tables = resourceIdsOf(the(s.registry.get(the(made.calendars[0]).id))).slice(1);
     expect(tables).toHaveLength(2);
     const both = () => holdTogether(s.booking, tables, at(0, 13), at(0, 14), anna.account);
-    expect(refusal(await both())).toBe(NOT_OPEN_YET);
+    expect(refusal(await both())).toBe(GONE.error);
+    // Nor what its tables are called.
+    expect(refusal(await s.direct.hold(anna, { calendarId: the(made.calendars[0]).id, names: ["Room 9"], start: at(0, 13), agreedCents: null }))).not.toContain("Room 9");
     expect(Object.values(await s.dt.holds.getMany(tables)).flat()).toEqual([]);
     await s.agree(made.id, NOTHING_CHANGED);
     must(await both());

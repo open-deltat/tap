@@ -25,8 +25,11 @@ export function readStrictly<T>(path: string, schema: z.ZodType<T>, row: unknown
   return parsed.data;
 }
 
-/** `read` gets every row. It leaves out what it cannot read, or throws where the store must not go on without it. */
-export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readonly Entry[]) => Map<string, V>): SharedRows<V> {
+/**
+ * `read` gets every row. It leaves out what it cannot read, or throws where the store must not go on
+ * without it. `atRest` is how one is written down, where that is not the same.
+ */
+export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readonly Entry[]) => Map<string, V>, atRest: (row: V) => unknown = (row) => row): SharedRows<V> {
   const table = openTable(path, file);
   const last: { rows: Map<string, V>; stamp: number | null } = { rows: new Map(), stamp: null };
   const current = () => {
@@ -49,7 +52,7 @@ export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readon
       if (put.length + remove.length === 0) return;
       current();
       const alone = (last.stamp ?? 0) + 1;
-      table.change(put, remove);
+      table.change(put.map(([id, row]) => [id, atRest(row)]), remove);
       // Nobody else changed anything meanwhile, so there is nothing to read again.
       if (table.stamp() === alone) last.stamp = alone;
       remember(put, remove);

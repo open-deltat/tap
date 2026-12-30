@@ -2,6 +2,7 @@ import { hashManageKey, mintManageKey, verifyManageKey } from "./manage-key";
 import { requireDisplayText } from "./display-text";
 import type { WeekHours } from "../examples/builder/schedule";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
+import type { Entry } from "./database";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
@@ -220,6 +221,19 @@ function isStoredRecord(value: unknown): value is StoredRecord {
   );
 }
 
+/**
+ * On the disk, the hours of one that is not open yet have another name. A version from before imports
+ * ignores `notOpenYet`, and would write open hours for any calendar that has some: put back on such a
+ * version, the site keeps these closed.
+ */
+type AtRest = StoredRecord & { readonly weekOnceOpen?: WeekHours };
+const atRest = (record: StoredRecord): AtRest => {
+  if (readNotOpenYet(record.notOpenYet) === null) return record;
+  const { week, ...others } = record;
+  return { ...others, weekOnceOpen: week };
+};
+const fromRest = ({ weekOnceOpen, ...record }: AtRest): StoredRecord => (weekOnceOpen ? { ...record, week: record.week ?? weekOnceOpen } : record);
+
 export const publicBookablesFile = listFile("records", "id");
 
 function readRecords(rows: readonly unknown[], canonicalOwner: (owner: string) => string): Map<string, StoredRecord> {
@@ -229,6 +243,7 @@ function readRecords(rows: readonly unknown[], canonicalOwner: (owner: string) =
   return new Map(
     rows
       .filter(isStoredRecord)
+      .map(fromRest)
       .map((r) => {
         const floor = readFloorPlan(r.floor) ?? undefined;
         if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
@@ -294,10 +309,11 @@ export function openBookableRegistry(
   }
 ): BookableRegistry {
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
-  const shared = sharedRows(path, publicBookablesFile, (rows) => {
+  const read = (rows: readonly Entry[]) => {
     dropIndexes();
     return readRecords(rows.map(([, row]) => row), opts?.canonicalOwner ?? ((owner) => owner));
-  });
+  };
+  const shared = sharedRows(path, publicBookablesFile, read, atRest);
   const records = {
     get: (id: string) => shared.now().get(id),
     has: (id: string) => shared.now().has(id),

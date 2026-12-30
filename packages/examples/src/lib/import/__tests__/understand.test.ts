@@ -53,9 +53,22 @@ describe("one calendar or several", () => {
     expect([summary.by, summary.as, summary.parts.map((p) => p.name)]).toEqual(["room", "calendars", ["Court 1", "Court 2"]]);
   });
 
-  test("somebody's calendars for work and for home stay one, so that each blocks the other", async () => {
-    const { summary } = await ready(calendar([...weeks([9], () => label("calendar", "Work"), "w"), ...weeks([18], () => label("calendar", "Home"), "h")]));
-    expect([summary.by, summary.ways]).toEqual([null, [{ by: "calendar", parts: 2, without: 0 }]]);
+  test.each([["calendar", "Work", "Home"], ["room", "Raum Elbe", "Raum Spree"]] as const)("whether two of a %s that never overlap can be booked by themselves is asked, and either answer is used", async (by, one, other) => {
+    const reading = calendar([...weeks([9], () => label(by, one), "w"), ...weeks([18], () => label(by, other), "h")]);
+    expect(await understand(reading, {}, ABOUT)).toMatchObject({ ok: true, value: { state: "asks", asks: [{ ask: "split", ways: [{ by, names: [one, other].sort() }] }] } });
+    expect((await ready(reading, { splitBy: null })).summary).toMatchObject({ by: null, ways: [{ by, parts: 2, without: 0 }] });
+    expect((await ready(reading, { splitBy: by })).summary).toMatchObject({ by, overlaps: { count: 0 } });
+  });
+
+  test("a booking that names no room gets one that is free, or the one its owner picks", async () => {
+    const reading = calendar([...weeks([9], () => label("room", "Court 1"), "a"), ...weeks([11], () => label("room", "Court 2"), "b"), entry("n", MONDAY + 9 * HOUR), ...[0, 1].map((w) => entry("s", MONDAY + (w * 7 * 24 + 15) * HOUR, 1, { series: true }))]);
+    const { summary, layout } = await ready(reading, { splitBy: "room" });
+    expect(summary.withoutPart.lines.map((l) => [l.goesTo, l.note])).toEqual([["Court 2", null], ["Court 1", "the first of 2 dates"]]);
+    expect(layout.guessed).toHaveLength(3);
+    const [, weekly] = summary.withoutPart.lines;
+    const picked = await ready(reading, { splitBy: "room", roomFor: { [weekly?.id ?? ""]: "Court 2" } });
+    expect(picked.summary.withoutPart.lines.map((l) => l.goesTo)).toEqual(["Court 2", "Court 2"]);
+    expect(picked.layout.guessed).toHaveLength(1);
   });
 
   test("where only two bookings name a room, it is one calendar, and how many name none is said", async () => {
@@ -127,6 +140,22 @@ describe("one booking of several rooms", () => {
   ])("%s is offered as the courts it names, and is no court of its own", (cell, offer) => {
     expect(told(cell).unclear.map((u) => [u.cell, u.offers[0]])).toEqual([[cell, offer]]);
     expect(told(cell, { [cell]: offer }).entries.at(-1)?.labels.room).toEqual(offer);
+  });
+
+  test.each(["1+2", "1, 2", "1/2", "1 & 2", "1 and 2", "1;2", "C1, C2", "Ct 1 + Ct 2"])("%s is offered as Court 1 and Court 2, wherever it stands", (cell) => {
+    for (const kind of ["room", "place"] as const) {
+      const cells = ["Court 1", "Court 2", "Court 3", cell].map((c) => entry(c, MONDAY, 1, label(kind, c)));
+      expect(tellRooms(cells, kind, { together: {} }).unclear).toEqual([{ cell, offers: [["Court 1", "Court 2"]] }]);
+    }
+  });
+
+  test("a list of things that are named nowhere else is asked about too, and an address is not", () => {
+    const asked = (cell: string, kind: "room" | "place" | "staff" | "calendar") => tellRooms(["Studio", cell].map((c) => entry(c, MONDAY, 1, label(kind, c))), kind, { together: {} }).unclear.map((u) => u.offers);
+    expect(asked("Meeting room, 2nd floor", "room")).toEqual([[["Meeting room", "2nd floor"]]]);
+    expect(asked("Gym + Pool", "place")).toEqual([[["Gym", "Pool"]]]);
+    expect(asked("Anna & Ben", "staff")).toEqual([[["Anna", "Ben"]]]);
+    for (const [cell, kind] of [["Hauptstr. 12, Berlin", "place"], ["https://meet.example/a/1", "place"], ["Muster, Anna", "staff"], ["Work & family", "calendar"]] as const) expect(asked(cell, kind)).toEqual([]);
+    expect(tellRooms([entry("x", MONDAY, 1, label("room", "Gym + Pool"))], "room", { together: {} }).unclear).toEqual([]);
   });
 
   test.each(["egal", "any", "TBC", "-", "wer frei ist"])("%s names no room, which is asked as well", (cell) => {

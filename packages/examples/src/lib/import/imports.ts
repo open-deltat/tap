@@ -59,6 +59,8 @@ const ImportRecord = z.object({
       line: Line.nullable(),
     })
   ),
+  /** The bookings that name no room and got one that was free (`keyOf`), for the owner to see again before they open. */
+  guessed: z.array(z.string()),
   /** Whether what its entries say is deleted already, because nobody switched over. */
   textDeleted: z.boolean(),
 });
@@ -75,18 +77,25 @@ export interface Imports {
 export const importsFile = listFile("rows", "id", { strict: ImportRecord });
 
 const DELETED = "Text deleted";
+const WHY_DELETED = "was left out by your assistant, and its reason is deleted";
 
 /** The record without what those of its entries say that `isMeant` picks. How many there are stays, and the owner is asked to say that number. */
 function withoutText(record: ImportRecord, isMeant: (text: string) => boolean): { readonly record: ImportRecord; readonly deleted: number } {
   const count = { deleted: 0 };
-  const cleaned = <L extends z.infer<typeof Line>>(line: L, row?: UnsureLine["row"]): L => {
-    if (![line.what, line.in, line.note].some((text) => text !== null && isMeant(text))) return line;
+  const cleaned = <L extends z.infer<typeof Line>>(line: L, more: readonly string[] = []): L => {
+    if (![line.what, line.in, line.note, ...more].some((text) => text !== null && isMeant(text))) return line;
     count.deleted += 1;
-    return { ...line, what: row === undefined ? DELETED : `Row ${row}: text deleted`, in: null, note: null };
+    return { ...line, what: DELETED, in: null, note: null };
+  };
+  /** A row of a table has its reason in an assistant's words, and those can name somebody. All other reasons are ours. */
+  const cleanedUnsure = (line: UnsureLine): UnsureLine => {
+    if (line.row === undefined) return cleaned(line);
+    const without = cleaned(line, [line.reason]);
+    return without === line ? line : { ...without, what: `Row ${line.row}: text deleted`, reason: WHY_DELETED };
   };
   const cleanedRecord = {
     ...record,
-    unsure: record.unsure.map((line) => cleaned(line, line.row)),
+    unsure: record.unsure.map(cleanedUnsure),
     free: record.free.map((f) => (f.line === null ? f : { ...f, line: cleaned(f.line) })),
     // Also in `unsure`, and counted there.
     notInTable: record.notInTable?.split("\n").map((line) => (line.trim() !== "" && isMeant(line) ? DELETED : line)).join("\n"),

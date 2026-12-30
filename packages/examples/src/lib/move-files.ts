@@ -1,7 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { z } from "zod";
 import { databasePath, findDatabase, isBuilding, openDatabase, type Database, type Entry } from "./database";
+import { writeJsonFile } from "./json-file";
+import { deleteLeftBehind, temporaryName } from "./temporary-name";
 
 /**
  * Bringing over what the stores kept in one JSON file each, before there was a database.
@@ -59,8 +61,9 @@ export const listFile = (list: string, id: string, { by, strict }: { by?: readon
 /** How long an older version may go on beside this one after the move. */
 export const OVERLAP_MS = 3_600_000;
 
-const NOTE_START ="This moved to tap.sqlite";
-const NOTE = `${NOTE_START}, in the same folder. The file as it was is in the folder before-sqlite.
+const KEPT_IN = "before-sqlite";
+const NOTE_START = "This moved to tap.sqlite";
+const NOTE = `${NOTE_START}, in the same folder. The file as it was is in the folder ${KEPT_IN}.
 An older version of the site cannot read tap.sqlite and does not start.
 How to go back to one: https://delt.at/docs/self-host#going-back-to-an-older-version
 `;
@@ -73,22 +76,43 @@ const read = ({ path, file }: Store, from = path): Entry[] => file.rowsOf(JSON.p
 /** Whether there is a file of an older version, and not our note. */
 export function isOldFile(path: string): boolean {
   const there = statSync(path, { throwIfNoEntry: false });
-  return there !== undefined && !(there.size < 4_096 && readFileSync(path, "utf-8").startsWith(NOTE_START));
-}
-
-function leaveNote(path: string): void {
+  if (!there || there.size > 4_096) return there !== undefined;
   try {
-    writeFileSync(path, NOTE, { flag: "wx" });
+    return !readFileSync(path, "utf-8").startsWith(NOTE_START);
   } catch (err) {
-    // A note is there, or the older version has just written its file again.
-    if (!existsSync(path)) throw err;
+    if (existsSync(path)) throw err;
+    return false;
   }
 }
 
+/** Whether `read` fails on an old file that is still there: another process that starts may be moving it. */
+export function isDamaged(path: string, read: () => unknown): boolean {
+  if (!isOldFile(path)) return false;
+  try {
+    read();
+    return false;
+  } catch {
+    return isOldFile(path);
+  }
+}
+
+/** All of it at once and never over another file: an empty one would look like an old file that is damaged. */
+function leaveNote(path: string): void {
+  if (existsSync(path)) return;
+  const whole = temporaryName(path);
+  writeFileSync(whole, NOTE);
+  try {
+    linkSync(whole, path);
+  } catch (err) {
+    // Another process has left one, or the older version has just written its file again.
+    if (!existsSync(path)) throw err;
+  }
+  rmSync(whole);
+}
+
 function placesOf(path: string) {
-  const folder = join(dirname(path), "before-sqlite");
-  const kept = join(folder, basename(path));
-  return { folder, kept, moving: `${kept}.moving`, arriving: `${kept}.arriving`, late: `${kept}.late` };
+  const kept = join(dirname(path), KEPT_IN, basename(path));
+  return { kept,moving: `${kept}.moving`, arriving: `${kept}.arriving`, late: `${kept}.late` };
 }
 
 /** Another process that starts at the same moment may have done it. */
@@ -108,11 +132,11 @@ function takeAway(path: string, to: string): void {
 
 function bringOver(database: Database, store: Store): void {
   const { path, file } = store;
-  const { kept, moving } = placesOf(path);
+  const { kept, late, moving } = placesOf(path);
   if (!existsSync(moving)) {
     if (isOldFile(path)) {
       // From a move whose database is gone. This file is newer.
-      if (existsSync(kept)) renameSync(kept, `${kept}.${Math.trunc(statSync(kept).mtimeMs)}`);
+      for (const old of [kept, late]) if (existsSync(old)) renameSync(old, `${old}.${Math.trunc(statSync(old).mtimeMs)}`);
       takeAway(path, moving);
     } else if (existsSync(path) || existsSync(kept)) {
       // Our note comes after the database, so without it this was not cut off: the database is lost.
@@ -155,15 +179,7 @@ export function bringOverLate(store: Store): void {
 
 /** Bring over the files of these stores, those that are not in the database yet. Nothing is touched when one of them cannot be read. */
 export function moveFiles(stores: readonly Store[]): void {
-  const damaged = stores.filter((store) => {
-    if (!isOldFile(store.path)) return false;
-    try {
-      read(store);
-      return false;
-    } catch {
-      return true;
-    }
-  });
+  const damaged = stores.filter((store) => isDamaged(store.path, () => read(store)));
   const inTheWay = damaged.filter(({ file }) => !file.mayBeLost).map(({ path }) => path);
   if (inTheWay.length > 0) {
     throw new Error(`Not starting, because these files cannot be read: ${inTheWay.join(", ")}. Restore them from a backup, or move them away to start without what was in them.`);
@@ -179,9 +195,40 @@ export function moveFiles(stores: readonly Store[]): void {
       const { moving, kept } = placesOf(store.path);
       if (existsSync(moving)) renameIfThere(moving, kept);
       leaveNote(store.path);
+      deleteLeftBehind(store.path);
       bringOverLate(store);
     }
   }
+}
+
+/**
+ * Write everything back into the files that an older version reads, and put the database aside. Returns
+ * where it is now. Stopped before the end, it can be run again, and no older version starts before that:
+ * the files it has not come to are still notes.
+ */
+export function moveBack(stores: readonly Store[]): string[] {
+  return [...Map.groupBy(stores, ({ path }) => dirname(path))].flatMap(([folder, here]) => {
+    const database = findDatabase(folder);
+    if (!database) return [];
+    const aside = join(folder, `sqlite-until-${new Date().toISOString().replaceAll(":", "")}`);
+    // The database first. Without the file beside it that has the last changes, it would be one from a while ago.
+    const parts = ["", "-wal", "-shm"].map((part) => `${databasePath(folder)}${part}`);
+    try {
+      // A site that is still running waits, and then cannot write any more. Nothing it confirms is lost.
+      database.inOneGo(() => {
+        for (const { path, file } of here) {
+          if (database.has(storeName(path))) writeJsonFile(path, file.fileOf(database.all(storeName(path))));
+        }
+        mkdirSync(aside);
+        parts.forEach((part) => renameIfThere(part, join(aside, basename(part))));
+      });
+    } catch (err) {
+      // On a Mac, SQLite says at the end that its file is gone. That was the point, and there was nothing to write.
+      if (parts.some((part) => existsSync(part))) throw err;
+    }
+    renameIfThere(join(folder, KEPT_IN), join(aside, KEPT_IN));
+    return [aside];
+  });
 }
 
 /** The database this store is in, with its file brought over. Null where there is neither: nothing was ever written. */

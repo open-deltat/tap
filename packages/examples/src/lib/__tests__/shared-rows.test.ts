@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { openBookingDetailsStore, type BookingDetails } from "../booking-details";
 import { openBookableRegistry } from "../public-bookables";
+import { rowsOnDisk } from "./database-fixtures";
 import { BEN, OWNER, tmpPath } from "./meeting-fixtures";
 
 // While a new container takes over from an old one, two processes have the same database open. What two
@@ -30,3 +31,17 @@ test("the same for who booked", async () => {
   expect((await newer.forCalendar("c1")).map((d) => d.bookingId).sort()).toEqual(["b1", "b2", "b3"]);
 });
 
+test("a calendar that is not open yet has no hours on the disk: a version from before imports would open it", () => {
+  const path = tmpPath(`registry_${crypto.randomUUID()}`);
+  const week = { 1: [{ start: "09:00", end: "17:00" }] };
+  const registry = openBookableRegistry(path);
+  registry.register({ ...calendar("c1", OWNER), week, notOpenYet: "old calendar" });
+  const [onDisk] = rowsOnDisk(path);
+  expect(onDisk).toMatchObject({ weekOnceOpen: week });
+  expect(onDisk).not.toHaveProperty("week");
+  expect([registry, openBookableRegistry(path)].map((r) => r.get("c1")?.week)).toEqual([week, week]);
+  registry.updateOwned("c1", OWNER, { notOpenYet: null });
+  expect(rowsOnDisk(path)).toMatchObject([{ week }]);
+  expect(rowsOnDisk(path)[0]).not.toHaveProperty("weekOnceOpen");
+  expect(openBookableRegistry(path).get("c1")).toMatchObject({ week, notOpenYet: null });
+});

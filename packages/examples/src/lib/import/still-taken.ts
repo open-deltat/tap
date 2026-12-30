@@ -3,7 +3,7 @@ import type { BookingDetailsStore } from "../booking-details";
 import { createCalendarWrites } from "../calendar-writes";
 import { whileClosing } from "../closing";
 import { resourceIdsOf, type BookableRegistry } from "../public-bookables";
-import { applyChanges, pieceIdOf, readPresent, type Change } from "./copy-bookings";
+import { applyChanges, closeLeftOpen, pieceIdOf, readPresent, type Change } from "./copy-bookings";
 import { createTimeline, lacking, withTurnover, type Span } from "./timeline";
 
 // Two entries of an old calendar can have the same time, and deltat takes one. The other waits for that
@@ -42,6 +42,7 @@ export function createStillTaken({ dt, details, registry, now = Date.now }: Stil
   async function settleOnce(calendarId: string, resourceId: string): Promise<boolean> {
     const [present] = await readPresent({ dt, details, now }, calendarId, [resourceId]);
     if (!present || present.remembered.length === 0) return true;
+    await closeLeftOpen(dt, calendarId);
     const { capacity, turnover, imported, own } = present;
     const timeline = createTimeline<Span>(capacity);
     [...imported, ...own].forEach((span) => timeline.put(withTurnover(span, turnover)));

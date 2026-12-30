@@ -16,7 +16,9 @@ export interface SharedCell {
   readonly offers: readonly (readonly string[])[];
 }
 
-const LISTS = [",", ";", "|", "\n", "&", "+", "/", " and ", " und ", " et ", " y ", " e ", " en "];
+/** Between two things. A comma or a new line also stands inside an address, and between somebody's names. */
+const BETWEEN = [";", "|", "&", "+", "/", " and ", " und ", " et ", " y ", " e ", " en "];
+const LISTS = [",", "\n", ...BETWEEN];
 const DASHES = ["-", "–", "—"];
 const RANGE_WORDS = [" to ", " bis ", " through ", " thru ", " à ", " tot "];
 /** A cell with one of these words is for every room there is. */
@@ -156,6 +158,16 @@ export function alsoTaken(entries: readonly SourceEntry[], by: LabelKind, { toge
   };
 }
 
+/** Whether a cell with things we know nothing of still is a list of them. The name of a whole calendar is not, and neither is a web address. */
+const listsThings = (cell: string, kind: LabelKind): boolean => kind !== "calendar" && !cell.includes("://") && (kind === "room" || splitAt(cell, BETWEEN).length > 1);
+
+/** "C" and "Ct" are short for "Court": some of its letters in their order, from the first. */
+function isShortFor(short: string, long: string): boolean {
+  const [few, all] = [wordsOf(short).join(""), wordsOf(long).join("")];
+  const next = [...few].reduce((at, c) => (at < 0 ? at : all.indexOf(c, at) + 1 || -1), 0);
+  return few !== "" && few.length < all.length && few[0] === all[0] && next > 0;
+}
+
 export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { together, known = [] }: TellOptions): Told {
   const cells = [...new Set(entries.flatMap((e) => e.labels[kind] ?? []))];
   const from = new Set(known.map(sameName));
@@ -186,10 +198,16 @@ export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { to
     const one = counted(part);
     return names.get(sameName(part)) ?? (one ? names.get(sameName(called({ ...one, name: singular(one.name) }))) : undefined);
   };
-  /** The only room this can be: "2" is Court 2, and "Court 4" is "Court 4 (indoor)". Good enough to offer, not to decide. */
+  /** The only room this can be: "2" and "Ct 2" are Court 2, and "Court 4" is "Court 4 (indoor)". Good enough to offer, not to decide. */
   const nearly = (part: string): string | undefined => {
     const words = wordsOf(part);
-    const [found, more] = rooms.filter((r) => sameName(r) !== sameName(part) && (isMark(part) ? counted(r)?.mark === part : words.length > 1 && words.every((w, i) => wordsOf(r)[i] === w)));
+    const one = counted(part);
+    const isLike = (room: string): boolean => {
+      const other = counted(room);
+      if (one && other?.mark === one.mark && (one.name === "" || isShortFor(one.name, other.name))) return true;
+      return words.length > 1 && words.every((w, i) => wordsOf(room)[i] === w);
+    };
+    const [found, more] = rooms.filter((r) => sameName(r) !== sameName(part) && isLike(r));
     return more === undefined ? found : undefined;
   };
   /** What the numbered rooms are called where they stand alone. "Pilates 1" has its s for good. */
@@ -221,9 +239,10 @@ export function tellRooms(entries: readonly SourceEntry[], kind: LabelKind, { to
     }
     if (pieces.length > 1) {
       if (pieces.every(isKnown)) return { rooms: parts, asks: null };
-      if (pieces.some(isKnown)) return ask(parts);
+      if (parts.some(isKnown)) return ask(parts);
       const named = within(cell);
-      return named.length > 0 ? ask(parts, named) : { rooms: [cell], asks: null };
+      if (named.length > 0) return ask(parts, named);
+      return cells.length + known.length > 1 && listsThings(cell, kind) ? ask(parts) : { rooms: [cell], asks: null };
     }
     const dashed = withNames(splitAt(cell, DASHES));
     const named = kind === "calendar" ? [] : within(cell);

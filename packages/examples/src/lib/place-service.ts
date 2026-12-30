@@ -138,6 +138,6 @@ export async function setFloorPlan(
 export async function readPlaceDay(deps: PlaceDeps, id: string, day: string): Promise<PlaceTime[]> {
   const place = deps.registry.get(id);
   const now = (deps.now ?? Date.now)();
-  if (!isPlace(place) || !z.iso.date().safeParse(day).success || Math.abs(Date.parse(day) - now) > MAX_QUERY_WINDOW_MS) return [];
+  if (!isPlace(place) || place.notOpenYet || !z.iso.date().safeParse(day).success || Math.abs(Date.parse(day) - now) > MAX_QUERY_WINDOW_MS) return [];
   return placeDay(deps.dt, place, day, now);
 }

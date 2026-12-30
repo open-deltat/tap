@@ -4,16 +4,23 @@ import type { Difference } from "@open-deltat/examples/lib/import/import-service
 import type { OldRows } from "@open-deltat/examples/lib/import/source";
 import type { Listed } from "@open-deltat/examples/lib/import/understand";
 import { notCopied, sayOldRows } from "@open-deltat/examples/lib/import/unsure";
+import { AnswerEach } from "./answer-each";
 import { CLOSE_HERE, DayField, QuietButton, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
 import { FreeDays } from "./free-days";
 import { Lines } from "./lines";
+import { PickRoom } from "./pick-room";
 import { UnsureEntries } from "./unsure-entries";
 
 const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** What the owner decides about the differences. */
-export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "rooms" | "freeDays" | "until">;
+export type Decided = Pick<Extract<ImportAsk, { do: "look" }>, "gone" | "goneEach" | "roomFor" | "rooms" | "freeDays" | "until">;
+
+const GONE = [
+  { choice: "keep", one: "Keep it taken", all: "Keep all taken" },
+  { choice: "remove", one: "Free it", all: "Free all" },
+] as const;
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -162,22 +169,35 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
         </Part>
       ) : null}
       {d.changed.count > 0 ? (
-        <Part title={`${d.changed.count.toLocaleString("en")} at the same time, with something else said`}>
+        <Part title={`${d.changed.count.toLocaleString("en")} with another name or note`}>
+          <p className={SAYS}>{d.changed.count === 1 ? "Its time is" : "Their times are"} the same as before. What you see here is updated.</p>
           <Lines list={d.changed} />
         </Part>
       ) : null}
       {d.gone.count > 0 ? (
         <Part title={`${d.gone.count.toLocaleString("en")} no longer there`}>
-          <Lines list={d.gone} />
-          <fieldset disabled={busy} className="mt-2">
-            <legend className="sr-only">What happens to them here?</legend>
-            {([["keep", "Keep their time taken"], ["remove", "They are cancelled, so free their time"]] as const).map(([value, says]) => (
-              <label key={value} className={PICK}>
-                <input type="radio" name="gone" checked={decided.gone === value} onChange={() => onDecide({ ...decided, gone: value })} className="size-5 accent-dt-ink" />
-                {says}
-              </label>
-            ))}
+          <p className={SAYS}>{d.gone.count === 1 ? "If it was cancelled or moved, free its time" : "Free the time of each that was cancelled or moved"}. Until you do, nobody can book it here.</p>
+          <fieldset disabled={busy}>
+            <AnswerEach name="gone" lines={d.gone.lines} ways={GONE} answerOf={(l) => decided.goneEach[l.id] ?? decided.gone} onAnswer={(more) => onDecide({ ...decided, goneEach: { ...decided.goneEach, ...more } })} />
           </fieldset>
+        </Part>
+      ) : null}
+      {d.roomless.count > 0 ? (
+        <Part title={`${count(d.roomless.count, "entry", "entries")} of your old calendar ${d.roomless.count === 1 ? "doesn’t" : "don’t"} say where`}>
+          <p className={SAYS}>
+            We put {d.roomless.count === 1 ? "it" : "each"} where it was free, and only there is the time taken. {d.from === "copy" ? "If one belongs elsewhere, leave this as it is, add your old calendar once more as a file, and pick its place." : "If you know better, pick the right place."}
+          </p>
+          {d.from === "copy" ? (
+            <Lines list={d.roomless} />
+          ) : (
+            <fieldset disabled={busy}>
+              <PickRoom
+                lines={d.roomless.lines.map((l) => ({ ...l, goesTo: decided.roomFor[l.id] ?? l.goesTo }))}
+                rooms={d.places}
+                onPick={(id, room) => onDecide({ ...decided, roomFor: { ...decided.roomFor, [id]: room } })}
+              />
+            </fieldset>
+          )}
         </Part>
       ) : null}
       {d.until ? (

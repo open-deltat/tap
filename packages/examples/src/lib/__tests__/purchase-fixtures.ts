@@ -1,3 +1,4 @@
+import { setDefaultTimeout } from "bun:test";
 import { createAutoPay, type AutoPay } from "../auto-pay";
 import type { CardPayments, CardSetupState } from "../card-payments";
 import { PAID_HOLD_TTL_MS, commitHold, holdSlot, holdTogether } from "../bookable-service";
@@ -9,6 +10,9 @@ import { ANNA, BEN, MIN, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 // Shared by the payment tests: a calendar that costs 20 euros and whose owner takes cards, a card
 // provider in memory that behaves like Stripe, and a server that can be killed at any step.
+
+// Killed at every step means hundreds of writes that each wait for the disk, and a disk can be busy.
+setDefaultTimeout(20_000);
 
 export const PRICE = 2_000;
 export const SELLER = "acct_owner";

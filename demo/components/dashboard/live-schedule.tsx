@@ -98,8 +98,11 @@ export function LiveSchedule({
   initialHolds,
   initialClosed,
   mailOn,
+  open,
 }: {
   calendarId: string;
+  /** People can book. Before that nobody but its owner changes anything, and the bridge doesn't serve it. */
+  open: boolean;
   timezone: string;
   week: WeekHours;
   initialBookings: LiveBooking[];
@@ -225,7 +228,7 @@ export function LiveSchedule({
   };
 
   // Owned calendars live in the public tenant; tell the bridge so it LISTENs on the right one.
-  const { status } = useWebSocket({ type: "subscribe", resourceId: calendarId, database: "public", onChange: reread });
+  const { status } = useWebSocket(open ? { type: "subscribe", resourceId: calendarId, database: "public", onChange: reread } : null);
   const badge = STATUS[status];
 
   // Connecting (on mount, back from another tab, after a reconnect) means changes may have been
@@ -305,10 +308,12 @@ export function LiveSchedule({
         </div>
         <div className="flex items-center gap-2">
           <DayOrMonth mode={mode} onChoose={chooseMode} />
-          <Badge variant={badge.variant} className="gap-1.5">
-            <Radio className="size-3" />
-            {badge.label}
-          </Badge>
+          {open ? (
+            <Badge variant={badge.variant} className="gap-1.5">
+              <Radio className="size-3" />
+              {badge.label}
+            </Badge>
+          ) : null}
         </div>
       </div>
 

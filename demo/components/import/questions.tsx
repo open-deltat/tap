@@ -8,6 +8,8 @@ import { ZoneSelect } from "./zone-select";
 
 const listOf = new Intl.ListFormat("en", { type: "conjunction" });
 
+const MOST_NAMED = 8;
+
 const Question = ({ children }: { children: ReactNode }) => <legend className="float-left mb-3 w-full text-[15px] font-medium text-dt-ink [overflow-wrap:anywhere]">{children}</legend>;
 
 /** What the old calendar leaves open and nobody but its owner knows. */
@@ -31,6 +33,7 @@ export function Questions({
   const [zones, setZones] = useState<Readonly<Record<string, string>>>({});
   const [together, setTogether] = useState<NonNullable<Choices["together"]>>({});
   const [freeDays, setFreeDays] = useState<NonNullable<Choices["freeDays"]>>(choices.freeDays ?? {});
+  const [splitBy, setSplitBy] = useState<Choices["splitBy"]>(undefined);
   const [missing, setMissing] = useState(false);
 
   const isAnswered = (a: Ask): boolean => {
@@ -39,6 +42,8 @@ export function Questions({
         return true;
       case "zone":
         return zone !== null;
+      case "split":
+        return splitBy !== undefined;
       case "zones":
         return a.names.every((name) => zones[name] !== undefined);
       case "free_days":
@@ -56,6 +61,7 @@ export function Questions({
     onAnswer({
       ...choices,
       ...(zone !== null && { zone }),
+      ...(splitBy !== undefined && { splitBy }),
       ...(tooMany && { until: until ?? tooMany.latest.date }),
       zones: { ...choices.zones, ...zones },
       together: { ...choices.together, ...together },
@@ -85,6 +91,22 @@ export function Questions({
                   <ZoneSelect label={name} value={zones[name] ?? null} onChange={(z) => setZones({ ...zones, [name]: z })} />
                 </label>
               ))}
+            </div>
+          </>
+        );
+      case "split":
+        return (
+          <>
+            <Question>Can these be booked at the same time?</Question>
+            <div className="clear-both flex flex-col gap-1">
+              {a.ways.map(({ by, names }) => (
+                <Choice key={by} name="split" checked={splitBy === by} onPick={() => setSplitBy(by)}>
+                  Yes, each by itself: {listOf.format(names.length > MOST_NAMED ? [...names.slice(0, MOST_NAMED), `${names.length - MOST_NAMED} more`] : names)}
+                </Choice>
+              ))}
+              <Choice name="split" checked={splitBy === null} onPick={() => setSplitBy(null)}>
+                No, it is all the time of one person or one thing, so a booking in one takes the others too
+              </Choice>
             </div>
           </>
         );

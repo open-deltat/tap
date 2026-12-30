@@ -20,7 +20,7 @@ interface Compared {
   readonly with: Decided;
 }
 
-const AS_FOUND: Decided = { gone: "keep", rooms: {}, freeDays: {}, until: null };
+const AS_FOUND: Decided = { gone: "keep", goneEach: {}, roomFor: {}, rooms: {}, freeDays: {}, until: null };
 const CLOSED = "flex flex-col gap-4 rounded-3xl border border-dt-line bg-dt-surface px-5 py-5 shadow-dt-surface sm:px-6";
 
 // Moving from the old calendar to this one: compare the two, show the owner what is different, and
@@ -35,7 +35,8 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   /** The differences whose uncopied entries the owner has said yes to. */
   const [accepted, setAccepted] = useState<string | null>(null);
   const free = compared ? notBlocked(compared.difference.unsure.lines, compared.difference.free) : 0;
-  const all = view.calendars.length > 1 ? `all ${view.calendars.length} calendars` : null;
+  const many = view.calendars.length;
+  const all = many === 1 ? null : many === 2 ? "both calendars" : `all ${many} calendars`;
   const readAt = view.readAtSays;
   const isUndecided = compared !== null && compared.with !== decided;
 
@@ -122,7 +123,7 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
   }
 
   return (
-    <section className={view.open ? "flex flex-col gap-3" : CLOSED}>
+    <section id="switch-over" className={view.open ? "flex flex-col gap-3" : CLOSED}>
       {view.open ? (
         <p className="text-sm text-dt-ink-2">This came from another calendar, last read on {readAt}. If more was booked there, add a newer file. Nothing is ever there twice.</p>
       ) : (

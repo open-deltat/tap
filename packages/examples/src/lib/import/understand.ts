@@ -4,13 +4,13 @@ import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../f
 import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
 import { notPlaced } from "./audit";
-import { placesOf } from "./copy-bookings";
+import { entryIdOf, keyOf, placesOf } from "./copy-bookings";
 import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
-import { MAX_PARTS, NOTHING_KNOWN, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
+import { MAX_PARTS, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
 import type { SourceReading } from "./read-source";
 import { alsoTaken, sameName, tellRooms, type SharedCell } from "./rooms";
 import { LABEL_KINDS, Temporal, isPlace, leftOutBecause, nameOf, sayDay, sayWhen, type FreeEntry, type LabelKind, type Mention, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure } from "./source";
-import { placeEntries } from "./timeline";
+import { placeEntries, type Span } from "./timeline";
 import type { FreeLine, UnsureLine } from "./unsure";
 
 // From what the old calendar says to what would be made here, with every guess in the open. The page
@@ -37,6 +37,8 @@ export const ChoicesSchema = z.strictObject({
   splitBy: z.enum(LABEL_KINDS).nullable().optional(),
   /** Whether a cell such as "Courts 1-3" is one room of that name, no particular one, or which rooms it is. */
   together: z.record(z.string().max(500), z.union([z.enum(["one", "any"]), z.array(z.string().min(1).max(200)).min(1).max(MAX_PARTS)])).optional(),
+  /** The room for an entry that names none, by the entry's id. Without it, it gets one that is free. */
+  roomFor: z.record(z.string().max(64), z.string().max(200)).optional(),
   /** The last day that repeating bookings are copied for. Single ones are copied however far ahead they are. */
   until: z.iso.date().optional(),
   as: z.enum(["calendars", "tables"]).optional(),
@@ -64,6 +66,8 @@ export interface Layout {
   readonly writes: number;
   /** The last day that repeating bookings are in it for. */
   readonly until: string;
+  /** Bookings that name no room and whose owner picked none (`keyOf`). */
+  readonly guessed: readonly string[];
 }
 
 /** One entry of the old calendar, for its owner's eyes. */
@@ -94,6 +98,26 @@ export function listed(lines: readonly Line[]): Listed {
   });
   return { count: same.length, lines: same };
 }
+
+/** An entry that names no room, and where it was put. A repeating one is one line, because it has one answer. */
+export interface RoomlessLine extends Line {
+  readonly id: string;
+  /** The room it is in here. Null where its dates are in several. */
+  readonly goesTo: string | null;
+}
+export interface Roomless extends Span {
+  readonly id: string;
+  readonly what: string;
+  readonly goesTo: string;
+  /** What that room is called here. */
+  readonly in: string;
+}
+export const roomlessLines = (all: readonly Roomless[], zone: string): RoomlessLine[] =>
+  [...Map.groupBy([...all].sort((a, b) => a.start - b.start), (r) => r.id)].flatMap(([id, dates]): RoomlessLine[] => {
+    const [first] = dates;
+    const rooms = new Map(dates.map((d) => [d.goesTo, d.in]));
+    return first ? [{ id, when: sayWhen({ ...first, wholeDay: false }, zone), what: first.what, in: [...rooms.values()].join(", "), note: dates.length > 1 ? `the first of ${dates.length} dates` : null, goesTo: rooms.size === 1 ? first.goesTo : null }] : [];
+  });
 
 interface Placed {
   readonly entry: SourceEntry;
@@ -181,11 +205,12 @@ export interface Summary {
   readonly most: number;
   readonly by: LabelKind | null;
   readonly as: Layout["as"];
-  readonly parts: readonly { readonly name: string; readonly bookings: number }[];
+  /** `label` is what the old calendar calls it. */
+  readonly parts: readonly { readonly label: string | null; readonly name: string; readonly bookings: number }[];
   /** Every way to tell rooms apart that this file offers, and how many bookings don't say which one they are for. */
   readonly ways: readonly { readonly by: LabelKind; readonly parts: number; readonly without: number }[];
-  /** Bookings that don't say which room they are for, and got one that is free. */
-  readonly withoutPart: Listed;
+  /** Bookings that don't say which room they are for, and got one that is free or that their owner picked. */
+  readonly withoutPart: Listed<RoomlessLine>;
   readonly bookings: number;
   readonly first: string | null;
   readonly last: string | null;
@@ -216,6 +241,8 @@ export type Ask =
   | { readonly ask: "zones"; readonly names: readonly string[] }
   /** People could book on these days, and only their owner knows whether that is right. */
   | { readonly ask: "free_days"; readonly days: readonly FreeLine[] }
+  /** Rooms or calendars that nothing in the file shows to be booked at the same time. As one, each blocks the others; apart, somebody's own time can be sold twice. */
+  | { readonly ask: "split"; readonly ways: readonly { readonly by: LabelKind; readonly names: readonly string[] }[] }
   | { readonly ask: "rooms"; readonly by: LabelKind; readonly cells: readonly SharedCell[] }
   /** What entries say beside the calendar they are in, and could be other calendars that come over as well. */
   | { readonly ask: "other_rooms"; readonly by: LabelKind; readonly cells: readonly SharedCell[] }
@@ -287,7 +314,8 @@ export async function understand(reading: SourceReading, choices: Choices, about
   };
   if (next.length > MAX_BOOKINGS) return askUntil(next.length, `That is ${next.length.toLocaleString("en")} bookings still to come. ${most} is the most one account can bring over.`);
 
-  const { possible, guess } = guessSplit(read, (kind) => tell(kind).entries, isTable);
+  const { possible, guess, unsure: ways } = guessSplit(read, (kind) => tell(kind).entries, isTable);
+  if (choices.splitBy === undefined && ways.length > 0) return { ok: true, value: { state: "asks", asks: [{ ask: "split", ways: ways.map((w) => ({ by: w.by, names: w.parts.map((p) => p.name) })) }] } };
   const by = choices.splitBy === undefined ? (guess?.by ?? null) : choices.splitBy;
   // Without rooms told apart, one that takes two of them still takes two places where several fit.
   const told = tell(by ?? "room");
@@ -307,7 +335,8 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const capacity = as === "tables" ? 1 : (choices.capacity ?? 1);
 
   const names = split ? publicNames(split.parts.map((p) => p.name), as === "tables" ? MAX_ITEM_NAME_LENGTH : MAX_BOOKABLE_NAME_LENGTH) : [];
-  const shared: Part[] = split ? await shareOut(split, capacity, NOTHING_KNOWN) : [{ name: "", entries }];
+  const picked = (entry: SourceEntry): string | undefined => choices.roomFor?.[entryIdOf(entry)];
+  const shared: Part[] = split ? await shareOut(split, capacity, { takenOn: () => [], givenBefore: picked }) : [{ name: "", entries }];
   const [name = FALLBACK_NAME] = publicNames([choices.name?.trim() || reading.name || FALLBACK_NAME], MAX_BOOKABLE_NAME_LENGTH);
   const parts = shared.map((part, i) => ({ label: split ? part.name : null, name: names[i] ?? name, entries: ahead(part.entries, about.now) }));
 
@@ -323,8 +352,11 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const hours = choices.week ? { week: choices.week, from: "you" as const } : guessHours(entries, zone);
   const slotMinutes = choices.slotMinutes ?? guessSlotMinutes(entries);
   const [first, last] = [next.reduce<SourceEntry | null>((a, b) => (a && a.start <= b.start ? a : b), null), next.reduce<SourceEntry | null>((a, b) => (a && a.start >= b.start ? a : b), null)];
-  const nameless = new Set(split?.without);
-  const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until };
+  const nameless = new Set(split?.without.filter((e) => !e.wholeDay));
+  const roomless = parts.flatMap((p) => p.entries.filter((e) => nameless.has(e)).map((entry) => ({ entry, name: p.name, label: p.label ?? p.name })));
+  const guessed = roomless.filter(({ entry, label }) => picked(entry) !== label).map(({ entry }) => keyOf(entry));
+  const withoutPart = roomlessLines(roomless.map(({ entry, name: room, label }) => ({ ...takenBy(entry), id: entryIdOf(entry), goesTo: label, in: room })), zone);
+  const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until, guessed };
   const summary: Summary = {
     kind: reading.kind,
     name,
@@ -337,14 +369,9 @@ export async function understand(reading: SourceReading, choices: Choices, about
     most: Math.max(...(split?.parts ?? [{ entries }]).map((p) => together(p.entries).most)),
     by,
     as,
-    parts: parts.map((p) => ({ name: p.name, bookings: p.entries.length })),
+    parts: parts.map((p) => ({ label: p.label, name: p.name, bookings: p.entries.length })),
     ways: possible.map((s) => ({ by: s.by, parts: s.parts.length, without: ahead(s.without, about.now).length })),
-    withoutPart: listed(
-      parts
-        .flatMap((p) => p.entries.filter((e) => nameless.has(e) && !e.wholeDay).map((entry) => ({ entry, in: p.name })))
-        .sort(byTime)
-        .map((x) => entryLine(x.entry, zone, { in: x.in }))
-    ),
+    withoutPart: { count: withoutPart.length, lines: withoutPart },
     bookings: next.length,
     first: first && sayWhen(first, zone),
     last: last && sayWhen(last, zone),

@@ -56,13 +56,26 @@ function sqliteOfBun(): typeof import("bun:sqlite") {
   return found as typeof import("bun:sqlite");
 }
 
+/** SQLite does not wait here by itself when another process is making the same database. */
+function turnOnWal(sqlite: Sqlite): void {
+  const until = Date.now() + WAIT_MS;
+  for (;;) {
+    try {
+      return void sqlite.run("PRAGMA journal_mode = WAL");
+    } catch (err) {
+      if (!(err instanceof Error && "code" in err && err.code === "SQLITE_BUSY") || Date.now() > until) throw err;
+      Bun.sleepSync(10);
+    }
+  }
+}
+
 function open(file: string): Database {
   // Made here, because SQLite would make one that everybody on the computer can read.
   closeSync(openSync(file, "a", 0o600));
   const { ino } = statSync(file);
   const sqlite: Sqlite = new (sqliteOfBun().Database)(file);
   sqlite.run(`PRAGMA busy_timeout = ${WAIT_MS}`);
-  sqlite.run("PRAGMA journal_mode = WAL");
+  turnOnWal(sqlite);
   sqlite.run("PRAGMA synchronous = FULL");
   sqlite.run("PRAGMA secure_delete = ON");
   /** How often each store was changed here. SQLite counts only what other connections change. */
@@ -70,10 +83,18 @@ function open(file: string): Database {
 
   const field = (name: string) => `row ->> '$.${name}'`;
   const entries = (sql: string, ...values: string[]): Entry[] => sqlite.query<{ id: string; row: string }, string[]>(sql).all(...values).map(({ id, row }) => [id, JSON.parse(row)]);
-  /** Written into a file that is not at its place any more, a booking would be gone with the next start. */
-  const mustBeThere = () => {
-    if (statSync(file, { throwIfNoEntry: false })?.ino !== ino) throw new Error(`${file} was removed or replaced while the site was running. Restart the site.`);
-  };
+  /**
+   * Other processes wait. Written into a file that is not at its place any more, a booking would be gone
+   * with the next start, so that is asked once nobody else can write: demo/scripts/back-to-files.ts takes
+   * the file away in such a moment.
+   */
+  const alone = <T>(work: () => T): T =>
+    sqlite
+      .transaction(() => {
+        if (statSync(file, { throwIfNoEntry: false })?.ino !== ino) throw new Error(`${file} was removed or replaced while the site was running. Restart the site.`);
+        return work();
+      })
+      .immediate();
 
   return {
     has: (store) => sqlite.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(store) !== null,
@@ -89,20 +110,17 @@ function open(file: string): Database {
     where: (store, name, values) => entries(`SELECT id, row FROM ${quoted(store)} WHERE ${field(name)} IN (SELECT value FROM json_each(?)) ORDER BY n`, JSON.stringify(values)),
     count: (store) => sqlite.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${quoted(store)}`).get()?.n ?? 0,
     change(store, put, remove) {
-      mustBeThere();
       const removing = sqlite.query(`DELETE FROM ${quoted(store)} WHERE id = ?`);
       const putting = sqlite.query(`INSERT INTO ${quoted(store)} (id, row) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET row = excluded.row`);
-      const removed = sqlite
-        .transaction(() => {
-          const gone = remove.reduce((n, id) => n + removing.run(id).changes, 0);
-          put.forEach(([id, row]) => putting.run(id, JSON.stringify(row)));
-          return gone;
-        })
-        .immediate();
+      const removed = alone(() => {
+        const gone = remove.reduce((n, id) => n + removing.run(id).changes, 0);
+        put.forEach(([id, row]) => putting.run(id, JSON.stringify(row)));
+        return gone;
+      });
       changes.set(store, (changes.get(store) ?? 0) + 1);
       return removed;
     },
-    inOneGo: (work) => sqlite.transaction(work).immediate(),
+    inOneGo: alone,
     stamp: (store) => (sqlite.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version ?? 0) + (changes.get(store) ?? 0),
     tidy: () => void sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").all(),
     check() {
