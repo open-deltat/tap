@@ -18,6 +18,7 @@ const DATA_FILES = {
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
   MEETING_REQUESTS_PATH: "./data/meeting-requests.json",
+  OFFLINE_NAMES_PATH: "./data/names-offline.json",
   OPEN_HOLDS_PATH: "./data/open-holds.json",
   PUBLIC_BOOKABLES_PATH: "./data/public-bookables.json",
   PURCHASES_PATH: "./data/purchases.json",
@@ -25,6 +26,7 @@ const DATA_FILES = {
   SELLER_ACCOUNTS_PATH: "./data/seller-accounts.json",
   SIGN_INS_PATH: "./data/sign-ins.json",
   SIGN_IN_KEYS_PATH: "./data/sign-in-keys.json",
+  TAKEN_NAMES_PATH: "./data/names.json",
 } as const;
 
 export const dataFiles = (env: Readonly<Record<string, string | undefined>>): string[] =>

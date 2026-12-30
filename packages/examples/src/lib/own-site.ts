@@ -30,6 +30,7 @@ export const signsInByItself = (): boolean => ownSite() !== null && publicBaseUr
 
 /** The first part of every address that belongs to delt.at and not to a site somebody runs themselves. */
 export const DELTAT_PAGES = [
+  "at",
   "compare",
   "contact",
   "demos",

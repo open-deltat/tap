@@ -4,9 +4,13 @@
 #
 #   ./setup.sh
 #   ./setup.sh --address https://book.example.org --name "Tennis Club" --email you@example.org
+#   ./setup.sh --address https://club.delt.at --name "Tennis Club" --email you@example.org
 #   ./setup.sh --address http://localhost:3000 --name "Trying it" --email you@example.org
 #
-# --own-https   you already have a server that does https; it has to pass requests on to 127.0.0.1:3000
+# An address that ends in .delt.at is lent to you by us. It needs no domain, no certificate and no open
+# port, so the site can run on a computer at home. You open the site itself at http://localhost:3000.
+#
+# --own-https  you already have a server that does https; it has to pass requests on to 127.0.0.1:3000
 set -eu
 cd "$(dirname "$0")"
 
@@ -40,11 +44,23 @@ if [ -e .env ]; then
   stop "There is a site here already: its settings are in $(pwd)/.env. Start it with: docker compose up -d --build --wait"
 fi
 
-[ -n "$address" ] || address=$(ask "Which address will people open? For example https://book.example.org, or http://localhost:3000 to try it here:")
+[ -n "$address" ] || address=$(ask "Which address will people open?
+  https://book.example.org   a domain of your own that points at this computer
+  https://club.delt.at       a short name we lend you, no domain needed; we can take it back at any time
+  http://localhost:3000      only on this computer, to try it
+Address:")
 [ -n "$name" ] || name=$(ask "What is the site called?")
 [ -n "$email" ] || email=$(ask "Your email, to sign in with:")
 
 address=${address%/}
+short=''
+case "$address" in
+  https://*.delt.at)
+    short=${address#https://}
+    short=${short%.delt.at}
+    # The site itself is open to this computer only. Guests come through the name.
+    address=http://localhost:3000 ;;
+esac
 host=${address#*://}
 profile=''
 case "$address" in
@@ -87,5 +103,9 @@ Your settings are kept in $(pwd)/.env. After fixing the cause: docker compose up
 
 echo
 echo "The site is running at $address"
+if [ -n "$short" ]; then
+  ./name.sh "$short" || echo "Your site runs, but it has no name yet. Choose another one with: ./name.sh other-name" >&2
+fi
+echo
 echo "Open this link to choose your password. It works once, for a day, and makes you the owner:"
 docker compose exec -T site bun run scripts/welcome-link.ts "$email" --owner
