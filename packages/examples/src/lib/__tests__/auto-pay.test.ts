@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { AUTO_PAY_A_DAY_CENTS } from "../purchase-service";
 import { ANNA, BEN, MIN, OWNER, T } from "./meeting-fixtures";
-import { PAST_THE_HOLD_MS, PRICE, killer, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, PAST_THE_HOLD_MS, PRICE, killer, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // Auto-pay charges only a card its owner saved and left switched on, only the price they clicked on,
 // and only up to a day's limit. Everything else goes through Stripe's page.

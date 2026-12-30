@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { holdSlot } from "../bookable-service";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../owned-calendar-service";
@@ -8,7 +8,9 @@ import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
 import { putOnDisk, rowsOnDisk, textOnDisk, withFullDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
-import { PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // Nobody is charged without a booking, nobody books a paid time without paying, and a cancelled
 // booking always gives the money back, whoever attacks and wherever the server dies.

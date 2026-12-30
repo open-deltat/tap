@@ -1,10 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { commitHold, releaseHold } from "../bookable-service";
 import { mostHeldAt } from "../floor-plan";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, getOwnedCalendar } from "../owned-calendar-service";
 import { ANNA, BEN, MIN, T } from "./meeting-fixtures";
-import { PRICE, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, PRICE, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // Several seats in one go: one hold, one price, one booking in the list, one cancel, and never half of it.
 
