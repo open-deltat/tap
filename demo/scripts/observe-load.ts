@@ -81,9 +81,9 @@ async function timed<T>(what: string, run: () => Promise<T>): Promise<T> {
   took.set(what, [...(took.get(what) ?? []), performance.now() - began]);
   return result;
 }
-const page = (what: string, path: string) =>
+const page = (what: string, path: string, address: string) =>
   timed(`page ${what}`, async () => {
-    const res = await fetch(SITE + path);
+    const res = await fetch(SITE + path, { headers: { "x-forwarded-for": address } });
     await res.text();
     if (!res.ok) throw new Error(`${path} answered ${res.status}`);
   });
@@ -128,10 +128,13 @@ async function guest(calendars: readonly string[], n: number): Promise<void> {
   const token = await tokenFor(`guest-${n}`);
   const calendar = pick(calendars.slice(0, 2).concat(pick(calendars.slice(2)) ?? [])) ?? "";
   const day = new Date(Date.now() + (1 + Math.floor(Math.random() * 14)) * DAY).toISOString().slice(0, 10);
-  await page("/", "/");
-  await page("/search", "/search?near=Cologne&when=week");
-  await page("/b/[id]", `/b/${calendar}`);
-  await page("/demos/restaurant", "/demos/restaurant");
+  // Each guest has an address of their own. From a single one the site answers only 240 searches an hour
+  // (calendar-search-live.ts), and refusing the rest is so quick that search would look fast.
+  const address = `10.0.${n >> 8}.${n & 255}`;
+  await page("/", "/", address);
+  await page("/search", "/search?near=Cologne&when=week", address);
+  await page("/b/[id]", `/b/${calendar}`, address);
+  await page("/demos/restaurant", "/demos/restaurant", address);
   await call(token, "search_bookable", { latitude: 50.94, longitude: 6.96, day, days: 1 });
   const free = await call(token, "find_free_times", { calendar_id: calendar, day });
   const time = pick((free.times ?? []) as { start: string; free?: string[] }[]);

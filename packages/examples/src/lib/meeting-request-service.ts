@@ -9,6 +9,7 @@ import { commitAndConfirm } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
+import { perZone } from "./per-zone";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 
@@ -86,17 +87,18 @@ export function describeInstant(ms: number, timeZone: string): string {
   return `${at.day}, ${at.time} (${timeZone})`;
 }
 
+const dayAndTimeFormat = perZone("en-GB", {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 /** "Thu 2 Oct" and "10:00". */
 export function dayAndTime(ms: number, timeZone: string): { day: string; time: string } {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(ms);
+  const parts = dayAndTimeFormat(timeZone).formatToParts(ms);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
   return { day: `${part("weekday")} ${part("day")} ${part("month")}`, time: `${part("hour")}:${part("minute")}` };
 }
