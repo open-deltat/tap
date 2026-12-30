@@ -16,6 +16,7 @@ const DATA_FILES = {
   BOOKING_PASSES_PATH: "./data/booking-passes.json",
   CANCELLING_PATH: "./data/cancelling.json",
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
+  IMPORTS_PATH: "./data/imports.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
   MEETING_REQUESTS_PATH: "./data/meeting-requests.json",
   OPEN_HOLDS_PATH: "./data/open-holds.json",

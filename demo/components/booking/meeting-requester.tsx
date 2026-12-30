@@ -40,7 +40,6 @@ export function MeetingRequester({
   initialRequests: RequestView[];
 }) {
   const tz = record.timezone;
-  const slotMs = record.slotMinutes * 60_000;
   // The calendar's day, never the visitor's: at one moment the two can be different dates.
   const [today] = useState<Date>(() => pickerDateOf(dayKeyIn(Date.now(), tz)));
   const [day, setDay] = useState<DayKey>(() => keyOfPickerDate(today));
@@ -60,21 +59,25 @@ export function MeetingRequester({
     [locale, tz]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadFailed(false);
-    try {
-      setByDay(slotsByDay(record, await getPublicOpenTime(record.id), Date.now()));
-    } catch {
-      setLoadFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [record]);
+  const load = useCallback(
+    () =>
+      getPublicOpenTime(record.id)
+        .then((read) => {
+          setByDay(slotsByDay(record, read, Date.now()));
+          setLoadFailed(false);
+        })
+        .catch(() => setLoadFailed(true))
+        .finally(() => setLoading(false)),
+    [record]
+  );
 
   useEffect(() => {
     void load();
   }, [load]);
+  const loadAgain = () => {
+    setLoading(true);
+    void load();
+  };
 
   const refreshRequests = useCallback(async () => setRequests(await myMeetingRequests(record.id)), [record.id]);
 
@@ -120,7 +123,7 @@ export function MeetingRequester({
                 setDay(keyOfPickerDate(d));
                 setPicked(null);
                 // Refresh so the day's times are current, not as old as the page.
-                void load();
+                loadAgain();
               }}
               month={month}
               onMonthChange={setMonth}
@@ -208,7 +211,7 @@ export function MeetingRequester({
               <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-6 text-center">
                 <TriangleAlert className="text-muted-foreground size-5" />
                 <p className="text-sm">Could not load times for this day.</p>
-                <Button variant="outline" size="sm" onClick={() => void load()}>
+                <Button variant="outline" size="sm" onClick={loadAgain}>
                   Try again
                 </Button>
               </div>

@@ -1,6 +1,8 @@
 // The weekly-availability model shared by the builder UI and its seed. Pure helpers only, no
 // server imports, so both the client editor and the "use server" seed can use it.
 
+import { perZone } from "../../lib/per-zone";
+
 export interface TimeRange {
   start: string; // "HH:MM"
   end: string; // "HH:MM"
@@ -97,13 +99,15 @@ export function dateRangeFromToday(days: number): { fromDate: string; toDate: st
   return { fromDate: toDateStr(from), toDate: toDateStr(to) };
 }
 
+const dayFormat = perZone("en-US", { year: "numeric", month: "numeric", day: "numeric" });
+
 /**
  * The calendar's own today through `days` later, inclusive. Today is the date in the calendar's time
  * zone, not the server's: on a UTC server, a calendar in the Americas is still on yesterday each
  * evening, and starting from the server's date would drop the rest of its day.
  */
 export function dateRangeInZone(now: number, timeZone: string, days: number): { fromDate: string; toDate: string } {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(now);
+  const parts = dayFormat(timeZone).formatToParts(now);
   const part = (type: "year" | "month" | "day") => Number(parts.find((p) => p.type === type)?.value);
   const at = (offset: number) => new Date(Date.UTC(part("year"), part("month") - 1, part("day") + offset)).toISOString().slice(0, 10);
   return { fromDate: at(0), toDate: at(days) };

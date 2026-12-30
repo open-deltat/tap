@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { z } from "zod";
+import { sharedRows } from "./shared-rows";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -13,8 +14,10 @@ import { dirname } from "node:path";
  *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store, and a message that waits to be
- *   sent has the address too (`GuestMail.erase`, guest-mail.ts); erase it there as well.
+ *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent
+ *   has the address too (`GuestMail.erase`, guest-mail.ts), and an old calendar that is not switched
+ *   over yet has the entries that were not copied (`Imports.erase`, import/imports.ts, which also
+ *   finds a name); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -22,9 +25,31 @@ import { dirname } from "node:path";
  * changing. Today: one file, one process, like the registry beside it.
  */
 
-export type BookingSource = "web" | "pass" | "meeting_request";
+/** `import`: copied from the owner's old calendar (lib/import). Nobody asked us to be here, so nobody is written to on its account. */
+export type BookingSource = "web" | "pass" | "meeting_request" | "import";
+
+/**
+ * An entry of an old calendar that is not exactly one booking here. Two entries can share a time there,
+ * and deltat takes one, so the other has a booking for the rest of its time, or none. Its row is then
+ * the only place that knows it, and what `lacks` says can be held by nobody (closing.ts): when the
+ * booking that has that time goes, the entry gets it (import/still-taken.ts).
+ */
+const OldEntrySchema = z.object({
+  /** On every booking it has, so that they are cancelled together. */
+  label: z.string(),
+  /** Its whole time. */
+  start: z.number(),
+  end: z.number(),
+  wholeDay: z.boolean(),
+  /** How many it takes where several fit. Whole days take all. */
+  places: z.number(),
+  /** The parts of its time that something else has, with the turnover. */
+  lacks: z.array(z.object({ start: z.number(), end: z.number() })),
+});
+export type OldEntry = Readonly<z.infer<typeof OldEntrySchema>>;
 
 export interface BookingDetails {
+  /** With `oldEntry` an id that deltat has no booking for. */
   readonly bookingId: string;
   readonly calendarId: string;
   /**
@@ -38,28 +63,37 @@ export interface BookingDetails {
   readonly source: BookingSource;
   readonly createdAt: number;
   /**
-   * The owner entered it and no message went to this address, so none goes there when it is cancelled:
-   * nothing shows that whoever has the address knows of it.
+   * The owner entered it or brought it over, and no message went to this address, so none goes there
+   * when it is cancelled: nothing shows that whoever has the address knows of it.
    */
   readonly guestUntold?: boolean;
+  readonly oldEntry?: OldEntry;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */
 type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
 
 export interface BookingDetailsStore {
-  /** All of these or none, so nobody has half of what was booked in one go. */
+  /** All of these or none, so nobody has half of what was booked or copied in one go. Throws DetailsFull where there is no room. */
   put(...details: BookingDetails[]): Promise<void>;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
+  forCalendars(calendarIds: readonly string[]): Promise<BookingDetails[]>;
+  /** Every entry of an old calendar that is not exactly one booking, on whichever calendar. */
+  oldEntries(): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
-  /** Delete the rows for one booking, or every row with this email (case-insensitive). Returns how many. */
-  erase(match: { bookingId: string } | { email: string }): Promise<number>;
+  /**
+   * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
+   * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
+   * taken, and nothing else says so. Returns how many.
+   */
+  erase(match: { bookingId: string | readonly string[] } | { email: string }): Promise<number>;
   /**
    * Remove rows whose booking the kernel no longer has. `liveIds` answers one calendar's current
    * booking ids, or null when it cannot tell (that calendar's rows are kept). Rows younger than the
-   * grace period are kept too: their booking may be newer than the read. Returns how many went.
+   * grace period are kept too: their booking may be newer than the read. An old entry has no booking to
+   * go by and is kept until it is over. Returns how many went.
    */
   sweep(liveIds: (calendarId: string) => Promise<ReadonlySet<string> | null>): Promise<number>;
 }
@@ -67,6 +101,11 @@ export interface BookingDetailsStore {
 /** Long enough that a row is never older than the kernel read the sweep compares it with. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
 const MAX_ROWS = 100_000;
+/** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
+const MAX_ROWS_WITH_IMPORT = MAX_ROWS / 2;
+
+/** There was no room for all of them, and none was stored. */
+export class DetailsFull extends Error {}
 
 const REF_PREFIX = "ref_";
 
@@ -130,12 +169,39 @@ export async function withWho(
       start: b.start,
       end: b.end,
       who: whoBooked(b, await store.get(b.id).catch(() => undefined)),
-      alongWith: (groups.get(b.label) ?? []).filter((o) => o.id !== b.id).map((o) => o.resourceId),
+      // Several on the same one are the pieces of an old entry.
+      alongWith: (groups.get(b.label) ?? []).filter((o) => o.resourceId !== b.resourceId).map((o) => o.resourceId),
     }))
   );
 }
 
-const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request"];
+/** An entry of an old calendar that is not exactly one booking here, as its owner sees it: once, with its whole time. */
+export interface OldEntryWithWho {
+  readonly id: string;
+  readonly resourceId: string;
+  readonly start: number;
+  readonly end: number;
+  readonly who: Who;
+  /** The bookings it has, by id. Cancelling it or one of them cancels them all. */
+  readonly pieces: readonly string[];
+  /** Something else has some of its time, or all of it. */
+  readonly shares: boolean;
+}
+
+export async function oldEntriesWithWho(
+  store: BookingDetailsStore,
+  calendarIds: readonly string[],
+  bookings: readonly { readonly id: string; readonly resourceId: string; readonly label: string | null }[]
+): Promise<OldEntryWithWho[]> {
+  return (await store.forCalendars(calendarIds)).flatMap(({ bookingId, calendarId, name, email, note, guestUntold = false, oldEntry }) => {
+    if (!oldEntry) return [];
+    const { start, end, label, lacks } = oldEntry;
+    const pieces = bookings.filter((b) => b.resourceId === calendarId && b.label === label).map((b) => b.id);
+    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
+  });
+}
+
+const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request", "import"];
 const isNullableString = (v: unknown) => v === null || typeof v === "string";
 
 function isDetails(v: unknown): v is StoredDetails {
@@ -149,20 +215,38 @@ function isDetails(v: unknown): v is StoredDetails {
     isNullableString(r.email) &&
     isNullableString(r.note) &&
     SOURCES.some((s) => s === r.source) &&
-    typeof r.createdAt === "number"
+    typeof r.createdAt === "number" &&
+    (r.oldEntry === undefined || OldEntrySchema.safeParse(r.oldEntry).success)
   );
 }
 
-function load(path: string): Map<string, BookingDetails> {
+/**
+ * A row this version cannot read, by a newer one that ran on this file before a rollback. Shown to
+ * nobody here and written back as it is, because the newer version comes back for it.
+ */
+interface Unread {
+  readonly unread: unknown;
+}
+type Kept = BookingDetails | Unread;
+const isRead = (row: Kept): row is BookingDetails => !("unread" in row);
+
+/** The two things a row is erased by. */
+const saidIn = (row: unknown): { readonly bookingId?: unknown; readonly email?: unknown } => (typeof row === "object" && row !== null ? row : {});
+
+/** Null where there is nothing that can be read. */
+function load(path: string): Map<string, Kept> | null {
   try {
-    if (!existsSync(path)) return new Map();
+    if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows)
-      ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }]))
-      : new Map();
+    const stored: unknown = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
+    if (!Array.isArray(stored)) return null;
+    const rows = stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }] as const);
+    // Under the same key in every process and after every reading, so that one erased here is not taken
+    // over again from what another process wrote. Two with one booking id both stay.
+    const unread = Map.groupBy(stored.filter((d) => !isDetails(d)), (d) => String(saidIn(d).bookingId ?? JSON.stringify(d)));
+    return new Map<string, Kept>([...rows, ...[...unread].flatMap(([id, same]) => same.map((d, n) => [`unread ${n} ${id}`, { unread: d }] as const))]);
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -170,55 +254,77 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  const rows = load(path);
-
-  // Sibling then rename, so a crash mid-write cannot truncate every row at once.
-  const flush = (): void => {
-    const dir = dirname(path);
-    if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...rows.values()] }));
-    renameSync(tmp, path);
-  };
-  const remove = (ids: readonly string[]): number => {
-    ids.forEach((id) => rows.delete(id));
-    if (ids.length > 0) flush();
-    return ids.length;
-  };
+  const shared = sharedRows<Kept>(path, {
+    read: () => load(path),
+    content(rows) {
+      const all = [...rows.values()];
+      return { version: 1, rows: [...all.filter(isRead), ...all.flatMap((row) => (isRead(row) ? [] : [row.unread]))] };
+    },
+  });
+  const readable = (): BookingDetails[] => [...shared.now().values()].filter(isRead);
 
   return {
     async put(...details) {
-      if (rows.size + details.filter((d) => !rows.has(d.bookingId)).length > MAX_ROWS) throw new Error("Too many booking details are stored right now.");
-      details.forEach((d) => rows.set(d.bookingId, d));
-      flush();
+      if (details.length === 0) return;
+      const rows = shared.now();
+      const added = details.filter((d) => !rows.has(d.bookingId));
+      const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
+      // Those that cannot be read don't count: after a rollback nobody could book otherwise.
+      if (added.length > 0 && [...rows.values()].filter(isRead).length + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      shared.write(rows, new Map<string, Kept>([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
     },
     async get(bookingId) {
-      return rows.get(bookingId);
+      const row = shared.now().get(bookingId);
+      return row && isRead(row) ? row : undefined;
     },
     async forCalendar(calendarId) {
-      return [...rows.values()].filter((d) => d.calendarId === calendarId);
+      return readable().filter((d) => d.calendarId === calendarId);
+    },
+    async forCalendars(calendarIds) {
+      const wanted = new Set(calendarIds);
+      return readable().filter((d) => wanted.has(d.calendarId));
+    },
+    async oldEntries() {
+      return readable().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      return [...rows.values()].filter((d) => d.account === account);
+      return readable().filter((d) => d.account === account);
     },
     async erase(match) {
-      const ids = [...rows.values()]
-        .filter((d) => ("bookingId" in match ? d.bookingId === match.bookingId : sameEmail(d.email, match.email)))
-        .map((d) => d.bookingId);
-      return remove(ids);
+      const ids = "bookingId" in match ? new Set<unknown>([match.bookingId].flat()) : null;
+      const isMeant = (row: Kept): boolean => {
+        const { bookingId, email } = saidIn(isRead(row) ? row : row.unread);
+        return "email" in match ? typeof email === "string" && sameEmail(email, match.email) : ids?.has(bookingId) === true;
+      };
+      // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
+      const rows = shared.now();
+      const meant = [...rows].filter(([, row]) => isMeant(row));
+      if (meant.length === 0) return 0;
+      const next = new Map(rows);
+      for (const [key, row] of meant) {
+        if ("email" in match && isRead(row) && row.oldEntry) next.set(key, { ...row, name: "Text deleted", email: null, note: null });
+        else next.delete(key);
+      }
+      shared.write(rows, next);
+      return meant.length;
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
-      const calendars = [...new Set([...rows.values()].map((d) => d.calendarId))];
+      const calendars = [...new Set(readable().map((d) => d.calendarId))];
       const live = new Map(await Promise.all(calendars.map(async (c) => [c, await liveIds(c).catch(() => null)] as const)));
-      const orphans = [...rows.values()]
+      const orphans = readable()
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
+          if (d.oldEntry) return d.oldEntry.end < cutoff;
           const ids = live.get(d.calendarId);
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })
         .map((d) => d.bookingId);
-      return remove(orphans);
+      if (orphans.length === 0) return 0;
+      const gone = new Set(orphans);
+      const rows = shared.now();
+      shared.write(rows, new Map([...rows].filter(([key]) => !gone.has(key))));
+      return gone.size;
     },
   };
 }

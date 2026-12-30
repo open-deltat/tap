@@ -4,6 +4,11 @@ All notable changes to `@open-deltat/client` are documented here.
 
 ## Unreleased
 
+### Added
+- **`resources.create({ id })`**: the caller's own id for the resource, as holds and bookings already
+  take one. Write the id down first, and a create whose answer never arrived can be looked up or
+  deleted.
+
 ### Changed
 - **postgres.js 4.** It needs Node.js 20 or later, or Bun. Whoever passes their own `Sql` to `DeltaT`
   makes it with version 4 too.

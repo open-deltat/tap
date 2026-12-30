@@ -16,7 +16,7 @@ import { OwnFooter } from "@/components/own-site/footer";
 // owner put them in search are shown; the others are for the people who were sent their link.
 
 export async function OwnHome({ site }: { site: OwnSite }) {
-  const places = publicRegistry.list().flatMap((record) => (record.listing ? [{ record, listing: record.listing }] : []));
+  const places = publicRegistry.list().flatMap((record) => (record.listing && !record.notOpenYet ? [{ record, listing: record.listing }] : []));
   const person = await getSessionPrincipal();
   const owner = person !== null && maySetUpCalendars(person.principalId);
   return (

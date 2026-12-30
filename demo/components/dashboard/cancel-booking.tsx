@@ -9,6 +9,7 @@ export function CancelBooking({
   calendarId,
   bookingId,
   alongWith = "",
+  stays = "",
   tells,
   onCancelled,
 }: {
@@ -16,6 +17,8 @@ export function CancelBooking({
   bookingId: string;
   /** The names of what was booked in one go with it, and goes with it. */
   alongWith?: string;
+  /** What stood in the old calendar at the same time, with its times, and is still booked afterwards. */
+  stays?: string;
   /** The address a message goes to, or null when nobody is told. */
   tells: string | null;
   onCancelled: () => Promise<void> | void;
@@ -23,7 +26,7 @@ export function CancelBooking({
   return (
     <AskFirst
       label="Cancel booking"
-      question={`Cancel it for good${alongWith && `, with ${alongWith}`}? ${tells ? `${tells} gets a message.` : "No message goes out, so tell them yourself."}`}
+      question={`Cancel it for good${alongWith && `, with ${alongWith}`}? ${tells ? `${tells} gets a message.` : "No message goes out, so tell them yourself."}${stays && ` Still booked after that: ${stays}.`}`}
       yes="Yes, cancel it"
       run={async () => {
         const result = await cancelCalendarBooking(calendarId, bookingId);

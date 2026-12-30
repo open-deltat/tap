@@ -49,7 +49,7 @@ export async function frontPageLinks(website: string, fetchPublic: PublicFetch):
   const got = await fetchPublic(`https://${asked.hostname}/`, { maxBytes: MAX_PAGE_BYTES, ms: PAGE_MS });
   // Another host's page is another host's word: a parked name often forwards to a marketplace.
   if (!got.ok || bare(got.url.hostname) !== bare(asked.hostname)) return null;
-  return linksOn(got.body, got.url).filter((link) => link.protocol === "https:");
+  return linksOn(new TextDecoder().decode(got.body), got.url).filter((link) => link.protocol === "https:");
 }
 
 /** What a website's links say about one server: that it sends people there at all, and to which calendars. */

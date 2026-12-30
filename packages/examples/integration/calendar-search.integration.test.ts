@@ -59,7 +59,7 @@ function site() {
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
   const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
-  const calendars = createMyCalendars({ ...booking,bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
+  const calendars = createMyCalendars({ ...booking, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const create = async (name: string) =>
     must(await calendars.create(OWNER, { name, timezone: "Europe/Berlin", slotMinutes: 60, week: { 0: allDay, 1: allDay, 2: allDay, 3: allDay, 4: allDay, 5: allDay, 6: allDay } })).id;
