@@ -243,6 +243,42 @@ describe.skipIf(!enabled)("rules", () => {
     await c.rules.delete(rule.id);
     expect(await c.rules.get(r.id)).toEqual([]);
   });
+
+  test("two saves at once with nothing in common leave at least one of the two weeks complete", async () => {
+    const c = client();
+    const days = Array.from({ length: 10 }, (_, d) => ({ start: T0 + d * DAY, end: T0 + d * DAY + 8 * HOUR }));
+    const [even, odd] = [days.filter((_, d) => d % 2 === 0), days.filter((_, d) => d % 2 === 1)];
+    for (let round = 0; round < 20; round++) {
+      const r = await c.resources.create({ name: `two-saves-${ulid()}` });
+      await c.rules.replaceOpenHours(r.id, days);
+      await Promise.all([c.rules.replaceOpenHours(r.id, even), c.rules.replaceOpenHours(r.id, odd)]);
+      const open = new Set((await c.rules.get(r.id)).map((rule) => rule.start));
+      expect([even, odd].some((week) => week.every((s) => open.has(s.start)))).toBe(true);
+    }
+  }, 30_000);
+
+  test("while hours change, time open before and after stays open, and nothing else ever opens", async () => {
+    const c = client();
+    const r = await c.resources.create({ name: `hours-${ulid()}` });
+    const week = (from: number, to: number) =>
+      Array.from({ length: 120 }, (_, d) => ({ start: T0 + d * DAY + from * HOUR, end: T0 + d * DAY + to * HOUR }));
+    await c.rules.replaceOpenHours(r.id, week(9, 17));
+
+    const progress = { done: false };
+    const change = c.rules.replaceOpenHours(r.id, week(10, 18)).finally(() => (progress.done = true));
+    const seen: { start: number; end: number }[][] = [];
+    while (!progress.done) seen.push(await c.availability.get({ resourceId: r.id, start: T0, end: T0 + 60 * DAY }));
+    await change;
+
+    expect(seen.length).toBeGreaterThan(1);
+    for (const free of seen) {
+      expect(free).toHaveLength(60);
+      expect(free.every((f, d) => f.start >= T0 + d * DAY + 9 * HOUR && f.start <= T0 + d * DAY + 10 * HOUR)).toBe(true);
+      expect(free.every((f, d) => f.end >= T0 + d * DAY + 17 * HOUR && f.end <= T0 + d * DAY + 18 * HOUR)).toBe(true);
+    }
+    const now = (await c.rules.get(r.id)).sort((a, b) => a.start - b.start);
+    expect(now.map(({ start, end }) => ({ start, end }))).toEqual(week(10, 18));
+  }, 30_000);
 });
 
 describe.skipIf(!enabled)("bookings", () => {
