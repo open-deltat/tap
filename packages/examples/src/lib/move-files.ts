@@ -125,7 +125,7 @@ function renameIfThere(from: string, to: string): void {
 }
 
 function takeAway(path: string, to: string): void {
-  mkdirSync(dirname(to), { recursive: true });
+  mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
   renameSync(path, to);
   leaveNote(path);
 }
