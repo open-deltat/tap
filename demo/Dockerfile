@@ -2,7 +2,9 @@
 # WebSocket server. The build CONTEXT is the repo ROOT, because the workspace lockfile and the
 # workspace deps (@open-deltat/client, @open-deltat/shared in packages/*) live there. The compose uses
 # { context: ., dockerfile: demo/Dockerfile } so these COPY paths resolve from the root.
-FROM oven/bun:1
+# Pinned: a floating tag would let a deploy run a Bun version nobody has tested the site on. Not
+# older than 1.5: 1.3.8 aborted on macOS when its idle WebAssembly thread ended.
+FROM oven/bun:1.5.0
 
 WORKDIR /app
 
