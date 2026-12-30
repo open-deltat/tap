@@ -4,12 +4,12 @@ import { ALLOWED_SLOT_MINUTES } from "../bookable-service";
 import { WeeklyHours, fromWeek, toWeek } from "../calendars-mcp";
 import { MAX_CAPACITY } from "../my-calendars";
 import type { MeetingsCaller } from "../meetings-mcp";
-import type { Difference, ImportService, ImportView, Source } from "./import-service";
+import type { Difference, GoneLine, ImportService, ImportView, Source } from "./import-service";
 import type { FirstWeeks } from "./first-weeks";
 import { isCalendarFile } from "./read-source";
 import { LABEL_KINDS, type OldRows } from "./source";
 import { TIME_EXAMPLE } from "./table-form";
-import { ChoicesSchema, type Ask, type Choices, type Line, type Listed, type Summary } from "./understand";
+import { ChoicesSchema, type Ask, type Choices, type Line, type Listed, type RoomlessLine, type Summary } from "./understand";
 import { grouped, notBlocked, sayOldRows, type FreeLine, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over, for an assistant: the same service the page at /dashboard/import
@@ -38,13 +38,15 @@ const ASKED: Readonly<Record<Ask["ask"], string>> = {
   zones: "The calendar uses names of time zones that could be several places. Ask the person which place each means and pass timezones.",
   free_days:
     "These entries over whole days are marked as free in the old calendar, so people could book on those days here. Google marks every such entry as free unless its owner changes it, a holiday as much as a birthday, so the mark says nothing. Read the person every one of them with its days, ask for each whether the days stay closed or can be booked (one answer for all of them is fine if they give it), and pass free_days for every id. Never decide it yourself, also not where a title seems clear.",
+  split:
+    "The file has several rooms or calendars, and it doesn't show whether they can be booked at the same time. Tell the person their names under ways and ask: can each be booked by itself, like two rooms, so that a booking in one leaves the others free? Or are they all one person's or one thing's time, like work and home? Pass split_by: that way's by, or none for one calendar of everything.",
   rooms: "None of these cells is exactly one known room or person, or a list of them. For each, offers has what it could be. Ask the person and pass rooms_in_a_cell for every cell: the rooms it takes, or one if that is what a single room is called, or any if it says nobody in particular.",
   other_rooms:
     "Some entries say this beside the calendar they are in, and it could mean that they take other calendars that come over as well. For each, offers has which. Ask the person and pass rooms_in_a_cell for every cell: the calendars it takes, or any if it only takes the one it is in. What is left out there can be sold twice.",
   until: "With every date of the repeating bookings there are more than one account can bring over. Ask the person until when they want them copied, latest at most, and pass repeating_until.",
 };
 
-type Shown = Line | UnsureLine | FreeLine;
+type Shown = Line | UnsureLine | FreeLine | GoneLine | RoomlessLine;
 type Lists = Readonly<Record<string, Listed<Shown>>>;
 /** Which part of which list to read on with. */
 const Show = z
@@ -59,6 +61,8 @@ const describeLine = (line: Shown) => {
   return {
     ...Object.fromEntries(said),
     ...("reason" in line && { why: line.reason, copied: line.copied }),
+    ...("goesTo" in line && { id: line.id }),
+    ...("choice" in line && !("wholeDay" in line) && { id: line.id, missing: line.choice }),
     ...("wholeDay" in line && line.wholeDay && { id: line.id, free_days: line.choice ?? "not decided yet" }),
   };
 };
@@ -147,6 +151,7 @@ const listsIn = (d: Difference): Lists => ({
   moved: d.moved,
   says_something_else_now: d.changed,
   gone_from_the_old_calendar: d.gone,
+  without_a_room_so_got_a_free_one: d.roomless,
   booked_here_and_there: d.clashes,
   more_at_once_than_fit: d.overlaps,
   not_surely_understood: d.unsure,
@@ -268,6 +273,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         capacity: z.number().int().optional().describe(`How many bookings fit at the same time in each, 1 to ${MAX_CAPACITY}. Always 1 until the person says more: a double booking looks the same as a class of two`),
         split_by: z.enum([...LABEL_KINDS, "none"]).optional().describe("What tells rooms, courts or people apart, so that each is booked by itself; can_split_by in the answer lists what this source offers"),
         rooms_in_a_cell: ChoicesSchema.shape.together.describe('When asked: what each cell means, e.g. {"Courts 1-3": ["Court 1", "Court 2", "Court 3"], "Tea room, 1st floor": "one", "anyone": "any"}'),
+        room_for: ChoicesSchema.shape.roomFor.describe('For an entry under without_a_room_so_got_a_free_one, by its id, the room it really takes, as the old calendar calls it, e.g. {"0AB…": "Court 2"}. Read the person that list and ask'),
         repeating_until: ChoicesSchema.shape.until.describe("The last day repeating bookings are copied for, e.g. 2027-06-30. A year ahead when left out, which is the most. Single bookings are always copied"),
         as: z.enum(["calendars", "tables"]).optional().describe("Several rooms as calendars of their own, or as tables on the plan of one new calendar, drawn in rows for the person to move. Nothing is brought into a plan that is there already"),
         whole_days: z.enum(["close", "leave out"]).optional().describe("Whether entries over whole days, such as holidays, close the calendar. Defaults to close. Those marked as free are asked about one by one, see free_days"),
@@ -288,6 +294,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         capacity: a.capacity,
         splitBy: a.split_by === "none" ? null : a.split_by,
         together: a.rooms_in_a_cell,
+        roomFor: a.room_for,
         until: a.repeating_until,
         as: a.as,
         wholeDays: a.whole_days,
@@ -332,6 +339,8 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         link: SOURCE.link.describe("Only for another link than the one it came from"),
         nothing_changed: z.boolean().default(false).describe("The person's word that nothing changed in the old calendar since the copy. For a file, or a link that no longer answers"),
         missing: z.enum(["remove", "keep"]).default("keep").describe("What happens here to bookings under gone_from_the_old_calendar. keep leaves their time taken; remove frees it, so only when the person says they are cancelled"),
+        missing_each: z.record(z.string().max(64), z.enum(["remove", "keep"])).optional().describe('The same for single ones, by the id under gone_from_the_old_calendar, e.g. {"0AB…": "remove"}. One whose name is new at another time was probably moved: ask the person, and remove its old time if so'),
+        room_for: z.record(z.string().max(64), z.string().max(64)).optional().describe("For an entry under without_a_room_so_got_a_free_one, by its id, the id of the calendar or table here that it really takes. Read the person every one of that list. With nothing_changed there is nothing to read them from: pass the old file or rows once more instead"),
         rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)).optional().describe('For each name under new_or_renamed_rooms, the ids of the calendars or tables here that it takes, e.g. {"Court One": ["01H..."]}. An empty list leaves its bookings out: they are named and counted as not copied, now and at every later export. looks_like is what a name such as "Courts 1-3" seems to mean'),
         free_days: ChoicesSchema.shape.freeDays.describe('For each entry under whole_days_marked_free that is not decided yet, by its id, whether those days stay closed or can be booked here, e.g. {"3f2a…": "close"}. Ask the person: many calendars mark every entry over whole days as free, also when the place is shut'),
         repeating_until: ChoicesSchema.shape.until.describe("A later last day for repeating bookings than repeating_copied_until in the answer. Leave it out to keep that"),
@@ -343,7 +352,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     async (a) => {
       const source = sourceOf(a);
       if (source !== null && "refused" in source) return refused(source.refused);
-      const look = { source, nothingChanged: a.nothing_changed, gone: a.missing, rooms: a.rooms ?? {}, freeDays: a.free_days ?? {}, until: a.repeating_until ?? null };
+      const look = { source, nothingChanged: a.nothing_changed, gone: a.missing, goneEach: a.missing_each, roomFor: a.room_for, rooms: a.rooms ?? {}, freeDays: a.free_days ?? {}, until: a.repeating_until ?? null };
       const waiting = (d: Difference, why: string) => ok({ switched: false, why, differences: describeDifference(d), seen: d.seen });
       if (a.seen === undefined || a.show) {
         const found = await imports.look(caller.principalId, a.import_id, look);

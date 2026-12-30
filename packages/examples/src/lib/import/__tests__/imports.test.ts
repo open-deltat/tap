@@ -5,7 +5,7 @@ import { forgetText, openImports, type ImportRecord } from "../imports";
 
 const RECORD: ImportRecord = {
   id: "i1", owner: "https://issuer.test#owner", createdAt: 1, name: "Studio", calendarIds: ["c1"], doing: null, saidYesTo: null, zone: "Europe/Berlin", by: null, parts: [{ label: null, resourceIds: ["c1"] }],
-  wholeDays: "close", link: null, fingerprint: "f", until: "2037-01-01", repeats: false, untilChosen: false, readAt: 1, oldRows: null, unsure: [], free: [{ id: "f1", wholeDay: true, choice: "close", line: null }], textDeleted: false,
+  wholeDays: "close", link: null, fingerprint: "f", until: "2037-01-01", repeats: false, untilChosen: false, readAt: 1, oldRows: null, unsure: [], free: [{ id: "f1", wholeDay: true, choice: "close", line: null }], guessed: [], textDeleted: false,
 };
 const LEFT_OUT: ImportRecord = {
   ...RECORD,

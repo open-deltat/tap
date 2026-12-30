@@ -11,6 +11,7 @@ import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
 import { FreeDays } from "./free-days";
 import { Lines } from "./lines";
+import { PickRoom } from "./pick-room";
 import { UnsureEntries } from "./unsure-entries";
 import { ZoneSelect } from "./zone-select";
 
@@ -61,7 +62,11 @@ export function Understood({
       {SPLIT[w.by]} ({w.parts})
     </option>
   );
-  const notes = worthKnowing(s, () => onReread({ ...choices, wholeDays: s.wholeDaysClose ? "leave out" : "close" }));
+  const notes = worthKnowing(
+    s,
+    () => onReread({ ...choices, wholeDays: s.wholeDaysClose ? "leave out" : "close" }),
+    (id, room) => onReread({ ...choices, roomFor: { ...choices.roomFor, [id]: room } })
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -124,7 +129,7 @@ export function Understood({
               <select
                 aria-label="How many calendars"
                 value={s.by ?? ""}
-                onChange={(e) => onReread({ ...choices, splitBy: s.ways.find((w) => w.by === e.target.value)?.by ?? null, as: undefined, capacity: undefined })}
+                onChange={(e) => onReread({ ...choices, splitBy: s.ways.find((w) => w.by === e.target.value)?.by ?? null, as: undefined, capacity: undefined, roomFor: undefined })}
                 className={FIELD}
               >
                 {s.ways.filter((w) => !isSeldomNamed(w)).map(wayOption)}
@@ -220,7 +225,7 @@ function LeftOut({ list, says }: { list: Listed; says: string }) {
   );
 }
 
-function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; says: ReactNode }[] {
+function worthKnowing(s: Summary, toggleWholeDays: () => void, pickRoom: (id: string, room: string) => void): { key: string; says: ReactNode }[] {
   const timedFree = s.free.filter((f) => !f.wholeDay);
   return [
     s.unsure.count > 0 && { key: "unsure", says: <UnsureEntries list={s.unsure} /> },
@@ -228,7 +233,7 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
       key: "overlaps",
       says: (
         <>
-          {count(s.overlaps.count, "booking")} {s.overlaps.count === 1 ? "is" : "are"} at a time already taken by another. All that time stays taken here, and you see both names. If more than one booking fits, such as in a class, raise “At the same time” above.
+          {count(s.overlaps.count, "booking")} {s.overlaps.count === 1 ? "is" : "are"} at a time already taken by another. All that time stays taken here, and you see both names. If more than one booking fits, such as in a class, raise “At the same time” above.{s.by === null && s.ways.length > 0 ? " If they are in different rooms, change “How many calendars”." : null}
           <Lines list={s.overlaps} />
         </>
       ),
@@ -249,8 +254,8 @@ function worthKnowing(s: Summary, toggleWholeDays: () => void): { key: string; s
       key: "without",
       says: (
         <>
-          {count(s.withoutPart.count, "booking")} {s.withoutPart.count === 1 ? "doesn’t" : "don’t"} say where. We put each where it was free.
-          <Lines list={s.withoutPart} />
+          {count(s.withoutPart.count, "entry", "entries")} of your old calendar {s.withoutPart.count === 1 ? "doesn’t" : "don’t"} say where {s.withoutPart.count === 1 ? "it is. We put it" : "they are. We put each"} where it was free. If you know better, pick the right one: the other can be sold.
+          <PickRoom lines={s.withoutPart.lines} rooms={s.parts.flatMap((p) => (p.label === null ? [] : [{ id: p.label, name: p.name }]))} onPick={pickRoom} />
         </>
       ),
     },

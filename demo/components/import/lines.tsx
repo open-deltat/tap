@@ -3,11 +3,20 @@ import type { UnsureLine } from "@open-deltat/examples/lib/import/unsure";
 import { SaveTable } from "./save-table";
 
 /** More than this on a page only slows it down. The rest is in the file. */
-const SHOWN = 200;
+export const SHOWN = 200;
 
 export const Download = ({ lines, name, says }: { lines: readonly (Line | UnsureLine)[]; name: string; says: string }) => (
   <SaveTable name={name} says={says} table={async () => (await import("@open-deltat/examples/lib/import/list-file")).listFile(lines)} />
 );
+
+/** Where a list is longer than what is shown of it. */
+export const Rest = ({ lines }: { lines: readonly Line[] }) =>
+  lines.length > SHOWN ? (
+    <div className="mt-1 flex flex-wrap items-center gap-x-4 text-[14px]">
+      <span>These are the first {SHOWN}.</span>
+      <Download lines={lines} name="bookings" says={`Download all ${lines.length.toLocaleString("en")} as a table`} />
+    </div>
+  ) : null;
 
 /** Every entry in question with its time, so that its owner finds it again in the old calendar. */
 export function Lines({ list }: { list: Listed }) {
@@ -26,12 +35,7 @@ export function Lines({ list }: { list: Listed }) {
           </li>
         ))}
       </ul>
-      {list.count > SHOWN ? (
-        <div className="mt-1 flex flex-wrap items-center gap-x-4 text-[14px]">
-          <span>These are the first {SHOWN}.</span>
-          <Download lines={list.lines} name="bookings" says={`Download all ${list.count.toLocaleString("en")} as a table`} />
-        </div>
-      ) : null}
+      <Rest lines={list.lines} />
     </>
   );
 }

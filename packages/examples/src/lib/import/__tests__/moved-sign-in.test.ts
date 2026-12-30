@@ -40,7 +40,7 @@ function copied(owner: string) {
   registry.register({ id: "c1", name: "Studio", slotMinutes: 30, timezone: "UTC", owner, notOpenYet: "old calendar" });
   const record: ImportRecord = {
     ...{ id: "i1", owner, createdAt: 1, name: "Studio", calendarIds: ["c1"], doing: null, saidYesTo: null, zone: "UTC", by: null, parts: [{ label: null, resourceIds: ["c1"] }] },
-    ...{ wholeDays: "close", link: null, fingerprint: "f", until: "2037-01-01", repeats: false, untilChosen: false, readAt: 1, oldRows: null, unsure: [], free: [], textDeleted: false },
+    ...{ wholeDays: "close", link: null, fingerprint: "f", until: "2037-01-01", repeats: false, untilChosen: false, readAt: 1, oldRows: null, unsure: [], free: [], guessed: [], textDeleted: false },
   };
   imports.put(record);
   return files;

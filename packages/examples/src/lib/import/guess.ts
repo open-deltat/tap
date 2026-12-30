@@ -102,33 +102,34 @@ export interface Splits {
   /** Every way that gives at least two. */
   readonly possible: readonly Split[];
   readonly guess: Split | null;
+  /** Ways that only the owner can say yes or no to. None where one is guessed. */
+  readonly unsure: readonly Split[];
 }
 
+/** Most entries that name a place are somebody's appointments there, so places are not asked about. They can still be chosen. */
+const ASKED_ABOUT: readonly LabelKind[] = ["room", "calendar"];
+
 /**
- * One calendar or several. A table (`isTable`) with several rooms means several. Anything else does
- * only when it explains why so many bookings are at the same time: somebody's calendars for work and
- * for home, or the three addresses they meet at, are one person. Apart, each would sell the
- * times the others have taken; together, too little is on offer at worst. `toldBy` gives the entries
- * with the rooms of that kind taken apart.
+ * One calendar or several. A table (`isTable`) with several rooms means several, and so does what
+ * explains why so many bookings are at the same time. Otherwise two calendars can be two treatment
+ * rooms, or one person's work and home: apart, each would sell the times the other has taken. So
+ * rooms and calendars that most bookings name are `unsure`. `toldBy` gives the entries with the rooms
+ * of that kind taken apart.
  */
 export function guessSplit(entries: readonly SourceEntry[], toldBy: (by: LabelKind) => readonly SourceEntry[], isTable: boolean): Splits {
   const possible = LABEL_KINDS.map((by) => splitBy(toldBy(by), by)).filter(({ parts }) => parts.length >= 2 && parts.length <= MAX_PARTS);
   const all = together(entries);
-  const guess = possible.find((split) => {
-    const mostlyNamed = split.without.length <= entries.length * 0.3;
-    const explains = all.usual && split.overlapping < all.overlapping / 2;
-    return isTable || (mostlyNamed && explains);
-  });
-  return { possible, guess: guess ?? null };
+  const mostlyNamed = possible.filter((split) => split.without.length <= entries.length * 0.3);
+  const guess = isTable ? possible[0] : mostlyNamed.find((split) => all.usual && split.overlapping < all.overlapping / 2);
+  return { possible, guess: guess ?? null, unsure: guess ? [] : mostlyNamed.filter((split) => ASKED_ABOUT.includes(split.by)) };
 }
 
 export interface Known {
   /** What is booked on a part already, besides these entries. */
   readonly takenOn: (part: string) => readonly Span[];
-  /** The part an entry was given the last time, which it keeps. */
+  /** The part an entry was given the last time, which it keeps, or that its owner picked for it. */
   readonly givenBefore: (entry: SourceEntry) => string | undefined;
 }
-export const NOTHING_KNOWN: Known = { takenOn: () => [], givenBefore: () => undefined };
 
 /**
  * Give the entries that name no room one that is free then. Where they really go, only the owner

@@ -26,12 +26,6 @@ export function CalendarList({ calendars }: { calendars: readonly CalendarRow[] 
               <span className="block truncate text-[15px] font-medium text-dt-ink underline-offset-4 group-hover:underline">{c.name}</span>
               <span className="mt-0.5 block text-[13px] text-dt-ink-3">
                 {c.timezone.replaceAll("_", " ")}
-                {c.open ? null : (
-                  <>
-                    {" · "}
-                    <span className="font-medium text-dt-held-ink">Not open yet</span>
-                  </>
-                )}
                 {c.waiting === null ? null : (
                   <>
                     {" · "}
@@ -48,6 +42,14 @@ export function CalendarList({ calendars }: { calendars: readonly CalendarRow[] 
               <ArrowUpRight className="size-3.5" />
             </Link>
           </div>
+          {c.open ? null : (
+            <p className="flex flex-wrap items-center gap-x-4 px-5 pb-3 text-[14px] leading-relaxed text-dt-held-ink sm:px-6">
+              Nobody can book here yet. People still book in your old calendar.
+              <Link href={`/dashboard/c/${c.id}#switch-over`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
+                Switch over
+              </Link>
+            </p>
+          )}
         </li>
       ))}
     </ul>

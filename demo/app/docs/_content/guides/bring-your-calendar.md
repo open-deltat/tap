@@ -45,13 +45,15 @@ Before it copies the table, Δt asks whether everything from your old calendar i
 | --- | --- |
 | Opening hours | Guessed from when your bookings are, because an export doesn't say. With fewer than eight bookings it starts from Monday to Friday, 9 to 5 |
 | Length of a new booking | The usual length of your bookings |
-| Rooms, courts, tables | The rooms or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both, also where it stands in the calendar of only one of them. If most bookings name no room, one calendar for everything is suggested first |
+| Rooms, courts, tables | The rooms or the calendars in the file. Each becomes a calendar, or a table on the plan of one calendar. One booking of two rooms takes both, also where it stands in the calendar of only one of them. Where the file doesn't show whether two of them can be booked at the same time, Δt asks. If most bookings name no room, one calendar for everything is suggested first |
 | How many fit at the same time | One, until you say more. In a class, raise it |
 | Time zone | The file. If it names none, your browser's |
 
 Then compare two weeks. Δt lists each room day by day, with the first start, the last end and the number of bookings. Put your old calendar beside it. Above the list is whatever stands out: bookings shorter than 10 minutes or more than four times as long as usual, starts between 23:00 and 06:00, whole days, and a room with far fewer bookings than the others. Δt only shows these. It changes nothing and stops nothing.
 
-In a calendar file, a room that is not one room is asked about: "Courts 1-3" is offered as Court 1, Court 2 and Court 3, and for "any" you can say that no room in particular is meant.
+In a calendar file, a room that is not one room is asked about: "Courts 1-3" is offered as Court 1, Court 2 and Court 3, "1+2" as Court 1 and Court 2, and for "any" you can say that no room in particular is meant.
+
+A booking that names no room, where the others do, is put into one that is free then. You see each of them and can pick another room. When you switch over, those you left as they were are shown once more.
 
 Whole days that are marked as free are asked about one by one: keep the day closed, or leave it open. Google Calendar marks every whole-day entry as free unless you change it, so your holiday and a birthday look the same in the file. Nothing is copied before you have answered.
 
@@ -73,7 +75,7 @@ Only one of the two calendars should take bookings at any time. So the copy stay
 
 1. Stop your old calendar from taking bookings.
 2. Press **Switch over now**. With a link, Δt reads the old calendar once more. With a file, add a newer export, or say that nothing changed.
-3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, entries that are marked as free, and entries Δt is not sure about, with names and times. For a new whole day that is marked as free, say whether it stays closed. The same two weeks are there to compare once more.
+3. Look at what is different since the copy: new, moved, changed and missing bookings, rooms with a new name, entries that are marked as free, and entries Δt is not sure about, with names and times. For each missing booking, say whether its time is free now or stays taken. A table can't tell Δt that a booking was moved, so there it is one missing and one new, and Δt points out that the name is the same. For a new whole day that is marked as free, say whether it stays closed. The same two weeks are there to compare once more.
 4. If entries are not copied, or are marked as free at a time of day, tick that you have looked through them. The calendar doesn't open before that.
 5. Say yes, and the calendar opens. If anything changed in the old one while you were looking, even one name or one end time, nothing happens and you see the new differences first.
 

@@ -33,16 +33,19 @@ const ENTRY_LETTERS = 9;
 const TIME_LETTERS = 9;
 const entryPart = ({ uid }: Pick<SourceEntry, "uid">): string => `0${digest([uid], ENTRY_LETTERS)}`;
 const timePart = ({ uid, start, end }: Pick<SourceEntry, "uid" | "start" | "end">): string => digest([uid, start, end], TIME_LETTERS);
-const keyOf = (entry: SourceEntry): string => `${entryPart(entry)}${timePart(entry)}`;
+/** The same for all dates of a repeating entry, and in every export. */
+export const entryIdOf = entryPart;
+export const keyOf = (entry: SourceEntry): string => `${entryPart(entry)}${timePart(entry)}`;
 const KEY_LENGTH = 1 + ENTRY_LETTERS + TIME_LETTERS;
 const keyIn = (id: string): string => id.slice(0, KEY_LENGTH);
+export const entryIn = (key: string): string => key.slice(0, 1 + ENTRY_LETTERS);
 /** Of a booking for the entry that `key` stands for. */
 export const pieceIdOf = (key: string, resourceId: string, { copy, start, end }: Span & { readonly copy: number }): string => `${keyIn(key)}${digest([resourceId, copy, start, end], 26 - KEY_LENGTH)}`;
 /** Of what is remembered about an entry that is not exactly one booking. deltat has nothing by that id. */
 const oldEntryIdOf = (key: string, resourceId: string): string => `${key}${digest([resourceId, "whole"], 26 - KEY_LENGTH)}`;
 
 /** Who the owner sees on the booking. */
-const whoIs = (entry: SourceEntry): string => entry.name ?? entry.title ?? "Booked in your old calendar";
+export const whoIs = (entry: SourceEntry): string => entry.name ?? entry.title ?? "Booked in your old calendar";
 
 /** What the owner sees on a booking, beside its time. */
 export type Said = Pick<BookingDetails, "name" | "email" | "note">;
@@ -150,23 +153,57 @@ export function beforeOn({ resourceId, imported, remembered }: Pick<Present, "re
   }));
 }
 
-/** What the old calendar says now against what was copied from it before, booking by booking. */
-export function compare(present: readonly Present[], entriesOn: (resourceId: string) => readonly SourceEntry[], gone: "remove" | "keep"): Compared {
-  let old = present.flatMap(beforeOn);
-  let now = present.flatMap(({ resourceId }) => [...new Map(entriesOn(resourceId).map((entry): [string, Wanted] => [keyOf(entry), { key: keyOf(entry), resourceId, entry }])).values()]);
-  /** Take out of both what is the same by these words. */
-  const pair = (ofOld: (b: Before) => readonly unknown[], ofNow: (w: Wanted) => readonly unknown[]) => {
-    const waiting = Map.groupBy(old, (b) => JSON.stringify(ofOld(b)));
-    const pairs = now.flatMap((to) => {
-      const from = waiting.get(JSON.stringify(ofNow(to)))?.shift();
-      return from ? [{ from, to }] : [];
-    });
+/** The one that starts closest to `start`, and the earlier of two that are as close. */
+const nearestTo = <T>(start: number, all: readonly T[], startOf: (one: T) => number): T | undefined =>
+  all.reduce<T | undefined>((best, one) => {
+    if (best === undefined) return one;
+    const [far, near] = [Math.abs(startOf(best) - start), Math.abs(startOf(one) - start)];
+    return near < far || (near === far && startOf(one) < startOf(best)) ? one : best;
+  }, undefined);
+
+/** What the old calendar says now against what was copied from it before, booking by booking. `staysTaken` is asked about each that is no longer there. */
+export function compare(present: readonly Present[], entriesOn: (resourceId: string) => readonly SourceEntry[], staysTaken: (b: Before) => boolean): Compared {
+  const allOld = present.flatMap(beforeOn);
+  const allNow = present.flatMap(({ resourceId }) => [...new Map(entriesOn(resourceId).map((entry): [string, Wanted] => [keyOf(entry), { key: keyOf(entry), resourceId, entry }])).values()]);
+  let [old, now] = [allOld, allNow];
+  type Pair = { readonly from: Before; readonly to: Wanted };
+  const takeOut = (pairs: readonly Pair[]): readonly Pair[] => {
     const [usedOld, usedNow] = [new Set(pairs.map((p) => p.from)), new Set(pairs.map((p) => p.to))];
     old = old.filter((b) => !usedOld.has(b));
     now = now.filter((w) => !usedNow.has(w));
     return pairs;
   };
-  const uidOf = (key: string) => key.slice(0, 1 + ENTRY_LETTERS);
+  /** Take out of both what is the same by these words. */
+  const pair = (ofOld: (b: Before) => readonly unknown[], ofNow: (w: Wanted) => readonly unknown[]) => {
+    const waiting = Map.groupBy(old, (b) => JSON.stringify(ofOld(b)));
+    return takeOut(
+      now.flatMap((to) => {
+        const from = waiting.get(JSON.stringify(ofNow(to)))?.shift();
+        return from ? [{ from, to }] : [];
+      })
+    );
+  };
+  /**
+   * The same for the dates of one entry, which can be many. Where one of them is cancelled and another
+   * is new at the far end, nobody moved anything. So two belong together only where each is the
+   * closest to the other, also among those that stayed.
+   */
+  const pairDates = (where: (at: { readonly resourceId: string }) => string) => {
+    const [before, after] = [
+      Map.groupBy(allOld, (b) => JSON.stringify([entryIn(b.key), b.name, where(b)])),
+      Map.groupBy(allNow, (w) => JSON.stringify([entryIn(w.key), whoIs(w.entry), where(w)])),
+    ];
+    const isOpen = new Set(old);
+    return takeOut(
+      now.flatMap((to) => {
+        const same = JSON.stringify([entryIn(to.key), whoIs(to.entry), where(to)]);
+        const from = nearestTo(to.entry.start, before.get(same) ?? [], (b) => b.start);
+        if (!from || !isOpen.has(from) || nearestTo(from.start, after.get(same) ?? [], (w) => w.entry.start) !== to) return [];
+        isOpen.delete(from);
+        return [{ from, to }];
+      })
+    );
+  };
 
   const same = pair(
     (b) => [b.resourceId, b.key],
@@ -183,18 +220,12 @@ export function compare(present: readonly Present[], entriesOn: (resourceId: str
       (b) => [b.key, b.name],
       (w) => [w.key, whoIs(w.entry)]
     ),
-    ...pair(
-      (b) => [uidOf(b.key), b.name, b.resourceId],
-      (w) => [uidOf(w.key), whoIs(w.entry), w.resourceId]
-    ),
-    ...pair(
-      (b) => [uidOf(b.key), b.name],
-      (w) => [uidOf(w.key), whoIs(w.entry)]
-    ),
+    ...pairDates((at) => at.resourceId),
+    ...pairDates(() => ""),
   ];
   const keep = new Map([
     ...renumbered.flatMap(({ from, to }) => from.ids.map((id) => [id, to.entry] as const)),
-    ...(gone === "keep" ? old : []).flatMap((b) => b.ids.map((id) => [id, null] as const)),
+    ...old.filter(staysTaken).flatMap((b) => b.ids.map((id) => [id, null] as const)),
   ]);
   const placed = [...same.map((p) => p.to), ...moved.map((p) => p.to), ...now];
   const entries = Map.groupBy(placed, (w) => w.resourceId);

@@ -61,6 +61,8 @@ const ImportRecord = z.object({
       line: Line.nullable(),
     })
   ),
+  /** The bookings that name no room and got one that was free (`keyOf`), for the owner to see again before they open. */
+  guessed: z.array(z.string()),
   /** Whether what its entries say is deleted already, because nobody switched over. */
   textDeleted: z.boolean(),
 });
