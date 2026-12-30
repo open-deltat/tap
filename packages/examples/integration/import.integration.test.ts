@@ -23,6 +23,7 @@ import { noGuestMail, type GuestMail, type GuestNote } from "../src/lib/guest-ma
 import { createHoldBudget } from "../src/lib/hold-budget";
 import { createImportService, type ImportDeps, type Look, type Source } from "../src/lib/import/import-service";
 import { openImports } from "../src/lib/import/imports";
+import { createStillTaken } from "../src/lib/import/still-taken";
 import { openUnderway } from "../src/lib/import/underway";
 import { MAX_BOOKINGS, type Choices, type Listed } from "../src/lib/import/understand";
 import type { Read } from "../src/lib/import/source";
@@ -130,15 +131,16 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     },
   };
   const notify = async () => {};
-  const cancelling = openCancelling(file("cancelling"), { dt });
+  const stillTaken = createStillTaken({ dt, details, registry, now });
+  const cancelling = openCancelling(file("cancelling"), { dt, details, stillTaken });
   const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments, mail };
   const meetings = createMeetingService({ dt, registry, store: openMeetingRequestStore(file("requests"), { now }), details, notify, mail, now });
-  const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, meetings, details, mail, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
+  const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, stillTaken, meetings, details, mail, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
   const fetchPublic: PublicFetch = async (address) => {
     const answer = await link(address);
     return answer.ok ? { ok: true, url: new URL(address), body: answer.value } : { ok: false, why: "down" };
   };
-  const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, mail, imports: openImports(files.imports), underway: openUnderway(files.underway), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
+  const deps: ImportDeps = { dt, registry, details, stillTaken, calendars, payments: noPayments, mail, imports: openImports(files.imports), underway: openUnderway(files.underway), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
   const direct = createDirectBookings({ ...booking, payments: { ...noPayments, start: async () => ({ ok: false, error: "nothing is paid here" }) }, meetings, cancelling, notify, holdBudget: createHoldBudget({ anybodySignsUp: () => false }), bookingBase: null, now });
   const service = createImportService(deps);
   /** Look, and say yes to what was seen. */
@@ -166,7 +168,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     return held.ok ? commitHold(booking, id, held.value.holdId, "Walk-in", null, `https://issuer.test#${person}`) : held;
   };
   const booked = async (id: string) => (await dt.bookings.get(id)).sort((a, b) => a.start - b.start || a.end - b.end);
-  return { dt, registry, details, deps, service, agree, copyOf, bringFrom, bring, again, hold, book, booked, booking, files, calendars, direct, mailed, mine: { dt, registry, details, payments: noPayments, cancelling, meetings, mail, now } };
+  return { dt, registry, details, deps, service, agree, copyOf, bringFrom, bring, again, hold, book, booked, booking, files, calendars, direct, mailed, stillTaken, mine: { dt, registry, details, payments: noPayments, cancelling, stillTaken, meetings, mail, now } };
 }
 
 /** Times people booked, enough of them to show the opening hours. */
@@ -217,10 +219,9 @@ describe.skipIf(!enabled)("bringing a calendar over", () => {
     const { import: made, summary } = must(await s.bring([...tenDays(), { uid: "x", start: at(0, 9, 30), end: at(0, 11), guest: "Ben" }, { uid: "y", start: at(1, 9), end: at(1, 10), guest: "Cem" }], { week: EVERY_DAY }));
     const id = the(made.calendars[0]).id;
     expect([summary.capacity, summary.most, whatIn(summary.overlaps)]).toEqual([1, 2, ["Ben", "Cem"]]);
-    const { bookings } = must(await getOwnedCalendar(s.mine, { id, owner: OWNER }));
+    const { bookings, oldEntries } = must(await getOwnedCalendar(s.mine, { id, owner: OWNER }));
     expect(bookings.filter((b) => b.start < at(1, 0)).map((b) => [b.start, b.end])).toEqual([[at(0, 9), at(0, 10)], [at(0, 10), at(0, 11)]]);
-    const said = JSON.stringify(bookings.map((b) => b.who));
-    expect(["Ben", "Cem"].every((name) => said.includes(name))).toBe(true);
+    expect(oldEntries.map((e) => [e.who.name, e.start, e.end, e.pieces.length])).toEqual([["Ben", at(0, 9, 30), at(0, 11), 1], ["Cem", at(1, 9), at(1, 10), 0]]);
   });
 
   test("a day off closes every place of a class, around who is booked already", async () => {
@@ -275,7 +276,8 @@ describe.skipIf(!enabled)("several rooms in one export", () => {
     const { import: made, summary } = must(await s.bring(events, { week: EVERY_DAY, splitBy: "room" }));
     expect(whatIn(summary.withoutPart).sort()).toEqual(["Nobody", "Somebody"]);
     const change = await s.again(made.id, fromIcs([...events, meeting("f", 0, 14, "First come", "Room 1")]));
-    expect([change.moved.count, change.gone.count, change.unchanged]).toEqual([0, 0, 13]);
+    // Also the one that found no room at all.
+    expect([change.moved.count, change.gone.count, change.unchanged]).toEqual([0, 0, 14]);
   });
 
   test("one booking of two rooms takes both, from a row for each or from two rooms invited", async () => {
@@ -1157,7 +1159,7 @@ describe.skipIf(!enabled)("the guests of the old calendar", () => {
     const newer: Look = { source: fromIcs(guests().slice(1).map((g, i) => (i === 0 ? { ...g, start: at(1, 11), end: at(1, 12) } : g))), nothingChanged: false, gone: "remove", rooms: {}, freeDays: {}, until: null };
     await s.agree(made.id, newer);
     const [first] = await s.booked(id);
-    expect(must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: the(first).id }))).toEqual({ guestIsMailed: false, refunded: false });
+    expect(must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: the(first).id }))).toEqual({ guestIsMailed: false, refunded: false, stillTaken: [] });
     must(await deleteOwnedCalendar(s.mine, { id, owner: OWNER }));
 
     const other = must(await s.copyOf(fromIcs(guests()), { name: "Again" })).import;
@@ -1185,16 +1187,259 @@ describe.skipIf(!enabled)("the guests of the old calendar", () => {
   });
 });
 
-describe.skipIf(!enabled)("whatever the old calendar looks like", () => {
-  /** The same numbers every run, so that a failure can be looked at. */
-  const random = (seed: number) => {
-    const state = { n: seed };
-    return (below: number) => {
-      state.n = (state.n * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return Math.floor((state.n / 2_147_483_648) * below);
-    };
+/** The same numbers every run, so that a failure can be looked at. */
+const random = (seed: number) => {
+  const state = { n: seed };
+  return (below: number) => {
+    state.n = (state.n * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return Math.floor((state.n / 2_147_483_648) * below);
+  };
+};
+
+describe.skipIf(!enabled)("two entries of the old calendar at the same time", () => {
+  type Site = ReturnType<typeof site>;
+  const fair: Old = { uid: "fair", start: at(3, 9), end: at(3, 17), title: "Fair" };
+  const visit: Old = { uid: "visit", start: at(3, 12), end: at(3, 13), title: "Visit" };
+  const opened = async (s: Site, events: readonly Old[], choices: Choices = {}) => {
+    const made = must(await s.bring([...tenDays(8), ...events], { week: EVERY_DAY, ...choices })).import;
+    return { made, id: the(made.calendars[0]).id };
+  };
+  /** Everything the owner sees on that day, whole and by name. */
+  const seen = async (s: Site, id: string, day = 3) => {
+    const { bookings, oldEntries } = must(await getOwnedCalendar(s.mine, { id, owner: OWNER }));
+    const pieces = new Set(oldEntries.flatMap((e) => e.pieces));
+    return [...oldEntries, ...bookings.filter((b) => !pieces.has(b.id))]
+      .filter((b) => b.start < at(day + 1, 0) && b.end > at(day, 9))
+      .sort((a, b) => a.start - b.start || b.end - a.end)
+      .map((b) => ({ id: b.id, what: `${b.who?.name} ${wall(b.start).slice(11)}-${wall(b.end).slice(11)}` }));
+  };
+  const said = async (s: Site, id: string, day?: number) => (await seen(s, id, day)).map((b) => b.what);
+  const cancel = async (s: Site, id: string, name: string) => must(await cancelOwnedBooking(s.mine, { id, owner: OWNER, bookingId: the((await seen(s, id)).find((b) => b.what.startsWith(name))).id }));
+  const free = async (s: Site, id: string, day = 3) => {
+    const hours: number[] = [];
+    for (let hour = 9; hour < 20; hour += 1) {
+      const held = await holdSlot(s.booking, id, at(day, hour), at(day, hour + 1), `https://issuer.test#${randomUUID()}`);
+      if (!held.ok) continue;
+      hours.push(hour);
+      await s.dt.holds.release(held.value.holdId);
+    }
+    return hours;
   };
 
+  test("one inside another stays taken when the owner cancels the outer one, and is shown with its time and name", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, visit]);
+    expect(await said(s, id)).toEqual(["Fair 09:00-17:00", "Visit 12:00-13:00"]);
+    await cancel(s, id, "Fair");
+    expect(await said(s, id)).toEqual(["Visit 12:00-13:00"]);
+    expect(await free(s, id)).toEqual([9, 10, 11, 13, 14, 15, 16, 17, 18, 19]);
+    // And goes when it is cancelled itself.
+    await cancel(s, id, "Visit");
+    expect([await said(s, id), (await free(s, id)).length]).toEqual([[], 11]);
+  });
+
+  test("the inner one can be cancelled first, and then goes with nothing left of it", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, visit]);
+    await cancel(s, id, "Visit");
+    expect([await said(s, id), await free(s, id)]).toEqual([["Fair 09:00-17:00"], [17, 18, 19]]);
+    await cancel(s, id, "Fair");
+    expect(await free(s, id)).toHaveLength(11);
+  });
+
+  test("over MCP too", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, visit]);
+    const day = wall(at(3, 0)).slice(0, 10);
+    const list = async () => must(await s.calendars.bookings(OWNER, { calendarId: id, fromDay: day, toDay: day, limit: 50 })).bookings.filter((b) => b.start >= at(3, 9));
+    expect((await list()).map((b) => [b.who?.name, b.start, b.end])).toEqual([["Fair", fair.start, fair.end], ["Visit", visit.start, visit.end]]);
+    must(await s.calendars.cancelBooking(OWNER, id, the((await list())[0]).id));
+    expect((await list()).map((b) => [b.who?.name, b.start, b.end])).toEqual([["Visit", visit.start, visit.end]]);
+    expect(refusal(await s.hold(id, visit.start, visit.end))).not.toBeNull();
+  });
+
+  test("partly overlapping, each keeps its whole time when the other goes", async () => {
+    for (const [goes, stays, left] of [["Early", "Late 11:00-14:00", [9, 10, 14, 15, 16, 17, 18, 19]], ["Late", "Early 09:00-12:00", [12, 13, 14, 15, 16, 17, 18, 19]]] as const) {
+      const s = site();
+      const { id } = await opened(s, [{ uid: "e", start: at(3, 9), end: at(3, 12), title: "Early" }, { uid: "l", start: at(3, 11), end: at(3, 14), title: "Late" }]);
+      expect(await said(s, id)).toEqual(["Early 09:00-12:00", "Late 11:00-14:00"]);
+      await cancel(s, id, goes);
+      expect([await said(s, id), await free(s, id)]).toEqual([[stays], [...left]]);
+    }
+  });
+
+  test("three inside each other, and three at the same time, go one after the other", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, { uid: "mid", start: at(3, 10), end: at(3, 14), title: "Middle" }, visit]);
+    await cancel(s, id, "Fair");
+    expect([await said(s, id), await free(s, id)]).toEqual([["Middle 10:00-14:00", "Visit 12:00-13:00"], [9, 14, 15, 16, 17, 18, 19]]);
+    await cancel(s, id, "Middle");
+    expect([await said(s, id), (await free(s, id)).includes(12)]).toEqual([["Visit 12:00-13:00"], false]);
+
+    const same = site();
+    const { id: other } = await opened(same, ["Ann", "Ben", "Cem"].map((title) => ({ uid: title, start: at(3, 12), end: at(3, 13), title })));
+    for (const left of [2, 1]) {
+      await cancel(same, other, the((await said(same, other))[0]).slice(0, 3));
+      expect([(await said(same, other)).length, (await free(same, other)).includes(12)]).toEqual([left, false]);
+    }
+    await cancel(same, other, the((await said(same, other))[0]).slice(0, 3));
+    expect(await free(same, other)).toContain(12);
+  });
+
+  test("in several rooms, on each of them by itself", async () => {
+    const s = site();
+    const made = must(
+      await s.bring(
+        [
+          { ...fair, rooms: ["Room A"] },
+          { uid: "other", start: at(3, 12), end: at(3, 14), title: "Other", rooms: ["Room B"] },
+          { ...visit, rooms: ["Room A", "Room B"] },
+        ],
+        { week: EVERY_DAY, splitBy: "room" }
+      )
+    ).import;
+    const [a, b] = made.calendars.map((c) => c.id);
+    await cancel(s, the(a), "Fair");
+    await cancel(s, the(b), "Other");
+    for (const id of [the(a), the(b)]) expect([await said(s, id), (await free(s, id)).includes(12)]).toEqual([["Visit 12:00-13:00"], false]);
+  });
+
+  test("where two fit, the third gets the place of whoever goes, and a place its owner adds", async () => {
+    const s = site();
+    const three = ["Ann", "Ben", "Cem"].map((title): Old => ({ uid: title, start: at(3, 12), end: at(3, 13), title }));
+    const { id } = await opened(s, three, { capacity: 2 });
+    await cancel(s, id, "Ann");
+    expect([(await said(s, id)).length, (await free(s, id)).includes(12)]).toEqual([2, false]);
+
+    const other = site();
+    const { id: more } = await opened(other, three, { capacity: 2 });
+    must(await setOwnedCalendarShape(other.mine, { id: more, owner: OWNER, capacity: 3, bufferMinutes: 0 }));
+    expect((await free(other, more)).includes(12)).toBe(false);
+    expect((await other.booked(more)).filter((b) => b.start === at(3, 12))).toHaveLength(3);
+  });
+
+  test("a day off stays closed when the appointment on it is cancelled", async () => {
+    const s = site();
+    const { id } = await opened(s, [{ uid: "off", start: at(3, 0), end: at(4, 0), wholeDay: true, title: "Closed" }, visit]);
+    await cancel(s, id, "Visit");
+    expect([await said(s, id), await free(s, id)]).toEqual([["Closed 00:00-00:00"], []]);
+  });
+
+  test("the time kept free after each booking changes nothing about it", async () => {
+    const s = site();
+    const { made, id } = await opened(s, tenDays(8));
+    must(await setOwnedCalendarShape(s.mine, { id, owner: OWNER, capacity: 1, bufferMinutes: 30 }));
+    await s.again(made.id, fromIcs([...tenDays(8), fair, visit]));
+    await cancel(s, id, "Fair");
+    // Every hour and a half from eight on. Eleven is too soon before the visit.
+    expect([await said(s, id), await free(s, id)]).toEqual([["Visit 12:00-13:00"], [14, 17]]);
+    expect(refusal(await s.hold(id, at(3, 12, 30), at(3, 13, 30)))).not.toBeNull();
+  });
+
+  test("the same export once more changes nothing, before the outer one goes and after", async () => {
+    const s = site();
+    const { made, id } = await opened(s, [fair, visit]);
+    const both = fromIcs([...tenDays(8), fair, visit]);
+    expect(await s.again(made.id, both)).toMatchObject({ unchanged: 12, added: { count: 0 }, moved: { count: 0 }, changed: { count: 0 }, gone: { count: 0 }, overlaps: { count: 0 } });
+    await cancel(s, id, "Fair");
+    // Cancelled there as well.
+    const change = await s.again(made.id, fromIcs([...tenDays(8), visit]));
+    expect(change).toMatchObject({ unchanged: 11, added: { count: 0 }, gone: { count: 0 } });
+    expect([await said(s, id), (await free(s, id)).includes(12)]).toEqual([["Visit 12:00-13:00"], false]);
+    // Not cancelled there, so it is taken here again, and the inner one is still known.
+    expect(whatIn((await s.again(made.id, both)).added)).toEqual(["Fair"]);
+    await cancel(s, id, "Fair");
+    expect(await said(s, id)).toEqual(["Visit 12:00-13:00"]);
+  });
+
+  test("a newer export without the outer one, or with the inner one elsewhere", async () => {
+    for (const gone of ["remove", "keep"] as const) {
+      const s = site();
+      const { made, id } = await opened(s, [fair, visit]);
+      expect(whatIn((await s.again(made.id, fromIcs([...tenDays(8), visit]), "remove")).gone)).toEqual(["Fair"]);
+      expect([await said(s, id), (await free(s, id)).includes(12)]).toEqual([["Visit 12:00-13:00"], false]);
+      expect(whatIn((await s.again(made.id, fromIcs(tenDays(8)), gone)).gone)).toEqual(["Visit"]);
+      expect((await free(s, id)).includes(12)).toBe(gone === "remove");
+    }
+    const s = site();
+    const { made, id } = await opened(s, [fair, visit]);
+    expect(whatIn((await s.again(made.id, fromIcs([...tenDays(8), fair, { ...visit, start: at(3, 15), end: at(3, 16) }]))).moved)).toEqual(["Visit"]);
+    await cancel(s, id, "Fair");
+    expect((await free(s, id)).filter((h) => h >= 9 && h < 17)).toEqual([9, 10, 11, 12, 13, 14, 16]);
+  });
+
+  test("taken back, nothing of either is left", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs([...tenDays(8), fair, visit]), { week: EVERY_DAY })).import;
+    const id = the(made.calendars[0]).id;
+    must(await s.service.undo(OWNER, made.id));
+    expect(await s.details.forCalendars([id])).toEqual([]);
+  });
+
+  test("somebody who booked here goes: the entry of the old calendar at that time gets it", async () => {
+    const s = site();
+    const { made, id } = await opened(s, []);
+    must(await s.book(id, at(3, 12), at(3, 13)));
+    expect(whatIn((await s.again(made.id, fromIcs([...tenDays(8), visit]))).clashes)).toEqual(["Visit"]);
+    await cancel(s, id, "Walk-in");
+    expect([await said(s, id), (await free(s, id)).includes(12)]).toEqual([["Visit 12:00-13:00"], false]);
+  });
+
+  test("somebody who only held the time lets it go: the same", async () => {
+    const s = site();
+    const { made, id } = await opened(s, []);
+    const held = must(await s.hold(id, at(3, 12), at(3, 13)));
+    await s.again(made.id, fromIcs([...tenDays(8), visit]));
+    await s.dt.holds.release(held.holdId);
+    expect((await free(s, id)).includes(12)).toBe(false);
+    await s.stillTaken.finish();
+    expect(await s.booked(id)).toHaveLength(11);
+  });
+
+  test("cancelled past the app, or cut off right after the cancel: nobody can hold it, and the next start books it", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, visit]);
+    await s.dt.bookings.cancel(the((await s.booked(id)).find((b) => b.start === fair.start)).id);
+    expect((await free(s, id)).includes(12)).toBe(false);
+    await s.stillTaken.finish();
+    expect((await s.booked(id)).filter((b) => b.start === visit.start)).toHaveLength(1);
+  });
+
+  test("somebody asks to be forgotten: the time stays taken, and the name is gone", async () => {
+    const s = site();
+    const { id } = await opened(s, [fair, { ...visit, guest: "Vera" }]);
+    expect(await said(s, id)).toContain("Vera 12:00-13:00");
+    expect(await s.details.erase({ email: "vera@example.com" })).toBe(1);
+    expect(readFileSync(s.files.details, "utf8")).not.toContain("era");
+    await cancel(s, id, "Fair");
+    expect((await free(s, id)).includes(12)).toBe(false);
+  });
+
+  test("whoever goes in whichever order, nothing that is left can be sold", async () => {
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const s = site();
+      const next = random(seed);
+      const capacity = 1 + (seed % 3);
+      const events = Array.from({ length: 14 }, (_, i): Old => {
+        const start = at(3, 9 + next(8), 30 * next(2));
+        return { uid: `r${i}`, title: `T${i}.`, start, end: start + 30 * MIN * (1 + next(8)) };
+      });
+      const { id } = await opened(s, events, { capacity, slotMinutes: 30 });
+      const left = [...events];
+      while (left.length > 0) {
+        const [goes] = left.splice(next(left.length), 1);
+        await cancel(s, id, the(goes?.title));
+        const kept = await s.booked(id);
+        for (let half = at(3, 9); half < at(4, 0); half += 30 * MIN) {
+          const during = <T extends { start: number; end: number }>(list: readonly T[]) => list.filter((e) => e.start <= half && e.end > half).length;
+          expect({ seed, half, left: left.length, taken: during(kept) }).toEqual({ seed, half, left: left.length, taken: Math.min(capacity, during(left)) });
+        }
+      }
+    }
+  }, 60_000);
+});
+
+describe.skipIf(!enabled)("whatever the old calendar looks like", () => {
   test("no quarter of an hour that was full there can be held here, and no free one is lost", async () => {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       const s = site();

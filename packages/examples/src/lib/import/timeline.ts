@@ -53,8 +53,15 @@ export interface PlannedBooking extends Span {
   readonly entry: SourceEntry;
   /** Counts the places that a day off, or a booking of several rooms, takes up where several fit at a time. */
   readonly copy: number;
-  /** Entries of the old calendar at the same time that found no room beside it. */
-  readonly beside: readonly SourceEntry[];
+}
+
+/** An entry that is not exactly one booking here: in pieces, in several places, or without room for some or all of it. */
+export interface InPieces {
+  readonly entry: SourceEntry;
+  /** Places it takes at a time. */
+  readonly places: number;
+  /** When it has fewer than that, with the turnover after it. Something else has that time. */
+  readonly lacks: readonly Span[];
 }
 
 /** An entry that did not fit whole. */
@@ -67,6 +74,18 @@ export interface Crowded {
 export interface Placed {
   readonly bookings: readonly PlannedBooking[];
   readonly crowded: readonly Crowded[];
+  /** Also the days off that are laid around an appointment. */
+  readonly inPieces: readonly InPieces[];
+}
+
+/** `span` with the time after it that deltat keeps free. */
+export const withTurnover = ({ start, end }: Span, turnover: number): Span => ({ start, end: end + turnover });
+
+/** The parts of an entry for which its own bookings give it fewer than `places`. All with their turnover. A gap no longer than that cannot be sold. */
+export function lacking(needs: Span, own: readonly Span[], places: number, turnover: number): Span[] {
+  const mine = createTimeline<Span>(places);
+  own.forEach((span) => mine.put(span));
+  return mine.open(needs).filter((part) => part.end - part.start > turnover);
 }
 
 /** Times before days, so that a day off is laid around the appointments on it. Always the same order, so the same file always gives the same bookings. */
@@ -88,15 +107,15 @@ export interface Ground {
 
 /** Lay the entries out on one thing that can be booked. */
 export async function placeEntries(entries: readonly SourceEntry[], { capacity, turnover, taken, kept = [], placesOf = () => 1 }: Ground): Promise<Placed> {
-  type Put = Span & { readonly planned: { entry: SourceEntry; copy: number; beside: SourceEntry[] } | "booked here" | "kept" };
+  type Put = Span & { readonly isOurs: boolean };
   // Everything on the timeline carries its turnover. A gap no longer than that cannot be sold here,
   // so where only such a gap is left of an entry, there is nothing to protect.
-  const withTurnover = ({ start, end }: Span): Span => ({ start, end: end + turnover });
   const timeline = createTimeline<Put>(capacity);
-  taken.forEach((span) => timeline.put({ ...withTurnover(span), planned: "booked here" }));
-  kept.forEach((span) => timeline.put({ ...withTurnover(span), planned: "kept" }));
-  const bookings: Put[] = [];
+  taken.forEach((span) => timeline.put({ ...withTurnover(span, turnover), isOurs: true }));
+  kept.forEach((span) => timeline.put({ ...withTurnover(span, turnover), isOurs: false }));
+  const bookings: PlannedBooking[] = [];
   const crowded: Crowded[] = [];
+  const inPieces: InPieces[] = [];
   const seen = new Set<string>();
   const turn = takeTurns();
   for (const entry of inOrder(entries)) {
@@ -105,34 +124,27 @@ export async function placeEntries(entries: readonly SourceEntry[], { capacity, 
     if (seen.has(same)) continue;
     seen.add(same);
 
-    const needs = withTurnover(entry);
-    const open = () => timeline.open(needs).filter((part) => part.end - part.start > turnover);
-    const put = (parts: readonly Span[], copy: number) =>
-      parts.forEach(({ start, end }) => {
-        const booking = { start, end, planned: { entry, copy, beside: [] } };
-        timeline.put(booking);
-        bookings.push(booking);
-      });
+    const needs = withTurnover(entry, turnover);
     const inTheWay = timeline.at(needs);
     // On a day off the place is shut, so nothing may be left to sell however many fit at a time.
     const places = entry.wholeDay ? capacity : Math.min(capacity, placesOf(entry));
+    const pieces: Span[] = [];
     let fits = true;
     for (let copy = 1; copy <= places; copy += 1) {
-      const parts = open();
+      const parts = timeline.open(needs).filter((part) => part.end - part.start > turnover);
       const [part] = parts;
       fits &&= parts.length === 1 && part?.start === needs.start && part.end === needs.end;
       if (parts.length === 0) break;
-      put(parts, copy);
+      for (const { start, end } of parts) {
+        timeline.put({ start, end, isOurs: false });
+        bookings.push({ entry, copy, start, end: end - turnover });
+        pieces.push({ start, end });
+      }
     }
-    if (entry.wholeDay || fits) continue;
-    crowded.push({ entry, by: inTheWay.some((t) => t.planned === "booked here") ? "booked here" : "old calendar" });
-    const [beside] = inTheWay.flatMap(({ planned }) => (typeof planned === "string" ? [] : [planned]));
-    beside?.beside.push(entry);
+    if (!fits || pieces.length > 1) inPieces.push({ entry, places: entry.wholeDay ? places : placesOf(entry), lacks: lacking(needs, pieces, places, turnover) });
+    if (!fits && !entry.wholeDay) crowded.push({ entry, by: inTheWay.some((t) => t.isOurs) ? "booked here" : "old calendar" });
   }
-  return {
-    bookings: bookings.flatMap(({ start, end, planned }) => (typeof planned === "string" ? [] : [{ start, end: end - turnover, ...planned }])),
-    crowded,
-  };
+  return { bookings, crowded, inPieces };
 }
 
 /** How many of these share time with another, and the most there are at any one time. */

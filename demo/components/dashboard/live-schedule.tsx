@@ -25,7 +25,7 @@ import { CancelBooking } from "@/components/dashboard/cancel-booking";
 import { ClosedForOnce } from "@/components/dashboard/closed-for-once";
 import { DayOrMonth, type ViewMode } from "@/components/dashboard/day-or-month";
 import { dayFromToday, dayView, offsetFromToday, sayTimes, without } from "@/components/dashboard/day-view";
-import { liveBooking, type LiveBooking } from "@/components/dashboard/live-booking";
+import { atTheSameTime, liveBookings, type LiveBooking } from "@/components/dashboard/live-booking";
 import { useLocale } from "@/lib/use-locale";
 
 // The daily view, the thing an operator actually looks at: a live day schedule showing open hours
@@ -150,7 +150,9 @@ export function LiveSchedule({
 
   const push = useCallback((line: Omit<LogLine, "key" | "at">) => {
     seq += 1;
-    setLog((prev) => [{ ...line, key: `${Date.now()}-${seq}`, at: Date.now() }, ...prev].slice(0, 60));
+    // Made here and not in the update: React runs those later and together, when `seq` is the last one's for all.
+    const logged: LogLine = { ...line, key: String(seq), at: Date.now() };
+    setLog((prev) => [logged, ...prev].slice(0, 60));
   }, []);
 
   // Who booked comes only from the owner's read (booking-details; the kernel holds time only). A
@@ -180,7 +182,7 @@ export function LiveSchedule({
   // steady traffic cannot starve it. Its result lands only if no tick came in after it was sent, so
   // a slow reply cannot undo a later change; that tick has already asked for the next read. The log
   // is the difference from the last read that landed.
-  const shownSnapshot = useRef<ScheduleSnapshot>({ bookings: initialBookings, holds: initialHolds });
+  const shownSnapshot = useRef<ScheduleSnapshot>({ bookings: initialBookings.filter((b) => b.drawn), holds: initialHolds });
   const changes = useRef(0);
   const readTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reread = useCallback(() => {
@@ -192,11 +194,11 @@ export function LiveSchedule({
       getCalendar(calendarId)
         .then((fresh) => {
           if (!fresh.ok) return;
-          const nextBookings = fresh.value.bookings.map(liveBooking);
+          const nextBookings = liveBookings(fresh.value);
           const nextHolds = fresh.value.holds;
           setPeople((prev) => new Map([...prev, ...nextBookings.map((b) => [b.id, { name: b.name, email: b.email }] as const)]));
           if (asked !== changes.current) return;
-          const next = { bookings: nextBookings, holds: nextHolds };
+          const next = { bookings: nextBookings.filter((b) => b.drawn), holds: nextHolds };
           scheduleChanges(shownSnapshot.current, next).forEach(logChange);
           shownSnapshot.current = next;
           setBookings(nextBookings);
@@ -257,7 +259,7 @@ export function LiveSchedule({
     rows.push({ label: "Open", boxes: without(open, closed).map((r) => ({ start: r.start, end: r.end, color: "zinc" as const })) });
     rows.push({
       label: "Booked",
-      boxes: dayBookings.map((b) => ({
+      boxes: dayBookings.filter((b) => b.drawn).map((b) => ({
         start: b.start,
         end: b.end,
         color: "emerald" as const,
@@ -277,7 +279,7 @@ export function LiveSchedule({
       })),
     });
 
-    return { axisStart, axisEnd, rows, ticks, bookings: [...dayBookings].sort((a, b) => a.start - b.start), open: open.length > 0 };
+    return { axisStart, axisEnd, rows, ticks, bookings: dayBookings.filter((b) => b.listed).sort((a, b) => a.start - b.start), open: open.length > 0 };
   }, [week, shown, holds, closed, day, timezone]);
 
   return (
@@ -312,7 +314,7 @@ export function LiveSchedule({
 
       {mode === "month" ? (
         <BookingsMonth
-          bookings={shown}
+          bookings={shown.filter((b) => b.listed)}
           timezone={timezone}
           onSelectDay={(d) => {
             // Jump into that day's detail.
@@ -338,17 +340,21 @@ export function LiveSchedule({
 
           {view.bookings.length > 0 ? (
             <ul aria-label={`Bookings on ${dayLabel}`} className="divide-y divide-dt-line border-y border-dt-line text-sm">
-              {view.bookings.map((b) => (
-                <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
-                  <div className="min-w-0 [overflow-wrap:anywhere]">
-                    <p className="font-medium tabular-nums text-dt-ink">
-                      {sayTimes(b, timezone, locale)}
-                    </p>
-                    <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
-                  </div>
-                  <CancelBooking calendarId={calendarId} bookingId={b.id} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
-                </li>
-              ))}
+              {view.bookings.map((b) => {
+                const others = atTheSameTime(b, shown).map((o) => `${o.name ?? "Booked"}, ${sayTimes(o, timezone, locale)}`).join("; ");
+                return (
+                  <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      <p className="font-medium tabular-nums text-dt-ink">
+                        {sayTimes(b, timezone, locale)}
+                      </p>
+                      <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                      {others ? <p className="text-dt-ink-2">At the same time: {others}</p> : null}
+                    </div>
+                    <CancelBooking calendarId={calendarId} bookingId={b.id} stays={others} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
 

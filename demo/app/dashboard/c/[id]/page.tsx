@@ -15,7 +15,7 @@ import { FloorEditor } from "@/components/floor/floor-editor";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
-import { liveBooking } from "@/components/dashboard/live-booking";
+import { liveBookings } from "@/components/dashboard/live-booking";
 import { LiveSchedule } from "@/components/dashboard/live-schedule";
 import { ShareLinks } from "@/components/dashboard/share-links";
 import { BookingAccess } from "@/components/dashboard/booking-access";
@@ -32,7 +32,8 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
   const { id } = await params;
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, bookings, holds, closed } = result.value;
+  const { record, holds, closed } = result.value;
+  const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
@@ -103,13 +104,13 @@ export default async function ManageCalendarPage({ params }: { params: Promise<{
 
         <TabsContent value="bookings" className="pt-2">
           {isPlace(record) ? (
-            <PlaceBookings place={record} initialBookings={bookings.map(liveBooking)} initialHolds={holds} initialClosed={closed} mailOn={guestMail.on} />
+            <PlaceBookings place={record} initialBookings={bookings} initialHolds={holds} initialClosed={closed} mailOn={guestMail.on} />
           ) : (
             <LiveSchedule
               calendarId={id}
               timezone={record.timezone}
               week={record.week}
-              initialBookings={bookings.map(liveBooking)}
+              initialBookings={bookings}
               initialHolds={holds}
               initialClosed={closed}
               mailOn={guestMail.on}

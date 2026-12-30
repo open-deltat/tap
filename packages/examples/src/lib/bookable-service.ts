@@ -287,7 +287,7 @@ export async function holdTogether(
     // deltat rejects the hold outright if the span is already taken, which is the real
     // double-booking guard. One statement, so a group is held in full or not at all.
     await deps.dt.holds.placeMany([hold, ...hold.more].map((h) => ({ id: h.holdId, resourceId: h.calendarId, start, end, expiresAt })));
-    if (!ids.some((one) => takenAway(deps.registry, one))) return { ok: true, value: { holdId: hold.holdId, expiresAt } };
+    if (!(await takenAway(deps, ids, hold))) return { ok: true, value: { holdId: hold.holdId, expiresAt } };
     await giveBack(deps, hold);
     return { ok: false, error: CHANGED_BY_OWNER };
   } catch (err) {

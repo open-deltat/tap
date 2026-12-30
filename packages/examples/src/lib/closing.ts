@@ -1,4 +1,6 @@
 import type { DeltaT } from "@open-deltat/client";
+import type { BookingDetailsStore } from "./booking-details";
+import { overlaps, type Span } from "./import/timeline";
 import type { BookableRegistry } from "./public-bookables";
 
 // Taking a table or a calendar away while strangers are booking it. deltat has no step that says
@@ -12,23 +14,38 @@ import type { BookableRegistry } from "./public-bookables";
 //
 // Shared through globalThis for the same reason as calendar-writes.ts.
 
-const shared = globalThis as typeof globalThis & { __deltatClosing?: Set<string> };
-const closing: Set<string> = (shared.__deltatClosing ??= new Set());
+const shared = globalThis as typeof globalThis & { __deltatClosing?: Map<string, number> };
+/** How many are at work on each: a cancel can fall into a deletion, and the first to finish doesn't open it for both. */
+const closing: Map<string, number> = (shared.__deltatClosing ??= new Map());
 
-/** Do `work` while nobody can get a new hold on these. Only inside the calendar's queue (calendar-writes.ts). */
+/** Do `work` while nobody can get a new hold on these. Two that change the same thing also need a queue (calendar-writes.ts). */
 export async function whileClosing<T>(ids: readonly string[], work: () => Promise<T>): Promise<T> {
-  ids.forEach((id) => closing.add(id));
+  ids.forEach((id) => closing.set(id, (closing.get(id) ?? 0) + 1));
   try {
     return await work();
   } finally {
-    ids.forEach((id) => closing.delete(id));
+    for (const id of ids) {
+      const others = (closing.get(id) ?? 1) - 1;
+      if (others > 0) closing.set(id, others);
+      else closing.delete(id);
+    }
   }
 }
 
-/** Asked right after placing a hold on `id`: whether it has to be given back, because its owner took it away or drew a plan on it, or it is not open for booking yet. */
-export function takenAway(registry: Pick<BookableRegistry, "get">, id: string): boolean {
-  const record = registry.get(id);
-  return !record || record.floor !== null || record.notOpenYet !== null || closing.has(id);
+/**
+ * Asked right after placing a hold: whether it has to be given back, because the owner took one of
+ * `ids` away or drew a plan on it, it is not open for booking yet, or an entry of the old calendar is
+ * waiting for that time (OldEntry). The last is asked on every hold, so it doesn't matter how the time
+ * came free.
+ */
+export async function takenAway(deps: { readonly registry: Pick<BookableRegistry, "get">; readonly details: Pick<BookingDetailsStore, "forCalendars"> }, ids: readonly string[], time: Span): Promise<boolean> {
+  const isClosed = (id: string): boolean => {
+    const record = deps.registry.get(id);
+    return !record || record.floor !== null || record.notOpenYet !== null || closing.has(id);
+  };
+  const isWaitedFor = (await deps.details.forCalendars(ids)).some((d) => d.oldEntry?.lacks.some((lack) => overlaps(lack, time)));
+  // Last, because the answer above takes a moment.
+  return isWaitedFor || ids.some(isClosed);
 }
 
 export interface InUse {

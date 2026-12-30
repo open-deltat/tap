@@ -8,6 +8,7 @@ import { publicRegistry } from "../public-registry";
 import { createRateLimiter } from "../rate-limit";
 import { createImportService, type ImportService } from "./import-service";
 import { openImports } from "./imports";
+import { stillTaken } from "./still-taken-live";
 import { openUnderway } from "./underway";
 
 const path = process.env.IMPORTS_PATH?.trim() || "./data/imports.json";
@@ -19,6 +20,7 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   dt: dtPublic,
   registry: publicRegistry,
   details: bookingDetails,
+  stillTaken,
   calendars: myCalendars,
   payments,
   mail: guestMail,

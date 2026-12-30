@@ -20,6 +20,7 @@ import { holdBudget } from "@open-deltat/examples/lib/hold-budget";
 import { openHolds } from "@open-deltat/examples/lib/open-holds-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { imports } from "@open-deltat/examples/lib/import/imports-live";
+import { stillTaken } from "@open-deltat/examples/lib/import/still-taken-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
 import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
@@ -377,6 +378,8 @@ void settlePayments();
 // Groups of tables or seats whose cancel a restart, or an outage of deltat, left halfway.
 async function finishCancels(): Promise<void> {
   await cancelling.finish().catch((err: unknown) => console.error(`cancels could not be finished: ${String(err)}`));
+  // And the times that a cancel left to another entry of an old calendar.
+  await stillTaken.finish().catch((err: unknown) => console.error(`old entries could not get their time: ${String(err)}`));
   setTimeout(() => void finishCancels(), SETTLE_EVERY_MS);
 }
 void finishCancels();

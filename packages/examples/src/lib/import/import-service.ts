@@ -22,6 +22,7 @@ import { forgetText, type ImportRecord, type Imports } from "./imports";
 import { readGivenTable, readSource, type SourceReading } from "./read-source";
 import { NAMED_IN, alsoTaken, sameName, tellRooms } from "./rooms";
 import { FURTHEST_MS, FURTHEST_YEARS, Temporal, leftOutBecause, nameOf, sayDay, sayWhen, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure, type Window } from "./source";
+import type { StillTaken } from "./still-taken";
 import type { GivenTable } from "./strict-table";
 import { TooMuchWork } from "./turns";
 import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
@@ -150,6 +151,7 @@ export interface ImportDeps {
   readonly dt: DeltaT;
   readonly registry: BookableRegistry;
   readonly details: BookingDetailsStore;
+  readonly stillTaken: Pick<StillTaken, "after">;
   readonly calendars: Pick<MyCalendarsService, "create">;
   readonly payments: Pick<Purchases, "refundCalendar" | "paidFor">;
   readonly mail: GuestNotes;
@@ -315,7 +317,7 @@ export function createImportService(deps: ImportDeps): ImportService {
 
   /** How many copied bookings the store holds for an account, on whichever of its calendars. */
   const storedFor = async (owner: string): Promise<number> =>
-    (await deps.details.forCalendars(deps.registry.listOwned(owner).flatMap(resourceIdsOf))).filter((d) => d.source === "import").length;
+    (await deps.details.forCalendars(deps.registry.listOwned(owner).flatMap(resourceIdsOf))).filter((d) => d.source === "import" && !d.oldEntry).length;
 
   const messageOf = (err: unknown): string => (err instanceof Error ? err.message : "unknown error");
   const discard = async (owner: string, ids: readonly string[]): Promise<void> => {
@@ -430,16 +432,18 @@ export function createImportService(deps: ImportDeps): ImportService {
   /** Make one calendar and its tables as the targets say. */
   async function bringUpToDate(calendarId: string, targets: readonly Target[], by: ImportRecord["by"]): Promise<{ refused: number }> {
     const ids = targets.map((t) => t.resourceId);
-    return calendarWrites(calendarId, () =>
-      whileClosing([calendarId, ...ids], async () => {
-        const present = await readPresent(copy, calendarId, ids);
-        const changes = await Promise.all(targets.map((t, i) => {
-          const there = present[i];
-          if (!there) throw new Error("a calendar went away meanwhile");
-          return planChange(there, t, by);
-        }));
-        return applyChanges(copy, calendarId, changes);
-      })
+    return deps.stillTaken.after(ids, () =>
+      calendarWrites(calendarId, () =>
+        whileClosing([calendarId, ...ids], async () => {
+          const present = await readPresent(copy, calendarId, ids);
+          const changes = await Promise.all(targets.map((t, i) => {
+            const there = present[i];
+            if (!there) throw new Error("a calendar went away meanwhile");
+            return planChange(there, t, by);
+          }));
+          return applyChanges(copy, calendarId, changes);
+        })
+      )
     );
   }
 
@@ -616,13 +620,13 @@ export function createImportService(deps: ImportDeps): ImportService {
     const { zone } = record;
     const afterwards = present.map((p, i) => {
       const target = targets[i];
-      const stays = target ? p.imported.filter((b) => target.keep.has(b.id)) : p.imported;
-      const taken = [...(target?.entries ?? []).map(takenBy), ...beforeOn({ ...p, imported: stays }).map(({ start, end, name }) => ({ start, end, what: name }))];
+      const stays = target ? beforeOn(p).filter((b) => b.ids.some((id) => target.keep.has(id))) : beforeOn(p);
+      const taken = [...(target?.entries ?? []).map(takenBy), ...stays.map(({ start, end, name }) => ({ start, end, what: name }))];
       return { name: places.length > 1 ? (nameHere.get(p.resourceId) ?? null) : null, taken };
     });
     const inHere = (resourceId: string): string | null => (places.length > 1 ? (nameHere.get(resourceId) ?? null) : null);
     const spot = (entry: SourceEntry, resourceId: string) => `${resourceId} ${entry.uid} ${entry.start} ${entry.end}`;
-    const placed = new Set(changes.flatMap((c) => c.wanted.map((b) => spot(b.entry, c.resourceId))));
+    const placed = new Set(changes.flatMap((c) => c.placed.map((entry) => spot(entry, c.resourceId))));
     const unchanged = new Set(compared?.unchanged.map((w) => spot(w.entry, w.resourceId)));
     const nameless = new Set(split.without);
     const crowded = changes.flatMap((c) => c.crowded.map((x) => ({ ...x, resourceId: c.resourceId }))).sort(byTime);
@@ -694,11 +698,12 @@ export function createImportService(deps: ImportDeps): ImportService {
       from,
       look.gone,
       until,
-      changes.map(({ resourceId, add, update, remove, crowded: full }) => [
+      changes.map(({ resourceId, add, remember, update, remove, forget, crowded: full }) => [
         resourceId,
         add.map(({ start, end, said: s }) => JSON.stringify([start, end, s.name, s.email, s.note])).sort(),
-        update.map(({ id, after: s }) => [id, s.name, s.email, s.note]),
-        remove.map((b) => b.id),
+        remember.map(({ said: s, oldEntry: e }) => JSON.stringify([e.start, e.end, e.places, e.lacks, s.name, s.email, s.note])).sort(),
+        update.map(({ ids, after: s }) => [ids, s.name, s.email, s.note]),
+        [...remove.map((b) => b.id), ...forget],
         full.map(({ entry, by }) => JSON.stringify([entry.start, entry.end, nameOf(entry), by])).sort(),
       ]),
       compared?.gone.map((b) => b.ids),
@@ -712,7 +717,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     const difference: Difference = {
       from,
       readAt: reading === null ? record.readAt : now(),
-      unchanged: compared?.unchanged.length ?? present.reduce((n, p) => n + p.imported.length, 0),
+      unchanged: compared?.unchanged.length ?? present.flatMap(beforeOn).length,
       added: listed(lines.added),
       moved: listed(lines.moved),
       changed: listed(lines.changed),

@@ -1,7 +1,9 @@
 import { ulid } from "ulid";
 import { classifyRefusal, expandRecurrence, type Booking, type DeltaT } from "@open-deltat/client";
-import { bookedTogether, calendarUid, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
+import { bookedTogether, calendarUid, oldEntriesWithWho, withWho, type BookingDetailsStore, type BookingWithWho, type OldEntryWithWho } from "./booking-details";
 import type { Cancelling } from "./cancelling";
+import type { StillTaken } from "./import/still-taken";
+import { overlaps } from "./import/timeline";
 import type { BookableRecord, BookableRegistry, BookingMode, NotOpenYet } from "./public-bookables";
 import type { Display } from "./calendar-displays";
 import type { HeldSpan } from "./schedule-diff";
@@ -69,6 +71,8 @@ export interface CalendarView {
   record: BookableRecord;
   /** Each booking's time and who booked it (booking-details; a legacy label for old bookings). */
   bookings: BookingWithWho[];
+  /** Entries of an old calendar that are several bookings, or none because something else has their time. */
+  oldEntries: OldEntryWithWho[];
   /** `resourceId` says which table or seat, on a calendar with a plan. */
   holds: (HeldSpan & { resourceId: string })[];
   /** What is closed for once, on the calendar or on one table. */
@@ -329,7 +333,8 @@ export async function getOwnedCalendar(
   const holds = Object.values(held)
     .flat()
     .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
-  return { ok: true, value: { record, bookings: await withWho(deps.details, kernelBookings), holds, closed } };
+  const [bookings, oldEntries] = await Promise.all([withWho(deps.details, kernelBookings), oldEntriesWithWho(deps.details, ids, kernelBookings)]);
+  return { ok: true, value: { record, bookings, oldEntries, holds, closed } };
 }
 
 export async function renameOwnedCalendar(
@@ -353,11 +358,11 @@ export async function renameOwnedCalendar(
  * places, more turnover): the kernel takes the new values without looking at what is booked.
  */
 export async function setOwnedCalendarShape(
-  deps: OwnedDeps,
+  deps: OwnedDeps & { stillTaken: Pick<StillTaken, "after"> },
   input: { id: string; owner: string; capacity: number; bufferMinutes: number }
 ): Promise<Outcome<null>> {
   // In the queue a plan is saved in, so neither writes over the other's copy of the turnover.
-  return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
+  const change = () => calendarWrites(input.id, async (): Promise<Outcome<null>> => {
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     const { floor } = record;
@@ -370,6 +375,9 @@ export async function setOwnedCalendarShape(
     if (floor) deps.registry.updateOwned(input.id, input.owner, { floor: { ...floor, turnoverMinutes: input.bufferMinutes } });
     return { ok: true, value: null };
   });
+  // One more place goes to an entry of the old calendar that had none, before anybody new.
+  const record = deps.registry.authorizeOwner(input.id, input.owner);
+  return record ? deps.stillTaken.after(resourceIdsOf(record), change) : { ok: false, error: "You do not own this calendar." };
 }
 
 /** Book directly, or have every meeting approved first. */
@@ -403,6 +411,13 @@ export function setOwnedCalendarListing(
   return updated ? { ok: true, value: updated } : { ok: false, error: "You do not own this calendar." };
 }
 
+export interface Cancelled {
+  readonly guestIsMailed: boolean;
+  readonly refunded: boolean;
+  /** What stood in the old calendar at the same time, and still has it. */
+  readonly stillTaken: readonly { readonly name: string; readonly start: number; readonly end: number }[];
+}
+
 /** Cancel one booking on a calendar the caller owns. */
 export async function cancelOwnedBooking(
   deps: OwnedDeps & {
@@ -413,22 +428,31 @@ export async function cancelOwnedBooking(
     mail: GuestNotes;
   },
   input: { id: string; owner: string; bookingId: string }
-): Promise<Outcome<{ guestIsMailed: boolean; refunded: boolean }>> {
+): Promise<Outcome<Cancelled>> {
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   // Owning the calendar is not enough: deltat cancels a booking by bare id with no resource scope,
   // so we must confirm this booking is actually on this calendar, or an owner could cancel a
   // booking on someone else's calendar by guessing its id (ownership verification on entity access).
-  const here = Object.values(await deps.dt.bookings.getMany(resourceIdsOf(record))).flat();
+  const ids = resourceIdsOf(record);
+  const here = Object.values(await deps.dt.bookings.getMany(ids)).flat();
   const booking = here.find((b) => b.id === input.bookingId);
-  if (!booking) return { ok: false, error: "That booking is not on this calendar." };
+  const remembered = await oldEntriesWithWho(deps.details, ids, here);
+  // An entry of an old calendar goes as a whole, whichever of its bookings was named, or without one.
+  const oldEntries = remembered.filter((e) => e.id === input.bookingId || e.pieces.includes(input.bookingId));
+  const pieces = new Set(oldEntries.flatMap((e) => e.pieces));
   // What was booked and paid in one go goes in one go.
-  const together = bookedTogether(here, booking);
+  const together = pieces.size > 0 || !booking ? here.filter((b) => pieces.has(b.id)) : bookedTogether(here, booking);
+  const goes = [...oldEntries, ...together];
+  if (goes.length === 0) return { ok: false, error: "That booking is not on this calendar." };
+  const stillTaken = remembered
+    .filter((e) => e.shares && !oldEntries.includes(e) && goes.some((g) => g.resourceId === e.resourceId && overlaps(g, e)))
+    .map(({ who, start, end }) => ({ name: who.name, start, end }));
   const message = await tellCancelled(deps, record, together);
   try {
     // Written down first, so a booking that was paid for is never gone without its refund.
-    const refund = await deps.payments.refundBooking(booking);
-    const gone = await deps.cancelling.cancel(together);
+    const refund = booking ? await deps.payments.refundBooking(booking) : "not_paid";
+    const gone = await deps.cancelling.cancel(together, oldEntries);
     // With a refund written down the cancel is certain: it is tried again until deltat answers.
     if (refund === "not_paid" && !gone) {
       return { ok: false, error: "That booking could not be cancelled. Try again in a moment." };
@@ -436,7 +460,7 @@ export async function cancelOwnedBooking(
     deps.meetings.bookingCancelled(input.bookingId);
     // A cancelled booking's person has no reason to be kept; the sweep would get there, this is sooner.
     await deps.details.erase({ bookingId: together.map((b) => b.id) }).catch(() => 0);
-    return { ok: true, value: { guestIsMailed: message.willSend, refunded: refund !== "not_paid" } };
+    return { ok: true, value: { guestIsMailed: message.willSend, refunded: refund !== "not_paid", stillTaken } };
   } finally {
     message.done();
   }

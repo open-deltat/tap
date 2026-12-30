@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { z } from "zod";
 import { sharedRows } from "./shared-rows";
 
 /**
@@ -28,7 +29,28 @@ import { sharedRows } from "./shared-rows";
 /** `import`: copied from the owner's old calendar (lib/import). Nobody asked us to be here, so nobody is written to on its account. */
 export type BookingSource = "web" | "pass" | "meeting_request" | "import";
 
+/**
+ * An entry of an old calendar that is not exactly one booking here. Two entries can share a time there,
+ * and deltat takes one, so the other has a booking for the rest of its time, or none. Its row is then
+ * the only place that knows it, and what `lacks` says can be held by nobody (closing.ts): when the
+ * booking that has that time goes, the entry gets it (import/still-taken.ts).
+ */
+const OldEntrySchema = z.object({
+  /** On every booking it has, so that they are cancelled together. */
+  label: z.string(),
+  /** Its whole time. */
+  start: z.number(),
+  end: z.number(),
+  wholeDay: z.boolean(),
+  /** How many it takes where several fit. Whole days take all. */
+  places: z.number(),
+  /** The parts of its time that something else has, with the turnover. */
+  lacks: z.array(z.object({ start: z.number(), end: z.number() })),
+});
+export type OldEntry = Readonly<z.infer<typeof OldEntrySchema>>;
+
 export interface BookingDetails {
+  /** With `oldEntry` an id that deltat has no booking for. */
   readonly bookingId: string;
   readonly calendarId: string;
   /**
@@ -46,6 +68,7 @@ export interface BookingDetails {
    * when it is cancelled: nothing shows that whoever has the address knows of it.
    */
   readonly guestUntold?: boolean;
+  readonly oldEntry?: OldEntry;
 }
 
 /** At rest: rows written before bookings had an account lack the field, and read as null. */
@@ -57,14 +80,21 @@ export interface BookingDetailsStore {
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   forCalendars(calendarIds: readonly string[]): Promise<BookingDetails[]>;
+  /** Every entry of an old calendar that is not exactly one booking, on whichever calendar. */
+  oldEntries(): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
-  /** Delete the rows of one booking or of several, or every row with this email (case-insensitive), in one write. Returns how many. */
+  /**
+   * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
+   * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
+   * taken, and nothing else says so. Returns how many.
+   */
   erase(match: { bookingId: string | readonly string[] } | { email: string }): Promise<number>;
   /**
    * Remove rows whose booking the kernel no longer has. `liveIds` answers one calendar's current
    * booking ids, or null when it cannot tell (that calendar's rows are kept). Rows younger than the
-   * grace period are kept too: their booking may be newer than the read. Returns how many went.
+   * grace period are kept too: their booking may be newer than the read. An old entry has no booking to
+   * go by and is kept until it is over. Returns how many went.
    */
   sweep(liveIds: (calendarId: string) => Promise<ReadonlySet<string> | null>): Promise<number>;
 }
@@ -140,9 +170,36 @@ export async function withWho(
       start: b.start,
       end: b.end,
       who: whoBooked(b, await store.get(b.id).catch(() => undefined)),
-      alongWith: (groups.get(b.label) ?? []).filter((o) => o.id !== b.id).map((o) => o.resourceId),
+      // Several on the same one are the pieces of an old entry.
+      alongWith: (groups.get(b.label) ?? []).filter((o) => o.resourceId !== b.resourceId).map((o) => o.resourceId),
     }))
   );
+}
+
+/** An entry of an old calendar that is not exactly one booking here, as its owner sees it: once, with its whole time. */
+export interface OldEntryWithWho {
+  readonly id: string;
+  readonly resourceId: string;
+  readonly start: number;
+  readonly end: number;
+  readonly who: Who;
+  /** The bookings it has, by id. Cancelling it or one of them cancels them all. */
+  readonly pieces: readonly string[];
+  /** Something else has some of its time, or all of it. */
+  readonly shares: boolean;
+}
+
+export async function oldEntriesWithWho(
+  store: BookingDetailsStore,
+  calendarIds: readonly string[],
+  bookings: readonly { readonly id: string; readonly resourceId: string; readonly label: string | null }[]
+): Promise<OldEntryWithWho[]> {
+  return (await store.forCalendars(calendarIds)).flatMap(({ bookingId, calendarId, name, email, note, guestUntold = false, oldEntry }) => {
+    if (!oldEntry) return [];
+    const { start, end, label, lacks } = oldEntry;
+    const pieces = bookings.filter((b) => b.resourceId === calendarId && b.label === label).map((b) => b.id);
+    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
+  });
 }
 
 const SOURCES: readonly BookingSource[] = ["web", "pass", "meeting_request", "import"];
@@ -159,7 +216,8 @@ function isDetails(v: unknown): v is StoredDetails {
     isNullableString(r.email) &&
     isNullableString(r.note) &&
     SOURCES.some((s) => s === r.source) &&
-    typeof r.createdAt === "number"
+    typeof r.createdAt === "number" &&
+    (r.oldEntry === undefined || OldEntrySchema.safeParse(r.oldEntry).success)
   );
 }
 
@@ -218,11 +276,23 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       const wanted = new Set(calendarIds);
       return [...shared.now().values()].filter((d) => wanted.has(d.calendarId));
     },
+    async oldEntries() {
+      return [...shared.now().values()].filter((d) => d.oldEntry !== undefined);
+    },
     async forAccount(account) {
       return [...shared.now().values()].filter((d) => d.account === account);
     },
     async erase(match) {
-      return remove(new Set("bookingId" in match ? [match.bookingId].flat() : [...shared.now().values()].filter((d) => sameEmail(d.email, match.email)).map((d) => d.bookingId)));
+      if ("bookingId" in match) return remove(new Set([match.bookingId].flat()));
+      const theirs = [...shared.now().values()].filter((d) => sameEmail(d.email, match.email));
+      if (theirs.length === 0) return 0;
+      const next = new Map(shared.now());
+      for (const d of theirs) {
+        if (d.oldEntry) next.set(d.bookingId, { ...d, name: "Text deleted", email: null, note: null });
+        else next.delete(d.bookingId);
+      }
+      save(next);
+      return theirs.length;
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
@@ -231,6 +301,7 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
       const orphans = [...shared.now().values()]
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
+          if (d.oldEntry) return d.oldEntry.end < cutoff;
           const ids = live.get(d.calendarId);
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })

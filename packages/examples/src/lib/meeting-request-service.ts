@@ -272,7 +272,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           deps.store.decide(requestId, { status: "unavailable", decidedAt: now() });
           return fail("That time was taken after the request came in, so nothing was booked. The request now shows as unavailable.");
         }
-        if (takenAway(deps.registry, request.calendarId)) {
+        if (await takenAway(deps, [request.calendarId], request)) {
           await deps.dt.holds.release(hold.id).catch(() => {});
           return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }
