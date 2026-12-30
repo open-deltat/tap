@@ -16,6 +16,8 @@ All notable changes to `@open-deltat/client` are documented here.
   already there writes nothing, and a day on it writes one day, where it used to write and delete every
   rule. It also no longer fills the whole connection pool, which kept every other call waiting until the
   save was done. Rules that stay keep their ids, and it returns all open-hours rules, by start.
+- **Weekly hours in a time zone are worked out faster when asked for again.** `expandRecurrence` remembers
+  up to 20,000 clock offsets.
 
 ### Fixed
 - **Calls no longer wait for ever after deltat was gone for a moment.** When a connection closed while
