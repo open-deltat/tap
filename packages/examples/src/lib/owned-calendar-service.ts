@@ -23,7 +23,7 @@ import {
 
 // A small allow-list keeps currency the one stranger-supplied string that would otherwise bypass
 // display-text sanitization. Extend as real demand appears.
-const ALLOWED_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN", "CAD", "AUD"] as const;
+export const ALLOWED_CURRENCIES = ["EUR", "USD", "GBP", "CHF", "SEK", "NOK", "DKK", "PLN", "CAD", "AUD"] as const;
 
 // The full round-trip for a calendar a signed-in user owns: create it, set and re-set its
 // availability (hours + slot length + price), read it back, cancel bookings on it, delete it.
@@ -75,6 +75,15 @@ export interface CalendarView {
 }
 
 const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
+
+/** The currency a price is kept in, when the price and the currency are ones a calendar can have. */
+export function checkPrice(cents: number | null, currency = "EUR"): Outcome<{ currency: string }> {
+  if (cents !== null && (!Number.isInteger(cents) || cents < 0 || cents > MAX_PRICE_CENTS)) {
+    return { ok: false, error: `A price is from 0 to ${MAX_PRICE_CENTS / 100}, with at most two decimals.` };
+  }
+  const known = ALLOWED_CURRENCIES.find((c) => c === currency.toUpperCase());
+  return known ? { ok: true, value: { currency: known } } : { ok: false, error: `Currency must be one of ${ALLOWED_CURRENCIES.join(", ")}.` };
+}
 
 function validateName(raw: string): Outcome<string> {
   try {
@@ -153,13 +162,9 @@ export async function saveAvailability(
   if (!ALLOWED_SLOT_MINUTES.includes(input.slotMinutes)) {
     return { ok: false, error: `Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.` };
   }
-  if (input.priceCents !== null && (!Number.isInteger(input.priceCents) || input.priceCents < 0 || input.priceCents > MAX_PRICE_CENTS)) {
-    return { ok: false, error: "That price is out of range." };
-  }
-  const currency = (input.currency ?? "EUR").toUpperCase();
-  if (!ALLOWED_CURRENCIES.includes(currency as (typeof ALLOWED_CURRENCIES)[number])) {
-    return { ok: false, error: `Currency must be one of ${ALLOWED_CURRENCIES.join(", ")}.` };
-  }
+  const priced = checkPrice(input.priceCents, input.currency);
+  if (!priced.ok) return priced;
+  const { currency } = priced.value;
 
   const problem = weekProblem(input.week);
   if (problem !== null) return { ok: false, error: problem };

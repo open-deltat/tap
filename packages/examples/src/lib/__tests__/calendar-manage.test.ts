@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { calendarZones, type CreateCalendarInput } from "../my-calendars";
 import { BEN, MIN, NOW, OWNER, T } from "./meeting-fixtures";
 import { GUEST, STRANGER, setupPasses as setup } from "./pass-fixtures";
 
@@ -36,7 +37,7 @@ describe("checking hours and time zones, at create and at update", () => {
       { week: { 2: [{ start: "09:00", end: "12:00" }, { start: "11:00", end: "14:00" }] } },
       "Two blocks overlap on Tuesday: 09:00-12:00 and 11:00-14:00.",
     ],
-    ["a slot longer than every block", { week: { 1: [{ start: "09:00", end: "10:00" }] }, slotMinutes: 90 }, "No block is long enough for a 90-minute slot."],
+    ["a slot longer than every block", { week: { 1: [{ start: "09:00", end: "10:00" }] }, slotMinutes: 90 }, "No block is long enough for a 90-minute slot. Open for longer, or make one booking shorter."],
     [
       "hours past midnight",
       { week: { ...nineToFive, 6: [{ start: "22:00", end: "02:00" }] } },
@@ -50,7 +51,7 @@ describe("checking hours and time zones, at create and at update", () => {
     test(`refuses ${what}, with a plain reason`, async () => {
       const { calendars, state } = setup();
       const before = state.resources.size;
-      expect(await calendars.create(OWNER, { ...consultations, ...input })).toEqual({ ok: false, error: message });
+      expect(await calendars.create(OWNER, { ...consultations, ...input })).toEqual({ ok: false, error: message, field: "week" });
       expect(state.resources.size).toBe(before);
       const made = must(await calendars.create(OWNER, consultations));
       expect(await calendars.update(OWNER, made.id, input)).toEqual({ ok: false, error: message });
@@ -66,8 +67,29 @@ describe("checking hours and time zones, at create and at update", () => {
       expect(await calendars.create(OWNER, { ...consultations, timezone: zone })).toEqual({
         ok: false,
         error: "Use a place-based zone such as Europe/Berlin.",
+        field: "timezone",
       });
     }
+  });
+
+  test("the zones offered to pick from are the ones it accepts", async () => {
+    const zones = calendarZones();
+    expect(zones).toContain("Europe/Berlin");
+    expect(zones).toContain("UTC");
+    expect(zones).not.toContain("CET");
+  });
+
+  test("a refusal names the field it is about, so a form can show it there", async () => {
+    const { calendars } = setup();
+    const about = async (input: Partial<CreateCalendarInput>) => {
+      const refused = await calendars.create(OWNER, { ...consultations, ...input });
+      return refused.ok ? null : refused.field;
+    };
+    expect(await about({ name: " " })).toBe("name");
+    expect(await about({ capacity: 0 })).toBe("capacity");
+    expect(await about({ bufferMinutes: -1 })).toBe("bufferMinutes");
+    expect(await about({ slotMinutes: 45 })).toBe("slotMinutes");
+    expect(await about({ price: { cents: 2_000_000 } })).toBe("price");
   });
 });
 

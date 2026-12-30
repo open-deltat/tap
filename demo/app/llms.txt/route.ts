@@ -42,15 +42,15 @@ function body(): string {
     "how to set up a business from the examples below), asks for meetings and books with booking passes.",
     "search_bookable finds calendars near a point by kind, price and time, with the times free right now;",
     "it finds only calendars whose owners listed them (list_calendar_in_search).",
-    "Calendars are created only through the MCP; the website shows them. To run your own Δt, agents use",
+    `A person can also create a calendar without an agent, at ${SITE.url}/new. To run your own Δt, agents use`,
     "the open-source MCP server (npx @open-deltat/mcp): find_slots, hold_slot, commit_hold.",
     "",
     ...DOCS_SECTIONS.map((s) => `${section(s.title, s.links)}\n`),
     section("Try it", [
       {
         href: "/new",
-        label: "Create a calendar with your agent",
-        note: `connect your agent to ${SITE.url}/mcp and ask it for the calendar you need`,
+        label: "Create a calendar",
+        note: `pick an example, change what you want and get a booking link; or connect your agent to ${SITE.url}/mcp and ask it`,
       },
       ...demos,
     ]),

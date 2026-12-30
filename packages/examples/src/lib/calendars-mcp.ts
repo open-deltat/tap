@@ -4,15 +4,15 @@ import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
 import { calendarGuide } from "./calendar-guide";
 import { FloorPlanArg, describeFloorPlan, toFloorPlanInput } from "./floor-plan-mcp";
 import { describeInstant, describeSpan } from "./meeting-request-service";
-import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
+import { MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type CreateCalendarInput, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
 import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
-import type { WeekHours } from "../examples/builder/schedule";
+import { fromWeek, toWeek } from "./weekly-hours";
 import type { MeetingsCaller } from "./meetings-mcp";
 
 // The calendar tools on the hosted server: the caller's own calendars, and creating, changing and
-// deleting them (the only place that happens; the website shows them), plus the guide to modelling a
-// business as calendars.
+// deleting them, plus the guide to modelling a business as calendars. The website's create form sends
+// the same arguments (CreateCalendarArgs), so a calendar is described and checked one way.
 
 const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const refused = (message: string) => ({
@@ -22,8 +22,6 @@ const refused = (message: string) => ({
 
 export const CALENDAR_INSTRUCTIONS =
   "Create calendars with create_calendar, change them with update_calendar, delete them with delete_calendar, and find yours with list_my_calendars. For a restaurant, cinema or anything where people pick their table or seat, pass a floor_plan to create_calendar, or draw it later with set_floor_plan. Before creating calendars for a business, call how_to_model_calendars.";
-
-const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] as const;
 
 const Block = z.strictObject({
   from: z.string().max(5).describe("Opening time, HH:MM in the calendar's time zone, e.g. 09:00"),
@@ -36,24 +34,6 @@ const Day = z.array(Block).max(6).optional();
 const WeeklyHours = z
   .strictObject({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
-
-/** The tool's day names to the week shape the owned-calendar path stores (0 = Sunday). */
-const toWeek = (hours: z.infer<typeof WeeklyHours>): WeekHours =>
-  Object.fromEntries(
-    DAYS.flatMap((day, dow) => {
-      const blocks = hours[day];
-      return blocks ? [[dow, blocks.map((b) => ({ start: b.from, end: b.to }))]] : [];
-    })
-  );
-
-/** The stored week back as the tool's day names, so an agent reads its setup the way it wrote it. */
-const fromWeek = (week: WeekHours) =>
-  Object.fromEntries(
-    DAYS.flatMap((day, dow) => {
-      const blocks = week[dow];
-      return blocks?.length ? [[day, blocks.map((b) => ({ from: b.start, to: b.end }))]] : [];
-    })
-  );
 
 const describeCalendar = (c: MyCalendar) => ({
   calendar_id: c.id,
@@ -97,11 +77,38 @@ const TakesRequests = z
 
 const Price = z
   .strictObject({
-    amount: z.number().min(0).describe("For one booking, e.g. 25 or 12.5"),
+    amount: z.number("Write the price as a number, for example 25 or 12.50.").min(0, "A price cannot be below 0.").describe("For one booking, e.g. 25 or 12.5"),
     currency: z.string().length(3).optional().describe("EUR, USD, GBP and the like. Defaults to the calendar's own, EUR on a new one"),
   })
   .nullable();
 const toPrice = (price: z.infer<typeof Price>): PriceInput | null => price && { cents: Math.round(price.amount * 100), currency: price.currency };
+
+export const CreateCalendarArgs = z.strictObject({
+  name: z.string().max(60).describe("What people see, e.g. \"Consultations\" or \"Tables for 4\"; at most 60 characters"),
+  timezone: z.string().max(64).describe("Place-based IANA time zone the hours are in, e.g. Europe/Berlin or America/New_York, or UTC"),
+  slot_minutes: SlotMinutes.optional().describe(`Length of one booking: ${ALLOWED_SLOT_MINUTES.join(", ")} minutes. Defaults to 30`),
+  weekly_hours: WeeklyHours.optional(),
+  takes_meeting_requests: TakesRequests.optional(),
+  capacity: Capacity.optional(),
+  buffer_minutes: BufferMinutes.optional(),
+  price: Price.optional().describe("Leave out when booking is free"),
+  floor_plan: FloorPlanArg.optional(),
+  display: Display.optional().describe(`How the public booking page looks. Defaults to ${DEFAULT_DISPLAY}; how_to_model_calendars lists the views`),
+});
+export type CreateCalendarArgs = z.infer<typeof CreateCalendarArgs>;
+
+export const toCreateInput = (args: CreateCalendarArgs): CreateCalendarInput => ({
+  name: args.name,
+  timezone: args.timezone,
+  slotMinutes: args.slot_minutes,
+  week: args.weekly_hours && toWeek(args.weekly_hours),
+  takesMeetingRequests: args.takes_meeting_requests,
+  capacity: args.capacity,
+  bufferMinutes: args.buffer_minutes,
+  price: args.price && toPrice(args.price),
+  floor: args.floor_plan && toFloorPlanInput(args.floor_plan),
+  display: args.display,
+});
 
 const AFTER_PLAN =
   "People pick a table or seat at the booking_link, and each one also has its own link: the same address with its id at the end. Look at the page once, or show it to the person: is everything where it really stands?";
@@ -128,33 +135,10 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
       title: "Create a calendar",
       description:
         `Use this to create a calendar for the signed-in person: one thing that can be booked, such as a person, a room, a table or a machine. It belongs to their account; nobody else can see or change it. Give it a name and a place-based time zone; opening hours default to monday to friday, 09:00 to 17:00. For identical places that can be booked at the same time (a class of 12, five bikes), set capacity; for time to reset after each booking, set buffer_minutes. When people pick their own table or seat, pass a floor_plan: one calendar is then the whole restaurant or one cinema screen, and every table or seat on it is booked by itself. For a business, call how_to_model_calendars first. It returns the calendar as list_my_calendars shows it, with its booking_link to share. Next: share the booking_link, or create_booking_pass to let one person's agent book directly. One account can have up to ${MAX_CALENDARS_PER_OWNER} calendars; change one with update_calendar, remove one with delete_calendar.`,
-      inputSchema: {
-        name: z.string().max(60).describe("What people see, e.g. \"Consultations\" or \"Tables for 4\"; at most 60 characters"),
-        timezone: z.string().max(64).describe("Place-based IANA time zone the hours are in, e.g. Europe/Berlin or America/New_York, or UTC"),
-        slot_minutes: SlotMinutes.optional().describe(`Length of one booking: ${ALLOWED_SLOT_MINUTES.join(", ")} minutes. Defaults to 30`),
-        weekly_hours: WeeklyHours.optional(),
-        takes_meeting_requests: TakesRequests.optional(),
-        capacity: Capacity.optional(),
-        buffer_minutes: BufferMinutes.optional(),
-        price: Price.optional().describe("Leave out when booking is free"),
-        floor_plan: FloorPlanArg.optional(),
-        display: Display.optional().describe(`How the public booking page looks. Defaults to ${DEFAULT_DISPLAY}; how_to_model_calendars lists the views`),
-      },
+      inputSchema: CreateCalendarArgs.shape,
     },
-    async ({ name, timezone, slot_minutes, weekly_hours, takes_meeting_requests, capacity, buffer_minutes, price, floor_plan, display }) => {
-      const input = {
-        name,
-        timezone,
-        slotMinutes: slot_minutes,
-        week: weekly_hours ? toWeek(weekly_hours) : undefined,
-        takesMeetingRequests: takes_meeting_requests,
-        capacity,
-        bufferMinutes: buffer_minutes,
-        price: price && toPrice(price),
-        floor: floor_plan && toFloorPlanInput(floor_plan),
-        display,
-      };
-      const made = await calendars.create(caller.principalId, input, caller.contact);
+    async (args) => {
+      const made = await calendars.create(caller.principalId, toCreateInput(args), caller.contact);
       if (!made.ok) return refused(made.error);
       if (made.value.floor) return ok({ ...describeCalendar(made.value), next: AFTER_PLAN });
       return ok({

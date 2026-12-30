@@ -9,7 +9,7 @@ import { AppointmentsView } from "@/components/booking/appointments-view";
 import { PlaceView } from "@/components/booking/place-view";
 import { SeenElsewhere } from "@/components/booking/seen-elsewhere";
 
-// Calendars made by people's agents are never indexed. Their titles are user-supplied text on our
+// Calendars people make are never indexed. Their titles are user-supplied text on our
 // domain, so indexing them would make creating calendars worth abusing for links rather than for
 // bookings, and it would put moderation of other people's words on the critical path.
 export const metadata: Metadata = {

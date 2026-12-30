@@ -12,8 +12,8 @@ import { callerIp } from "../lib/caller";
 // rename or delete it with its secret manage link. Anyone on the internet can call these, so this
 // layer owns who is calling and how often.
 //
-// There is no create here any more. Calendars are created only through the hosted MCP
-// (create_calendar); the bookables made before that keep working through their links.
+// There is no create here any more. A calendar belongs to an account (my-bookables.ts); the bookables
+// made before that keep working through their links.
 
 const deps = { dt: dtPublic, registry: publicRegistry };
 

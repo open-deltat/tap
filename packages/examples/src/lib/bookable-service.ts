@@ -16,8 +16,7 @@ import type { Slot } from "./slots";
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
 // The server actions are a thin edge on top that supplies the live deltat and registry and applies
-// rate limiting. Creating a bookable is not here: calendars are created only through the hosted MCP
-// (my-calendars.ts).
+// rate limiting. Creating a calendar is not here but in my-calendars.ts.
 
 export interface BookableDeps {
   dt: DeltaT;

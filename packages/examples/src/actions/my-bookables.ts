@@ -12,6 +12,9 @@ import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
+import { CreateCalendarArgs, toCreateInput } from "../lib/calendars-mcp";
+import type { CreateCalendarInput } from "../lib/my-calendars";
+import { createCalendarOnce } from "../lib/my-calendars-live";
 import * as closing from "../lib/closed-times";
 import type { ClosedTime, CloseInput } from "../lib/closed-times";
 import { setFloorPlan } from "../lib/place-service";
@@ -19,13 +22,51 @@ import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
 import { getSessionPrincipal } from "../lib/auth-session";
 
-// The signed-in calendar surface for calendars a verified principal owns: read, set availability,
-// rename, cancel a booking, delete. Same public tenant as the old secret-link flow, but authorized by
-// the principal, so the dashboard lists your calendars and nothing depends on keeping a link.
-//
-// There is deliberately no create here. Calendars are created only through the hosted MCP
-// (lib/my-calendars.ts, create_calendar); the website shows them. An action is callable by anyone
-// who can post to the site, so leaving one here would keep a create path open whatever the UI shows.
+// The signed-in calendar surface for calendars a verified principal owns: create, read, set
+// availability, rename, cancel a booking, delete. Same public tenant as the old secret-link flow, but
+// authorized by the principal, so the dashboard lists your calendars and nothing depends on keeping a
+// link. An action is callable by anyone who can post to the site, so each one asks who is signed in.
+
+export type CreateField = keyof CreateCalendarArgs;
+export type CreateAnswer =
+  | { kind: "made"; id: string }
+  | { kind: "signed-out" }
+  /** `field` is the argument of create_calendar it is about; null when it is about none of them. */
+  | { kind: "refused"; error: string; field: CreateField | null };
+
+const FIELD: Record<keyof CreateCalendarInput, CreateField> = {
+  name: "name",
+  timezone: "timezone",
+  slotMinutes: "slot_minutes",
+  week: "weekly_hours",
+  takesMeetingRequests: "takes_meeting_requests",
+  capacity: "capacity",
+  bufferMinutes: "buffer_minutes",
+  price: "price",
+  floor: "floor_plan",
+  display: "display",
+};
+const isField = (key: PropertyKey | undefined): key is CreateField => Object.values(FIELD).some((f) => f === key);
+
+/**
+ * Create a calendar from what create_calendar takes, by the same service and limits. `press` is the
+ * form's own id for this one calendar: pressed twice, or sent again after signing in, it is made once.
+ */
+export async function createCalendar(raw: CreateCalendarArgs, press: string): Promise<CreateAnswer> {
+  const o = await owner();
+  if (!o) return { kind: "signed-out" };
+  const gate = perPrincipalSaves.check(o);
+  if (!gate.allowed) return { kind: "refused", error: `Too many at once. Try again in ${Math.max(1, Math.ceil(gate.retryAfterMs / 60_000))} minutes.`, field: null };
+
+  const args = CreateCalendarArgs.safeParse(raw);
+  if (!args.success) {
+    const [issue] = args.error.issues;
+    const about = issue?.path[0];
+    return { kind: "refused", error: issue?.message ?? "That is not a calendar this site can make.", field: isField(about) ? about : null };
+  }
+  const made = await createCalendarOnce(o, String(press).slice(0, 64), toCreateInput(args.data));
+  return made.ok ? { kind: "made", id: made.value.id } : { kind: "refused", error: made.error, field: made.field ? FIELD[made.field] : null };
+}
 
 // Saving availability expands a week into rules; cap it so a script cannot hammer replaceOpenHours.
 const perPrincipalSaves = createRateLimiter({ limit: 120, windowMs: 3_600_000 });

@@ -3,6 +3,7 @@ import { normalizeBookableName, resourceIdsOf, type BookableRecord, type Bookabl
 import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
 import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
 import {
+  checkPrice,
   cancelOwnedBooking,
   createOwnedCalendar,
   deleteOwnedCalendar,
@@ -26,10 +27,9 @@ import type { RequestContact } from "./meeting-requests";
 import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
 
-// The signed-in caller's own calendars, for the hosted MCP: list, create, update and delete them.
-// Calendars are created only here (the website shows calendars, it never creates one), so they can be
-// changed and undone here too. Every write goes through the same owned-calendar path the dashboard
-// edits with, so a calendar made by an agent is the same thing the owner then manages on the site.
+// The signed-in caller's own calendars: list, create, update and delete them. Calendars are created
+// only here, for the hosted MCP and for the form on /new, so both have one set of checks and limits,
+// and every write goes through the same owned-calendar path the dashboard edits with.
 //
 // Capacity and turnover are read back from the kernel, which is the only place they are kept.
 
@@ -108,6 +108,9 @@ export interface CreateCalendarInput {
   floor?: unknown;
 }
 
+/** A refusal that is about one field of what was sent says which, so a form can show it there. */
+type Checked<T> = { ok: true; value: T } | { ok: false; error: string; field?: keyof CreateCalendarInput };
+
 export interface PriceInput {
   cents: number;
   /** Left out: the calendar's own, EUR to begin with. */
@@ -138,7 +141,7 @@ export interface MyCalendarsService {
   /** The caller's calendars, newest first; nobody else's, ever. */
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
   /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
-  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Outcome<MyCalendar>>;
+  create(owner: string, input: CreateCalendarInput, contact?: () => Promise<RequestContact | null>): Promise<Checked<MyCalendar>>;
   /** Change a calendar the caller owns; existing bookings stay. */
   update(owner: string, calendarId: string, input: UpdateCalendarInput): Promise<Outcome<MyCalendar>>;
   /** Delete a calendar the caller owns; refused while it has future bookings or somebody is booking a time on it. */
@@ -164,6 +167,7 @@ export interface MyCalendarsService {
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
+const about = <T>(field: keyof CreateCalendarInput, checked: Outcome<T>): Checked<T> => (checked.ok ? checked : { ...checked, field });
 
 const isWhole = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
 const bufferMinutesOf = (bufferAfter: number | null) => (bufferAfter ? Math.round(bufferAfter / 60_000) : 0);
@@ -185,6 +189,9 @@ function checkZone(zone: string): Outcome<string> {
   const placeBased = zone === "UTC" || (zone.includes("/") && ZONE_AREAS.some((a) => a === area));
   return placeBased && isKnownTimeZone(zone) ? ok(zone) : fail(PLACE_BASED_ZONE);
 }
+
+/** The zones a calendar can be in, for somebody to pick from. */
+export const calendarZones = (): string[] => ["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC" && checkZone(zone).ok)];
 
 /**
  * The checks a person would make reading the hours back: every block readable and forwards, no two
@@ -213,7 +220,9 @@ function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
   }
 
   const lengths = parsed.flatMap((d) => d.blocks.map((b) => b.to - b.from));
-  if (lengths.length > 0 && Math.max(...lengths) < slotMinutes) return fail(`No block is long enough for a ${slotMinutes}-minute slot.`);
+  if (lengths.length > 0 && Math.max(...lengths) < slotMinutes) {
+    return fail(`No block is long enough for a ${slotMinutes}-minute slot. Open for longer, or make one booking shorter.`);
+  }
   return ok(null);
 }
 
@@ -225,6 +234,7 @@ function checkWeek(week: WeekHours, slotMinutes: number): Outcome<null> {
 }
 
 function checkName(raw: string): Outcome<string> {
+  if (raw.trim() === "") return fail("Give it a name, for example Consultations.");
   try {
     return ok(normalizeBookableName(raw));
   } catch (err) {
@@ -285,17 +295,21 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   /** Everything checkable before a resource exists, so a refusal writes nothing. */
   const check = (
     input: CreateCalendarInput
-  ): Outcome<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display }> => {
-    const timezone = checkZone(input.timezone);
+  ): Checked<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display }> => {
+    const name = about("name", checkName(input.name));
+    if (!name.ok) return name;
+    const timezone = about("timezone", checkZone(input.timezone));
     if (!timezone.ok) return timezone;
     const slotMinutes = input.slotMinutes ?? DEFAULT_SLOT_MINUTES;
-    if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`);
+    if (!ALLOWED_SLOT_MINUTES.includes(slotMinutes)) return about("slotMinutes", fail(`Pick a slot length of ${ALLOWED_SLOT_MINUTES.join(", ")} minutes.`));
     const capacity = input.capacity ?? 1;
-    if (!isWhole(capacity, 1, MAX_CAPACITY)) return fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`);
+    if (!isWhole(capacity, 1, MAX_CAPACITY)) return about("capacity", fail(`Capacity is a whole number from 1 to ${MAX_CAPACITY}.`));
     const bufferMinutes = input.bufferMinutes ?? 0;
-    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`);
+    if (!isWhole(bufferMinutes, 0, MAX_BUFFER_MINUTES)) return about("bufferMinutes", fail(`Turnover is whole minutes from 0 to ${MAX_BUFFER_MINUTES}.`));
+    const price = about("price", checkPrice(input.price?.cents ?? null, input.price?.currency));
+    if (!price.ok) return price;
     const week = input.week ?? DEFAULT_WEEK;
-    const hours = checkWeek(week, slotMinutes);
+    const hours = about("week", checkWeek(week, slotMinutes));
     if (!hours.ok) return hours;
     const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: input.takesMeetingRequests ?? false });
     if (!display.ok) return display;
@@ -324,7 +338,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display } = checked.value;
       if (deps.registry.listOwned(owner).length + (creating.get(owner) ?? 0) >= MAX_CALENDARS_PER_OWNER) {
-        return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one with delete_calendar first.`);
+        return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one first.`);
       }
 
       adjustCreating(owner, 1);
