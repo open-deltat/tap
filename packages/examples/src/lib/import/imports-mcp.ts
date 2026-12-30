@@ -7,10 +7,10 @@ import type { MeetingsCaller } from "../meetings-mcp";
 import type { Difference, ImportService, ImportView, Source } from "./import-service";
 import type { FirstWeeks } from "./first-weeks";
 import { isCalendarFile } from "./read-source";
-import { LABEL_KINDS } from "./source";
+import { LABEL_KINDS, type OldRows } from "./source";
 import { TIME_EXAMPLE } from "./table-form";
 import { ChoicesSchema, type Ask, type Choices, type Line, type Listed, type Summary } from "./understand";
-import { grouped, notBlocked, type FreeLine, type UnsureLine } from "./unsure";
+import { grouped, notBlocked, sayOldRows, type FreeLine, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over, for an assistant: the same service the page at /dashboard/import
 // uses. Of the bookings, an answer names those the owner has to look at: what could not be read, what
@@ -99,6 +99,10 @@ const checksIn = (w: FirstWeeks): Lists => {
   };
 };
 
+/** An assistant counted the rows, so only its person can say whether that is all of them. */
+const describeOldRows = (rows: OldRows | null) =>
+  rows && { old_table: { rows: rows.total, rows_that_became_bookings: rows.copied, bookings_from_them: rows.bookings, rows_left_out: rows.total - rows.copied, say_this_to_the_person: `${sayOldRows(rows)} Ask them whether their table really has ${rows.total.toLocaleString("en")}.` } };
+
 const listsOf = (s: Summary): Lists => ({
   ...freeLists(s.free),
   ...checksIn(s.firstWeeks),
@@ -123,6 +127,7 @@ const describeSummary = (s: Summary) => ({
   calendars_or_tables: s.parts.slice(0, SHOWN).map((p) => ({ name: p.name, bookings: p.bookings })),
   can_split_by: s.ways.map((w) => ({ split_by: w.by, gives: w.parts, bookings_that_name_none: w.without })),
   bookings: s.bookings,
+  ...describeOldRows(s.oldRows),
   not_copied_so_can_be_booked_here: notBlocked(s.unsure.lines, s.free),
   first: s.first,
   last: s.last,
@@ -145,6 +150,7 @@ const listsIn = (d: Difference): Lists => ({
   booked_here_and_there: d.clashes,
   more_at_once_than_fit: d.overlaps,
   not_surely_understood: d.unsure,
+  cancelled_so_left_out: d.cancelled,
   over_already_so_left_out: d.over,
   ...Object.fromEntries(d.rooms.map((r) => [`room: ${r.name}`, r.bookings])),
 });
@@ -161,9 +167,11 @@ const describeDifference = (d: Difference) => ({
   copied_or_read_at: new Date(d.readAt).toISOString(),
   unchanged: d.unchanged,
   ...(d.until && { repeating_copied_until: d.until.date }),
+  ...describeOldRows(d.oldRows),
   not_copied_so_can_be_booked_here: notBlocked(d.unsure.lines, d.free),
   not_surely_understood_in_short: describeUnsure(d.unsure),
   ...describeLists(listsIn(d)),
+  in_the_file_and_not_used: d.notUsed,
   new_or_renamed_rooms: d.rooms.map((r) => ({ name: r.name, bookings_in_list: `room: ${r.name}`, goes_to: r.goesTo, looks_like: r.maybe })),
   rooms_no_longer_named: d.roomsGone,
   calendars_or_tables_here: d.places,
@@ -226,7 +234,7 @@ function sourceOf({ link, text, rows, not_copied: notCopied = [], rows_in_old_ta
 }
 
 const TABLES =
-  "A table in any other form you read yourself and pass as rows. Before you call, ask the person whenever a length has no unit in its cell or heading, a time could be AM or PM, it is unclear which of several rooms or people are taken, a status or a word is unclear, or a note speaks of another time. One answer can settle a whole column. Never guess: what stays unclear goes into not_copied, never into rows.";
+  "A table in any other form you read yourself and pass as rows. Before you call, ask the person whenever a length has no unit in its cell or heading, a time could be AM or PM, it is unclear which of several rooms or people are taken, a status or a word is unclear, or a note speaks of another time. One answer can settle a whole column. Never guess: what stays unclear goes into not_copied, never into rows. Say to the person how many rows you counted and how many of them became bookings, as old_table in the answer has it: nobody else can tell that a page was missed.";
 const CHECK = "Read them what stands out and first_two_weeks, and have them compare that with their old calendar. A day that is not in the list has no booking.";
 
 export function registerImportTools(server: McpServer, imports: ImportService, caller: MeetingsCaller, bookingBase: string | null): void {
@@ -234,9 +242,11 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     import_id: i.id,
     name: i.name,
     timezone: i.zone,
-    calendars: i.calendars.map((c) => ({ calendar_id: c.id, name: c.name, booking_link: bookingBase ? `${bookingBase}/b/${c.id}` : null })),
+    calendars: i.calendars.map((c) => ({ calendar_id: c.id, name: c.name, open: c.open, booking_link: bookingBase ? `${bookingBase}/b/${c.id}` : null })),
     tables: i.tables,
     open: i.open,
+    ...(i.opening && { opening: "The person has said yes. The calendars that are not open yet follow by themselves, usually within seconds." }),
+    ...(i.text && { names_of_entries_not_copied: i.text.deleted ? "deleted, because nobody switched over for 30 days. A newer export shows them again" : `kept here until the switch, or until ${i.text.on} at the latest` }),
     can_be_read_again_from: i.readsFrom,
     last_read: new Date(i.readAt).toISOString(),
   });
@@ -304,7 +314,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
     "list_imports",
     {
       title: "Calendars brought over",
-      description: "Use this to see the calendars brought over with import_calendar: whether each is open or still closed, and when its old calendar was last read.",
+      description: "Use this to see the calendars brought over with import_calendar: whether each is open, opening or still closed, and when its old calendar was last read.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {},
     },
@@ -322,7 +332,7 @@ export function registerImportTools(server: McpServer, imports: ImportService, c
         link: SOURCE.link.describe("Only for another link than the one it came from"),
         nothing_changed: z.boolean().default(false).describe("The person's word that nothing changed in the old calendar since the copy. For a file, or a link that no longer answers"),
         missing: z.enum(["remove", "keep"]).default("keep").describe("What happens here to bookings under gone_from_the_old_calendar. keep leaves their time taken; remove frees it, so only when the person says they are cancelled"),
-        rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)).optional().describe('For each name under new_or_renamed_rooms, the ids of the calendars or tables here that it takes, e.g. {"Court One": ["01H..."]}. An empty list leaves its bookings out, and their times can then be sold here. looks_like is what a name such as "Courts 1-3" seems to mean'),
+        rooms: z.record(z.string().max(500), z.array(z.string().max(64)).max(300)).optional().describe('For each name under new_or_renamed_rooms, the ids of the calendars or tables here that it takes, e.g. {"Court One": ["01H..."]}. An empty list leaves its bookings out: they are named and counted as not copied, now and at every later export. looks_like is what a name such as "Courts 1-3" seems to mean'),
         free_days: ChoicesSchema.shape.freeDays.describe('For each entry under whole_days_marked_free that is not decided yet, by its id, whether those days stay closed or can be booked here, e.g. {"3f2a…": "close"}. Ask the person: many calendars mark every entry over whole days as free, also when the place is shut'),
         repeating_until: ChoicesSchema.shape.until.describe("A later last day for repeating bookings than repeating_copied_until in the answer. Leave it out to keep that"),
         accept_not_copied: z.number().int().min(0).default(0).describe("With seen: the number under not_copied_so_can_be_booked_here in the answer, once the person has been told it and where to find them. Those times can be booked here"),

@@ -405,5 +405,8 @@ async function recheckRefunds(): Promise<void> {
 void recheckRefunds();
 setInterval(() => void recheckRefunds(), ROLL_EVERY_MS);
 
-// Half a calendar brought over from elsewhere, because a restart cut it off, goes.
-void imports.cleanUp().catch((err: unknown) => console.error(`imports could not be cleaned up: ${String(err)}`));
+// Calendars brought over from elsewhere: what a restart, or an outage of deltat, cut off while they were
+// made, opened or taken back. Not one run after the other: it looks itself whose turn it is.
+const finishImports = () => void imports.finish().catch((err: unknown) => console.error(`imports could not be finished: ${String(err)}`));
+finishImports();
+setInterval(finishImports, SETTLE_EVERY_MS);

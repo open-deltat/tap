@@ -366,6 +366,25 @@ describe("bringing an old calendar over through MCP", () => {
     });
   });
 
+  test("how many old rows became how many bookings is there for the person, and a booking for several rows is named", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    const one = { ...booking(1, 10, "Anna", "Court 1"), from_rows: Array.from({ length: 300 }, (_, i) => i + 1) };
+    const table = { rows: [one], rows_in_old_table: 300, timezone: "Europe/Berlin" };
+    const counted = { old_table: { rows: 300, rows_that_became_bookings: 300, bookings_from_them: 1, rows_left_out: 0, say_this_to_the_person: expect.stringContaining("300 of them became 1 booking") } };
+    const made = await call(client, "import_calendar", { ...table, create: true });
+    expect(made.body).toMatchObject({ understood: { ...counted, not_copied_so_can_be_booked_here: 0, not_surely_understood: { count: 1, which: [{ what: "Anna, for 300 old rows: 1 to 300", copied: true }] } } });
+    const { import_id } = made.body.import as { import_id: string };
+    expect((await call(client, "switch_import", { import_id, nothing_changed: true })).body).toMatchObject({ switched: false, differences: counted });
+  });
+
+  test("a row that is left out without a reason is refused", async () => {
+    const client = await connect(endpoint().deps, "stranger");
+    for (const why of ["", " ", "\u200b"]) {
+      const said = await client.callTool({ name: "import_calendar", arguments: { rows, not_copied: [{ row: 11, text: "Broken Row", why }], rows_in_old_table: 11, timezone: "Europe/Berlin" } });
+      expect(said.isError).toBe(true);
+    }
+  });
+
   test("rows that don't add up, a table as text and half of the three are refused with what to do", async () => {
     const client = await connect(endpoint().deps, "stranger");
     const said = async (args: Record<string, unknown>) => (await call(client, "import_calendar", { ...args, timezone: "Europe/Berlin", create: true })).body;

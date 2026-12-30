@@ -130,7 +130,22 @@ describe("a table that an assistant has read", () => {
   test("accounts for each old row: a weekly one is many bookings, and what is left out is the owner's to see", () => {
     const read = given([row(5, { fromRows: [1] }), row(12, { fromRows: [1] }), row(6, { fromRows: [2, 4] })], [left(3)], 4);
     expect(read.ok && read.value.entries).toHaveLength(3);
-    expect(read.ok && read.value.unsure).toEqual([{ what: "Row 3: Ben, 2", at: null, problem: "has a length without a unit", said: null, copied: false, room: null }]);
+    expect(read.ok && read.value.unsure.filter((u) => !u.copied)).toEqual([{ what: "Row 3: Ben, 2", at: null, problem: "has a length without a unit", said: null, copied: false, room: null, row: 3 }]);
+    expect(read.ok && read.value.oldRows).toEqual({ total: 4, copied: 3, bookings: 3 });
+  });
+
+  test("names a booking that stands for several old rows, and copies it", () => {
+    const all = Array.from({ length: 300 }, (_, i) => i + 1);
+    const read = given([row(5, { fromRows: all })], [], 300);
+    expect(read.ok && read.value.oldRows).toEqual({ total: 300, copied: 300, bookings: 1 });
+    expect(read.ok && read.value.unsure.map((u) => [u.what, u.problem, u.copied])).toEqual([["Anna, for 300 old rows: 1 to 300", "is one booking for several rows of the old table", true]]);
+  });
+
+  test("is refused where a row is left out without saying what it says or why", () => {
+    for (const blank of ["", "  ", "\u200b"]) {
+      expect(errorOf(given([row(5, { fromRows: [1] })], [left(2, { why: blank })], 2))).toContain("2");
+      expect(errorOf(given([row(5, { fromRows: [1] })], [left(2, { text: blank })], 2))).toContain("2");
+    }
   });
 
   test("is refused with the numbers of the rows nothing is said about", () => {

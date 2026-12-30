@@ -23,6 +23,7 @@ import { noGuestMail, type GuestMail, type GuestNote } from "../src/lib/guest-ma
 import { createHoldBudget } from "../src/lib/hold-budget";
 import { createImportService, type ImportDeps, type Look, type Source } from "../src/lib/import/import-service";
 import { openImports } from "../src/lib/import/imports";
+import { openUnderway } from "../src/lib/import/underway";
 import { MAX_BOOKINGS, type Choices, type Listed } from "../src/lib/import/understand";
 import type { Read } from "../src/lib/import/source";
 import { notBlocked } from "../src/lib/import/unsure";
@@ -115,7 +116,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
   });
   open.clients.push(dt);
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
-  const files = { registry: file("registry"), details: file("details"), imports: file("imports") };
+  const files = { registry: file("registry"), details: file("details"), imports: file("imports"), underway: join(scratchDir, `underway-${randomUUID()}`) };
   const registry = openBookableRegistry(files.registry);
   const details = openBookingDetailsStore(files.details);
   /** Every message somebody would have got, had there been a mail server. */
@@ -137,7 +138,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     const answer = await link(address);
     return answer.ok ? { ok: true, url: new URL(address), body: answer.value } : { ok: false, why: "down" };
   };
-  const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, mail, imports: openImports(files.imports), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
+  const deps: ImportDeps = { dt, registry, details, calendars, payments: noPayments, mail, imports: openImports(files.imports), underway: openUnderway(files.underway), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
   const direct = createDirectBookings({ ...booking, payments: { ...noPayments, start: async () => ({ ok: false, error: "nothing is paid here" }) }, meetings, cancelling, notify, holdBudget: createHoldBudget({ anybodySignsUp: () => false }), bookingBase: null, now });
   const service = createImportService(deps);
   /** Look, and say yes to what was seen. */
@@ -594,7 +595,7 @@ describe.skipIf(!enabled)("until the owner switches", () => {
     test("nothing is read or opened without the owner, however much time goes by", async () => {
       const { s, clock, old, view } = await setUp();
       clock.now += 3 * DAY;
-      await s.service.cleanUp();
+      await s.service.finish();
       expect([old.reads, view().open]).toEqual([1, false]);
     });
 
@@ -896,7 +897,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     await s.dt.bookings.create([{ resourceId: half.id, start: at(0, 9), end: at(0, 10) }]);
     const registry = openBookableRegistry(s.files.registry);
     expect(refusal(await holdSlot({ ...s.booking, registry }, half.id, at(3, 12), at(3, 13), "https://issuer.test#x"))).toBe(NOT_OPEN_YET);
-    await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports) }).cleanUp();
+    await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports), underway: openUnderway(`${s.files.underway}-after`) }).finish();
     expect(registry.list().map((r) => [r.id, r.notOpenYet])).toEqual([[the(whole.calendars[0]).id, "old calendar"]]);
     expect(await s.dt.resources.find(half.id)).toBeNull();
   });
@@ -919,7 +920,7 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
 
     const registry = openBookableRegistry(s.files.registry);
     expect(registry.list().map((r) => r.notOpenYet)).toEqual(["loading"]);
-    await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports) }).cleanUp();
+    await createImportService({ ...s.deps, registry, imports: openImports(s.files.imports), underway: openUnderway(`${s.files.underway}-after`) }).finish();
     expect([registry.list(), await s.dt.resources.get()]).toEqual([[], []]);
   });
 
@@ -935,6 +936,173 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
     create.mockRestore();
     quiet.mockRestore();
     expect([s.registry.list(), await s.dt.resources.get()]).toEqual([[], []]);
+  });
+});
+
+describe.skipIf(!enabled)("cut off in the middle, and gone on with", () => {
+  const COURTS = ["Court 1", "Court 2", "Court 3"];
+  const games = COURTS.flatMap((court, i) => Array.from({ length: 5 }, (_, day): Old => ({ uid: `${court}-${day}`, start: at(day, 9 + i), end: at(day, 10 + i), title: `Game ${i + 1}`, rooms: [court] })));
+  const copyCourts = async (s: ReturnType<typeof site>, events: readonly Old[] = games) => must(await s.copyOf(fromIcs(events), { week: EVERY_DAY, splitBy: "room" })).import;
+  /** Another process on the same files: the next start, or one beside the first that is still running. */
+  const process = (s: ReturnType<typeof site>, { beside = false } = {}) => {
+    const registry = openBookableRegistry(s.files.registry);
+    const service = createImportService({ ...s.deps, registry, details: openBookingDetailsStore(s.files.details), imports: openImports(s.files.imports), underway: openUnderway(beside ? s.files.underway : `${s.files.underway}-after`) });
+    return { registry, service };
+  };
+  const states = (registry: ReturnType<typeof site>["registry"]) => registry.listOwned(OWNER).map((r) => r.notOpenYet);
+  const quietly = async <T>(work: () => Promise<T>): Promise<T> => {
+    const quiet = spyOn(console, "error").mockImplementation(() => {});
+    return work().finally(() => quiet.mockRestore());
+  };
+  const newerFile = (events: readonly Old[], rooms: Look["rooms"] = {}): Look => ({ source: fromIcs(events), nothingChanged: false, gone: "keep", rooms, freeDays: {}, until: null });
+
+  test("right after the import was written down: the next start keeps every room", async () => {
+    const s = site();
+    const made = await copyCourts(s);
+    // What the disk has when the process dies between that and the second room.
+    made.calendars.slice(1).forEach(({ id }) => s.registry.updateOwned(id, OWNER, { notOpenYet: "loading" }));
+    const next = process(s);
+    await next.service.finish();
+    expect(states(next.registry)).toEqual(["old calendar", "old calendar", "old calendar"]);
+    for (const { id } of made.calendars) expect(await s.booked(id)).toHaveLength(5);
+  });
+
+  test("after the yes: the list says what is true, it can't be taken back, and the next start opens the rest", async () => {
+    const s = site();
+    const made = await copyCourts(s);
+    const { seen } = must(await s.service.look(OWNER, made.id, NOTHING_CHANGED));
+    const yes = { ...NOTHING_CHANGED, seen, notCopied: 0 };
+    const real = s.registry.updateOwned.bind(s.registry);
+    const second = the(made.calendars[1]).id;
+    const update = spyOn(s.registry, "updateOwned").mockImplementation((id, owner, patch) => {
+      if (id === second) throw new Error("the process is gone");
+      return real(id, owner, patch);
+    });
+    expect((await quietly(() => s.service.switchOver(OWNER, made.id, yes))).ok).toBe(false);
+    expect(the(s.service.list(OWNER)[0])).toMatchObject({ open: false, opening: true, calendars: [{ open: true }, { open: false }, { open: false }] });
+    expect(refusal(await s.service.undo(OWNER, made.id))).toContain("It is opening");
+    update.mockRestore();
+
+    const next = process(s);
+    await next.service.finish();
+    expect(states(next.registry)).toEqual([null, null, null]);
+    expect(the(next.service.list(OWNER)[0])).toMatchObject({ open: true, opening: false });
+    // The answer to the first yes got lost, so they say it again.
+    expect(must(await next.service.switchOver(OWNER, made.id, yes))).toMatchObject({ switched: true, import: { open: true } });
+  });
+
+  test("while it is taken back: it is gone for its owner, and the next start removes the rest", async () => {
+    const s = site();
+    const made = await copyCourts(s);
+    const real = s.dt.resources.delete.bind(s.dt.resources);
+    const second = the(made.calendars[1]).id;
+    const remove = spyOn(s.dt.resources, "delete").mockImplementation(async (id) => {
+      if (id === second) throw new Error("connection lost");
+      return real(id);
+    });
+    expect((await quietly(() => s.service.undo(OWNER, made.id))).ok).toBe(false);
+    expect([s.service.list(OWNER), s.registry.listOwned(OWNER).length]).toEqual([[], 2]);
+    remove.mockRestore();
+    const next = process(s);
+    await next.service.finish();
+    expect([next.registry.list(), await s.dt.resources.get(), openImports(s.files.imports).list()]).toEqual([[], [], []]);
+  });
+
+  test("a second process leaves a copy alone that is still running, and sees it once it is there", async () => {
+    const s = site();
+    const real = s.dt.bookings.create.bind(s.dt.bookings);
+    const [reached, goOn] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const create = spyOn(s.dt.bookings, "create").mockImplementation(async (items) => {
+      reached.resolve();
+      await goOn.promise;
+      return real(items);
+    });
+    const copying = copyCourts(s);
+    await reached.promise;
+    const second = process(s, { beside: true });
+    await second.service.finish();
+    expect(states(second.registry)).toEqual(["loading", "loading", "loading"]);
+    goOn.resolve();
+    const made = await copying;
+    create.mockRestore();
+    await second.service.finish();
+    expect(second.service.list(OWNER)).toMatchObject([{ id: made.id, open: false, calendars: [{ open: false }, { open: false }, { open: false }] }]);
+    for (const { id } of made.calendars) expect(await s.booked(id)).toHaveLength(5);
+  });
+
+  test("deltat dies during a copy: what is left goes as soon as it is back, without a restart", async () => {
+    const s = site();
+    const gone = () => Promise.reject(new Error("connection lost"));
+    const down = [spyOn(s.dt.bookings, "create").mockImplementation(gone), spyOn(s.dt.resources, "delete").mockImplementation(gone)];
+    await quietly(async () => {
+      expect((await s.copyOf(fromIcs(games), { splitBy: "room" })).ok).toBe(false);
+      await s.service.finish();
+    });
+    expect(states(s.registry)).toEqual(["loading", "loading", "loading"]);
+    down.forEach((d) => d.mockRestore());
+    await s.service.finish();
+    expect([s.registry.list(), await s.dt.resources.get()]).toEqual([[], []]);
+  });
+
+  test("bookings of a room that was deleted here are named and counted, with a newer export and without", async () => {
+    const s = site();
+    const made = await copyCourts(s);
+    must(await deleteOwnedCalendar(s.mine, { id: the(made.calendars[1]).id, owner: OWNER }));
+    expect(must(await s.service.look(OWNER, made.id, NOTHING_CHANGED)).unsure.lines).toMatchObject([{ what: "Court 2", copied: false, reason: expect.stringContaining("deleted here") }]);
+    const look = newerFile(games);
+    const difference = must(await s.service.look(OWNER, made.id, look));
+    expect(difference.unsure.lines).toHaveLength(5);
+    expect(difference.unsure.lines[0]).toMatchObject({ what: "Game 2", in: "Court 2", copied: false, reason: expect.stringContaining("deleted here") });
+    expect(refusal(await s.service.switchOver(OWNER, made.id, { ...look, seen: difference.seen, notCopied: 0 }))).toContain("5 entries");
+    expect((await s.agree(made.id, look)).import.open).toBe(true);
+  });
+
+  test("a room that was left out once stays named at every later export", async () => {
+    const s = site();
+    const made = await copyCourts(s);
+    const sauna = (day: number): Old => ({ uid: `s${day}`, start: at(day, 18), end: at(day, 19), title: `Sauna ${day}`, rooms: ["Sauna"] });
+    const first = await s.agree(made.id, newerFile([...games, sauna(0)], { Sauna: [] }));
+    expect(first.difference.unsure.lines).toMatchObject([{ what: "Sauna 0", copied: false }]);
+    const { difference } = await s.agree(made.id, newerFile([...games, sauna(0), sauna(1)]));
+    expect(difference.unsure.lines).toMatchObject([{ what: "Sauna 0", in: "Sauna", copied: false }, { what: "Sauna 1", copied: false, reason: expect.stringContaining("left out") }]);
+  });
+
+  test("whole days that were left out are named at the switch too", async () => {
+    const s = site();
+    const holiday: Old = { uid: "h", start: at(8, 0), end: at(9, 0), title: "Holiday", wholeDay: true };
+    const made = must(await s.copyOf(fromIcs([...tenDays(), holiday]), { wholeDays: "leave out" })).import;
+    expect(must(await s.service.look(OWNER, made.id, newerFile([...tenDays(), holiday]))).unsure.lines).toMatchObject([{ what: "Holiday", copied: false, reason: expect.stringContaining("whole days") }]);
+  });
+
+  test("nothing opens while deltat has less than the old calendar and nobody was told", async () => {
+    const s = site();
+    const made = must(await s.copyOf(fromIcs(tenDays()), { week: EVERY_DAY })).import;
+    const look = newerFile([...tenDays(), { uid: "new", start: at(4, 15), end: at(4, 16), title: "Sold since" }]);
+    // Says it was written, and it wasn't.
+    const create = spyOn(s.dt.bookings, "create").mockImplementation(async () => []);
+    const { seen } = must(await s.service.look(OWNER, made.id, look));
+    const refused = await quietly(() => s.service.switchOver(OWNER, made.id, { ...look, seen, notCopied: 0 }));
+    expect(refusal(refused)).toContain("“Sold since”");
+    expect(the(s.service.list(OWNER)[0])).toMatchObject({ open: false, opening: false });
+    create.mockRestore();
+    expect((await s.agree(made.id, look)).import.open).toBe(true);
+  });
+
+  test("names of what was not copied go after 30 days, and how many there are stays", async () => {
+    const clock = { now: Date.now() };
+    const s = site({ now: () => clock.now });
+    const noEnd: Old = { uid: "x", start: at(40, 9), end: at(40, 9), title: "Private matter" };
+    const made = must(await s.copyOf(fromIcs([...tenDays(), noEnd]))).import;
+    expect(made.text).toMatchObject({ deleted: false });
+    clock.now += 29 * DAY;
+    await s.service.finish();
+    expect(readFileSync(s.files.imports, "utf-8")).toContain("Private matter");
+    clock.now += 2 * DAY;
+    await s.service.finish();
+    expect(readFileSync(s.files.imports, "utf-8")).not.toContain("Private matter");
+    expect(the(s.service.list(OWNER)[0]).text).toMatchObject({ deleted: true });
+    const { difference } = await s.agree(made.id, NOTHING_CHANGED);
+    expect(difference.unsure).toMatchObject({ count: 1, lines: [{ what: "Text deleted", copied: false }] });
   });
 });
 

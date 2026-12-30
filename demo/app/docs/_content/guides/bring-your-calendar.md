@@ -21,6 +21,8 @@ A link is best: Δt reads it again by itself when you switch over.
 
 It has to account for every row by its number, counted from the first row below the headings. If it says nothing about row 12, Δt copies nothing and names row 12. Every row it left out is shown to you with its number, its text and the reason, and you confirm those before the calendar opens.
 
+You are also told how many old rows there were and how many bookings they became: "300 rows in your old table: 298 of them became 298 bookings, 2 were left out." Compare the first number with your table, because Δt cannot see a page that your assistant missed. A booking that stands for several old rows is named with their numbers.
+
 ## Our own table
 
 Download the empty table on the import page. It is a CSV file with these columns, spelled exactly like this:
@@ -67,7 +69,7 @@ An export doesn't say where a table stands or how many people it seats. So Δt d
 
 ## Switching over
 
-Only one of the two calendars should take bookings at any time. So the copy stays closed, its booking page tells people so, and nothing opens by itself.
+Only one of the two calendars should take bookings at any time. So the copy stays closed, only you can see its booking page, and nothing opens by itself.
 
 1. Stop your old calendar from taking bookings.
 2. Press **Switch over now**. With a link, Δt reads the old calendar once more. With a file, add a newer export, or say that nothing changed.
@@ -75,9 +77,11 @@ Only one of the two calendars should take bookings at any time. So the copy stay
 4. If entries are not copied, or are marked as free at a time of day, tick that you have looked through them. The calendar doesn't open before that.
 5. Say yes, and the calendar opens. If anything changed in the old one while you were looking, even one name or one end time, nothing happens and you see the new differences first.
 
-Δt never writes to the old calendar, and it forgets the link when it opens.
+Bookings for a room that you left out, or whose calendar you deleted here, are among the entries that are not copied, each time you add an export. Before anything opens, Δt compares the old calendar with what is really taken here. If an entry is neither taken nor in the list you saw, it stays closed and tells you which.
 
-Until then nobody can find or book the copy: it is not in the search, not shown on other sites, and assistants get no times for it.
+Δt never writes to the old calendar, and it forgets the link when it opens. The names and titles of entries that were not copied are deleted then too, and after 30 days if you haven't switched over by then. After that you still see when they are and why they were not copied, and a newer export shows their names again.
+
+Until it opens nobody can find or book the copy: its booking page doesn't exist for anyone but you, it is not in the search, not shown on other sites, and assistants get no times for it.
 
 ## The guests of your old calendar
 

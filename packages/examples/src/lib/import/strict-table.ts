@@ -2,7 +2,7 @@ import Papa from "papaparse";
 import { z } from "zod";
 import { collapseDisplayText } from "../display-text";
 import { namesOneRoom } from "./rooms";
-import { FURTHEST_MS, FURTHEST_YEARS, MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, type Read, type Reading, type SourceEntry, type Unsure } from "./source";
+import { FURTHEST_MS, FURTHEST_YEARS, MAX_ENTRIES, MAX_ENTRY_MS, TOO_MANY, Temporal, nameOf, type OldRows, type Read, type Reading, type SourceEntry, type Unsure } from "./source";
 import { REQUIRED_COLUMNS, TABLE_COLUMNS, TIME_EXAMPLE, type TableColumn } from "./table-form";
 
 // Reads the one form of table there is (table-form.ts), from a file or from an assistant. One row that
@@ -196,8 +196,12 @@ function unaccounted({ rows, notCopied, total }: GivenTable): string[] {
   const inOrder = (numbers: Iterable<number>) => sayRows([...new Set(numbers)].sort((a, b) => a - b));
   const missing = Array.from({ length: total }, (_, i) => i + 1).filter((n) => !copied.has(n) && !left.has(n));
   const beyond = [...copied, ...left].filter((n) => n > total);
-  const both = notCopied.filter((n) => copied.has(n.row) && (n.partly ?? "").trim() === "").map((n) => n.row);
+  // A space that nobody can see is no text either.
+  const isBlank = (text: string) => collapseDisplayText(text) === "";
+  const both = notCopied.filter((n) => copied.has(n.row) && isBlank(n.partly ?? "")).map((n) => n.row);
+  const blank = notCopied.filter((n) => isBlank(n.text) || isBlank(n.why)).map((n) => n.row);
   return [
+    blank.length > 0 && `Nothing is written in text or in why of old row ${inOrder(blank)} in not_copied. The person has to see what the row says and why it is left out.`,
     missing.length > 0 && `Nothing is said about ${missing.length === 1 ? "old row" : `${missing.length.toLocaleString("en")} old rows:`} ${inOrder(missing)}. Read ${missing.length === 1 ? "it" : "them"} again. Each belongs in from_rows of its bookings or in not_copied.`,
     beyond.length > 0 && `The old table has ${total.toLocaleString("en")} rows by rows_in_old_table, so there is no old row ${inOrder(beyond)}. Count again.`,
     both.length > 0 && `In from_rows and in not_copied at once: ${inOrder(both)}. Take each out of one of the two, or say in partly_copied what of it is among the bookings.`,
@@ -212,6 +216,13 @@ export function readGiven(given: GivenTable, options: TableOptions): Read<Readin
     options
   );
   if (!read.ok) return { ok: false, error: `${read.error}\nThese numbers count the entries of rows as you passed them, from 1.` };
-  const unsure = given.notCopied.map(({ row, text, why, partly = "" }): Unsure => ({ what: `Row ${row}: ${collapseDisplayText(text)}`, at: null, problem: collapseDisplayText(why), said: collapseDisplayText(partly) || null, copied: false, room: null }));
-  return { ok: true, value: { ...read.value, unsure } };
+  const left = given.notCopied.map(({ row, text, why, partly = "" }): Unsure => ({ what: `Row ${row}: ${collapseDisplayText(text)}`, at: null, problem: collapseDisplayText(why), said: collapseDisplayText(partly) || null, copied: false, room: null, row }));
+  // Two rows for one booking can be right. That three hundred are one is something its owner has to see.
+  const several = read.value.entries.flatMap((entry, i): Unsure[] => {
+    const from = [...new Set(given.rows[i]?.fromRows)].sort((a, b) => a - b);
+    if (from.length < 2) return [];
+    return [{ what: `${nameOf(entry)}, for ${from.length.toLocaleString("en")} old rows: ${sayRows(from)}`, at: entry, problem: "is one booking for several rows of the old table", said: null, copied: true, room: entry.labels.room?.join(", ") ?? null }];
+  });
+  const oldRows: OldRows = { total: given.total, copied: new Set(given.rows.flatMap((r) => r.fromRows)).size, bookings: given.rows.length };
+  return { ok: true, value: { ...read.value, unsure: [...left, ...several], oldRows } };
 }

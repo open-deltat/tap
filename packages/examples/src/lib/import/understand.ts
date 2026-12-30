@@ -3,14 +3,15 @@ import type { WeekHours } from "../../examples/builder/schedule";
 import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../floor-plan";
 import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
+import { notPlaced } from "./audit";
 import { placesOf } from "./copy-bookings";
 import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
 import { MAX_PARTS, NOTHING_KNOWN, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
 import type { SourceReading } from "./read-source";
 import { alsoTaken, sameName, tellRooms, type SharedCell } from "./rooms";
-import { LABEL_KINDS, Temporal, isPlace, nameOf, sayDay, sayWhen, type FreeEntry, type LabelKind, type Mention, type NotUsed, type Read, type SourceEntry, type Unsure } from "./source";
+import { LABEL_KINDS, Temporal, isPlace, leftOutBecause, nameOf, sayDay, sayWhen, type FreeEntry, type LabelKind, type Mention, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure } from "./source";
 import { placeEntries } from "./timeline";
-import { notCopied, type FreeLine, type UnsureLine } from "./unsure";
+import type { FreeLine, UnsureLine } from "./unsure";
 
 // From what the old calendar says to what would be made here, with every guess in the open. The page
 // and the assistant show the same Understanding, send back what is wrong as Choices, and get a new one.
@@ -114,7 +115,10 @@ export const unsureLines = (unsure: readonly Unsure[], zone: string): UnsureLine
   [...unsure]
     .map((u) => ({ u, on: u.at?.start ?? u.day ?? null }))
     .sort((a, b) => Number(a.u.copied) - Number(b.u.copied) || (a.on ?? 0) - (b.on ?? 0))
-    .map(({ u, on }) => ({ ...mentionLine(u, zone), in: u.room, note: u.said === null ? null : `“${u.said}”`, reason: u.problem, copied: u.copied, day: on === null ? null : sayDay(on, zone) }));
+    .map(({ u, on }) => ({ ...mentionLine(u, zone), in: u.room, note: u.said === null ? null : `“${u.said}”`, reason: u.problem, copied: u.copied, day: on === null ? null : sayDay(on, zone), ...(u.row !== undefined && { row: u.row }) }));
+
+/** Why an entry is on none of the calendars, where no other reason is known. */
+export const whyNotPlaced = (entry: SourceEntry, wholeDays: Choices["wholeDays"]): string => (entry.wholeDay && wholeDays === "leave out" ? "is over whole days, and you left those out" : "found no calendar here");
 
 type FreeChoices = NonNullable<Choices["freeDays"]>;
 /** `known` are the ids from the copy; null at the copy itself, where nothing is new. */
@@ -202,6 +206,8 @@ export interface Summary {
   /** How many of the bookings are dates of something that repeats, and the last day those are copied for. Null where nothing does. */
   readonly repeating: number;
   readonly until: Until | null;
+  /** Null where nobody had to count: every row of a file is read or stops it. */
+  readonly oldRows: OldRows | null;
 }
 
 export type Ask =
@@ -259,8 +265,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
   ];
   if (asks.length > 0 || zone === null) return { ok: true, value: { state: "asks", asks } };
   const most = MAX_BOOKINGS.toLocaleString("en");
-  const unsure = unsureLines(reading.unsure, zone);
-  if (notCopied(unsure) > MAX_BOOKINGS) {
+  if (reading.unsure.filter((u) => !u.copied).length > MAX_BOOKINGS) {
     return { ok: false, error: `More than ${most} entries in that file cannot be read. Export it again, or export a shorter period.` };
   }
   const chosen = choices.freeDays ?? {};
@@ -312,6 +317,9 @@ export async function understand(reading: SourceReading, choices: Choices, about
     return askUntil(writes, `That would make ${writes.toLocaleString("en")} bookings, because one that closes a day or takes several rooms counts for each place. ${most} is the most one account can bring over. Leave the whole days out, or lower how many fit at the same time.`);
   }
 
+  const apart = notPlaced(ahead(onlyUntil(reading.entries, until, zone), about.now), parts.flatMap((p) => p.entries));
+  const unsure = unsureLines([...reading.unsure, ...apart.map((e) => leftOutBecause(e, whyNotPlaced(e, choices.wholeDays)))], zone);
+
   const hours = choices.week ? { week: choices.week, from: "you" as const } : guessHours(entries, zone);
   const slotMinutes = choices.slotMinutes ?? guessSlotMinutes(entries);
   const [first, last] = [next.reduce<SourceEntry | null>((a, b) => (a && a.start <= b.start ? a : b), null), next.reduce<SourceEntry | null>((a, b) => (a && a.start >= b.start ? a : b), null)];
@@ -357,6 +365,7 @@ export async function understand(reading: SourceReading, choices: Choices, about
     notUsed: reading.notUsed,
     repeating: next.filter((e) => e.series).length,
     until: repeatsAhead(reading.entries, about.now) ? untilOf(until, zone) : null,
+    oldRows: reading.oldRows ?? null,
   };
   return { ok: true, value: { state: "ready", summary, layout } };
 }

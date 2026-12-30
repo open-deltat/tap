@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DeltaT } from "@open-deltat/client";
 import { DetailsFull, type BookingDetailsStore } from "../booking-details";
 import type { Outcome } from "../bookable-service";
-import { calendarWrites } from "../calendar-writes";
+import { calendarWrites, createCalendarWrites } from "../calendar-writes";
 import { whileClosing } from "../closing";
 import { collapseDisplayText } from "../display-text";
 import { MAX_CALENDARS_PER_OWNER, type MyCalendarsService } from "../my-calendars";
@@ -13,17 +13,19 @@ import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../pu
 import type { PublicFetch } from "../public-fetch";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
-import { applyChanges, beforeOn, compare, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
+import { notPlaced, readTaken, stillFree } from "./audit";
+import { applyChanges, beforeOn, compare, placesOf, planChange, readPresent, whereBefore, type Said, type Target } from "./copy-bookings";
 import { calendarUrl, readLink } from "./calendar-link";
 import { firstWeeks, type FirstWeeks } from "./first-weeks";
 import { shareOut, splitBy } from "./guess";
-import type { ImportRecord, Imports } from "./imports";
+import { forgetText, type ImportRecord, type Imports } from "./imports";
 import { readGivenTable, readSource, type SourceReading } from "./read-source";
 import { NAMED_IN, alsoTaken, sameName, tellRooms } from "./rooms";
-import { FURTHEST_MS, FURTHEST_YEARS, Temporal, nameOf, sayDay, sayWhen, type Read, type SourceEntry, type Unsure, type Window } from "./source";
+import { FURTHEST_MS, FURTHEST_YEARS, Temporal, leftOutBecause, nameOf, sayDay, sayWhen, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure, type Window } from "./source";
 import type { GivenTable } from "./strict-table";
 import { TooMuchWork } from "./turns";
-import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, takenBy, understand, unsureLines, untilOf, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
+import { MAX_BOOKINGS, byTime, closedDays, entryLine, freeLines, isClock, listed, mentionLine, onlyUntil, planOf, repeatsAhead, takenBy, understand, unsureLines, untilOf, whyNotPlaced, type Choices, type Layout, type Line, type Listed, type Summary, type Understanding, type Until } from "./understand";
+import type { Underway } from "./underway";
 import { notBlocked, type FreeLine, type UnsureLine } from "./unsure";
 
 // Bringing an old calendar over: read it, show what was understood, make the calendars with their
@@ -33,6 +35,11 @@ import { notBlocked, type FreeLine, type UnsureLine } from "./unsure";
 // switches, that is the old one, and ours stays closed. Switching over is a person looking at what
 // changed there since the copy and saying yes to exactly that; nothing here opens by itself, and the
 // server reads nothing on its own. Nothing is ever written to the old calendar.
+//
+// Making, opening and taking back an import touch one calendar after the other, and the process can die
+// between any two. One write to the import's record decides each of them: before it, nothing has
+// happened and what was made is removed; after it, `finish` does the rest. So there is never half an
+// import, whoever goes on with it.
 
 const DAY = 86_400_000;
 /** The past shows when a place is really open; half a year covers a season. */
@@ -43,6 +50,8 @@ const AHEAD_ENOUGH_MS = 330 * DAY;
 const dateOf = (at: number): string => Temporal.Instant.fromEpochMilliseconds(at).toString().slice(0, 10);
 /** An assistant that lost the answer asks again within minutes. A person who wants it twice waits longer or deletes the first. */
 const SAME_AGAIN_MS = 10 * 60_000;
+/** What entries that are not copied say has names in it. An owner who hasn't switched after this long brings a newer export anyway. */
+const KEEP_TEXT_MS = 30 * DAY;
 
 export type Source =
   | { readonly kind: "file"; readonly bytes: Uint8Array }
@@ -54,10 +63,13 @@ export interface ImportView {
   readonly id: string;
   readonly name: string;
   readonly zone: string;
-  readonly calendars: readonly { readonly id: string; readonly name: string }[];
+  readonly calendars: readonly { readonly id: string; readonly name: string; readonly open: boolean }[];
   /** Tables of its plan, or 0 where people book the calendars themselves. */
   readonly tables: number;
+  /** All of them. */
   readonly open: boolean;
+  /** Its owner has said yes, and the calendars that are not open yet follow by themselves. */
+  readonly opening: boolean;
   /** Where it can be read again from, as a host name only. */
   readonly readsFrom: string | null;
   readonly readAt: number;
@@ -65,6 +77,8 @@ export interface ImportView {
   readonly readAtSays: string;
   /** The last day repeating bookings were copied for, or null where nothing repeats. */
   readonly until: Until | null;
+  /** The day on which what the entries say that were not copied is deleted, or that it is. Null where there is none. */
+  readonly text: { readonly deleted: boolean; readonly on: string } | null;
 }
 
 /** What the old calendar says now against what was copied from it. */
@@ -89,6 +103,10 @@ export interface Difference {
   readonly free: readonly FreeLine[];
   /** Rows of a table that are over already. */
   readonly over: Listed;
+  readonly cancelled: Listed;
+  /** What else is in the newer file and is not copied. */
+  readonly notUsed: readonly NotUsed[];
+  readonly oldRows: OldRows | null;
   /** What was brought over, as it would be once this is carried out. */
   readonly firstWeeks: FirstWeeks;
   /** Rooms the old calendar didn't have at the copy, or calls differently now. `goesTo` is what the owner said about it, `maybe` what "Courts 1-3" looks like. */
@@ -136,6 +154,7 @@ export interface ImportDeps {
   readonly payments: Pick<Purchases, "refundCalendar" | "paidFor">;
   readonly mail: GuestNotes;
   readonly imports: Imports;
+  readonly underway: Underway;
   readonly limiter: RateLimiter;
   readonly fetchPublic: PublicFetch;
   readonly now?: () => number;
@@ -161,8 +180,11 @@ export interface ImportService {
   /** Take back an import that is not open yet, with its calendars. */
   undo(owner: string, importId: string): Promise<Outcome<null>>;
   list(owner: string): ImportView[];
-  /** At start-up: remove what an import that was cut off left behind. */
-  cleanUp(): Promise<void>;
+  /**
+   * Go on with whatever a restart or an outage of deltat cut off, and delete what is kept too long. Every
+   * few seconds, and safe beside another process that is still working on its own imports.
+   */
+  finish(): Promise<void>;
 }
 
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
@@ -182,6 +204,12 @@ const LINKED_TABLE = "That link gives a table and not a calendar. Download it, t
 const NOT_SAID = "Say first whether everything from your old calendar is in the table. If not, write what is missing.";
 const EARLIER_UNTIL = "Repeating bookings are copied for longer than that already. Pick a later day.";
 const NOTHING_NEWER = "Give us a newer export of your old calendar, or say that nothing changed there since you exported it.";
+const STILL_BUSY = "Something is still being done with your calendars. Try again in a minute.";
+const OPENING = "It is opening, and people can book on it already or in a moment, so it can no longer be taken back. Delete its calendars one by one if you no longer want them.";
+const OPEN = "People can book on it already. Delete its calendars one by one if you no longer want them.";
+const ROOM_DELETED = "is for a calendar or table that you deleted here";
+const ROOM_LEFT_OUT = "is for a room that you left out";
+const ALL_DELETED = "was deleted here, with the bookings copied into it";
 
 /** "“Doubles, 2 people” is now “Doubles, 4 people”" */
 const whatChanged = (before: Said, after: Said): string =>
@@ -199,7 +227,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   const copy = { dt: deps.dt, details: deps.details, now };
   const owned = { dt: deps.dt, registry: deps.registry, payments: deps.payments, details: deps.details, mail: deps.mail, now };
   /** One change at a time for each owner, so that two together don't get past what one account may have. */
-  const oneAtATime = <T>(owner: string, work: () => Promise<T>) => calendarWrites(`import ${owner}`, work);
+  const oneAtATime = createCalendarWrites();
 
   const yearAhead = (): string => dateOf(now() + LOOK_AHEAD_MS);
   const isPossible = (until: string): boolean => until >= dateOf(now()) && until <= yearAhead();
@@ -220,7 +248,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       return ok({ ...read.value, unsure: [...read.value.unsure, ...missing.map((what): Unsure => ({ what, at: null, problem: "is not in your table, as you told us", said: null, copied: false, room: null }))] });
     }
     const isFar = (e: SourceEntry) => e.end > now() + FURTHEST_MS;
-    const far = read.value.entries.filter(isFar).map((e): Unsure => ({ what: nameOf(e), at: e, problem: `is more than ${FURTHEST_YEARS} years ahead`, said: null, copied: false, room: e.labels.room?.join(", ") ?? null }));
+    const far = read.value.entries.filter(isFar).map((e) => leftOutBecause(e, `is more than ${FURTHEST_YEARS} years ahead`));
     const free = read.value.free.map((f) => ({ ...f, days: f.days.filter((e) => !isFar(e)) }));
     return ok({ ...read.value, entries: read.value.entries.filter((e) => !isFar(e)), free, unsure: [...read.value.unsure, ...far] });
   }
@@ -262,13 +290,15 @@ export function createImportService(deps: ImportDeps): ImportService {
       id: record.id,
       name: record.name,
       zone: record.zone,
-      calendars: calendars.map(({ id, name }) => ({ id, name })),
+      calendars: calendars.map(({ id, name, notOpenYet }) => ({ id, name, open: notOpenYet === null })),
       tables: calendars.reduce((n, c) => n + (c.floor?.items.length ?? 0), 0),
       open: !isWaiting(record),
+      opening: record.doing === "opening" && isWaiting(record),
       readsFrom: record.link === null ? null : (calendarUrl(record.link)?.hostname ?? null),
       readAt: record.readAt,
       readAtSays: sayWhen({ start: record.readAt, end: null, wholeDay: false }, record.zone),
       until: record.repeats ? untilOf(record.until, record.zone) : null,
+      text: record.unsure.length + record.free.filter((f) => f.line !== null).length > 0 ? { deleted: record.textDeleted, on: sayDay(record.createdAt + KEEP_TEXT_MS, record.zone) } : null,
     };
   }
 
@@ -279,20 +309,91 @@ export function createImportService(deps: ImportDeps): ImportService {
       deps.imports.delete(record.id);
       return false;
     });
-  const mine = (owner: string, id: string): ImportRecord | null => alive().find((r) => r.id === id && r.owner === owner) ?? null;
+  /** Not one that is being taken back: for its owner that one is gone. */
+  const allOf = (owner: string): ImportRecord[] => alive().filter((r) => r.owner === owner && r.doing !== "undoing");
+  const mine = (owner: string, id: string): ImportRecord | null => allOf(owner).find((r) => r.id === id) ?? null;
 
   /** How many copied bookings the store holds for an account, on whichever of its calendars. */
   const storedFor = async (owner: string): Promise<number> =>
     (await deps.details.forCalendars(deps.registry.listOwned(owner).flatMap(resourceIdsOf))).filter((d) => d.source === "import").length;
 
+  const messageOf = (err: unknown): string => (err instanceof Error ? err.message : "unknown error");
   const discard = async (owner: string, ids: readonly string[]): Promise<void> => {
     for (const id of ids) {
-      await deleteOwnedCalendar(owned, { id, owner }).catch((err: unknown) => {
-        // It stays closed to everybody, and the next start removes it.
-        console.error(`half an import could not be removed (${id}):`, err instanceof Error ? err.message : "unknown error");
-      });
+      const gone = await deleteOwnedCalendar(owned, { id, owner });
+      if (!gone.ok) throw new Error(gone.error);
     }
   };
+  /** Nobody can see or book what is left, so whoever asked hears why nothing was made, and `finish` removes it. */
+  const discardNowOrLater = (owner: string, ids: readonly string[]): Promise<void> =>
+    discard(owner, ids).catch((err: unknown) => console.error("half an import could not be removed yet:", messageOf(err)));
+
+  const calendarsLoading = (): BookableRecord[] => deps.registry.list().filter((r) => r.notOpenYet === "loading");
+
+  /** Open every calendar of an import whose owner has said yes. */
+  async function openAll(record: ImportRecord): Promise<Outcome<ImportRecord>> {
+    for (const { id } of calendarsOf(record)) {
+      const opened = await openOwnedCalendar(owned, { id, owner: record.owner });
+      if (!opened.ok) return opened;
+    }
+    // Which free entries there were stays known without what they say, so that a later export shows only new ones.
+    const opened: ImportRecord = { ...record, doing: null, link: null, unsure: [], free: record.free.map((f) => ({ ...f, line: null })), notInTable: undefined };
+    deps.imports.put(opened);
+    return ok(opened);
+  }
+
+  async function takeBack(record: ImportRecord): Promise<void> {
+    await discard(record.owner, calendarsOf(record).map((c) => c.id));
+    deps.imports.delete(record.id);
+  }
+
+  /** Finish what was cut off for one owner. Only while nothing else works on their imports: half a copy looks the same as one that is running. */
+  async function settle(owner: string): Promise<void> {
+    const records = alive().filter((r) => r.owner === owner);
+    for (const record of records) {
+      if (record.doing === "undoing") await takeBack(record);
+      if (record.doing !== "opening") continue;
+      const opened = await openAll(record);
+      if (!opened.ok) console.error(`an import could not be opened yet (${record.id}): ${opened.error}`);
+    }
+    const isCopied = new Set(records.flatMap((r) => r.calendarIds));
+    const loading = calendarsLoading().filter((c) => deps.registry.ownerOf(c.id) === owner);
+    const [copied, cutOff] = [loading.filter((c) => isCopied.has(c.id)), loading.filter((c) => !isCopied.has(c.id))];
+    copied.forEach((c) => deps.registry.updateOwned(c.id, owner, { notOpenYet: "old calendar" }));
+    await discard(owner, cutOff.map((c) => c.id));
+    if (cutOff.length > 0) console.log(`removed ${cutOff.length} calendars of an import that was cut off`);
+  }
+
+  /** For whatever makes, opens or deletes calendars. */
+  const changing = <T>(owner: string, broken: string, work: () => Promise<Outcome<T>>): Promise<Outcome<T>> =>
+    guarded(
+      () =>
+        oneAtATime(owner, async () => {
+          if (!(await deps.underway.untilFree(owner))) return fail(STILL_BUSY);
+          return deps.underway.during(owner, async () => {
+            await settle(owner);
+            return work();
+          });
+        }),
+      broken
+    );
+
+  /** What has to be taken on each calendar or table, by its id. */
+  type Owed = readonly { readonly calendarId: string; readonly on: ReadonlyMap<string, readonly SourceEntry[]> }[];
+
+  /** The entries that deltat has no booking for, whatever the steps before believe they did. */
+  async function missing(owed: Owed, by: ImportRecord["by"]): Promise<SourceEntry[]> {
+    const lost = await Promise.all(
+      owed.map(async ({ calendarId, on }) => {
+        const taken = await readTaken(deps.dt, calendarId, [...on.keys()], now());
+        return [...on].flatMap(([id, entries]) => {
+          const there = taken.get(id);
+          return there ? stillFree({ ...there, entries, placesOf: by === null ? placesOf : () => 1 }) : entries;
+        });
+      })
+    );
+    return lost.flat();
+  }
 
   interface Made {
     readonly calendarIds: string[];
@@ -314,7 +415,7 @@ export function createImportService(deps: ImportDeps): ImportService {
     for (const part of layout.parts) {
       const calendar = await deps.calendars.create(owner, { ...shape, name: part.name }, contact);
       if (!calendar.ok) {
-        await discard(owner, made.map((m) => m.id));
+        await discardNowOrLater(owner, made.map((m) => m.id));
         return calendar;
       }
       made.push({ id: calendar.value.id, part });
@@ -355,7 +456,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       .update(JSON.stringify([input.choices, link, input.source.kind === "given" ? input.source.table : null]))
       .update(input.source.kind === "file" ? input.source.bytes : "")
       .digest("hex");
-    const same = alive().find((r) => r.owner === owner && r.fingerprint === fingerprint && r.createdAt > now() - SAME_AGAIN_MS);
+    const same = allOf(owner).find((r) => r.fingerprint === fingerprint && r.createdAt > now() - SAME_AGAIN_MS);
     if (same) return ok({ import: view(same), summary });
     if ((await storedFor(owner)) + layout.writes > MAX_BOOKINGS) return fail(TOO_MANY);
 
@@ -368,8 +469,12 @@ export function createImportService(deps: ImportDeps): ImportService {
         // Nobody can book here yet, so nothing can be in the way.
         if (refused > 0) throw new Error("deltat refused bookings on a new calendar");
       }
+      const lost = await missing(copies.map((c) => ({ calendarId: c.calendarId, on: new Map(c.targets.map((t) => [t.resourceId, t.entries])) })), layout.by);
+      if (lost.length > 0) throw new Error(`${lost.length} entries were not copied, and nothing said so`);
+      // Another process can have taken this one for dead.
+      if (calendarIds.some((id) => deps.registry.authorizeOwner(id, owner) === undefined)) throw new Error("a calendar went away meanwhile");
     } catch (err) {
-      await discard(owner, calendarIds);
+      await discardNowOrLater(owner, calendarIds.filter((id) => deps.registry.authorizeOwner(id, owner)));
       throw err;
     }
 
@@ -379,6 +484,8 @@ export function createImportService(deps: ImportDeps): ImportService {
       createdAt: now(),
       name: layout.name,
       calendarIds,
+      doing: null,
+      saidYesTo: null,
       zone: layout.zone,
       by: layout.by,
       parts,
@@ -392,10 +499,12 @@ export function createImportService(deps: ImportDeps): ImportService {
       repeats: summary.until !== null,
       untilChosen: input.choices.until !== undefined,
       readAt: now(),
+      oldRows: summary.oldRows,
       unsure: [...summary.unsure.lines],
       free: summary.free.map(rememberFree),
+      textDeleted: false,
     };
-    // Written before the calendars stop being "loading": from then on only the import can open them.
+    // From here on it exists, all of it. What is still "loading" after a restart, `settle` finds in it.
     deps.imports.put(record);
     calendarIds.forEach((id) => deps.registry.updateOwned(id, owner, { notOpenYet: "old calendar" }));
     return ok({ import: view(record), summary });
@@ -417,6 +526,8 @@ export function createImportService(deps: ImportDeps): ImportService {
   interface Plan {
     readonly difference: Difference;
     readonly copies: readonly { readonly calendarId: string; readonly targets: readonly Target[] }[];
+    /** What has to be taken once this is carried out. Nothing where nothing newer was read. */
+    readonly owed: Owed;
     /** The record once this is carried out. */
     readonly after: ImportRecord;
     /** Bookings the store holds more afterwards. */
@@ -471,6 +582,26 @@ export function createImportService(deps: ImportDeps): ImportService {
     );
     const entriesOn = new Map(shared.map((s) => [s.name, s.entries]));
 
+    // Whatever is on none of the calendars has to be named, also where nobody thought of a reason. A room
+    // that is new is asked about, with all of its entries.
+    const nowhere = split.parts.filter((s) => !takes(s.name)?.some((id) => nameHere.has(id)));
+    const withoutCalendar = nowhere.flatMap((s) => {
+      const ids = takes(s.name);
+      return ids === null ? [] : s.entries.map((e) => leftOutBecause(e, ids.length === 0 ? ROOM_LEFT_OUT : ROOM_DELETED, s.name));
+    });
+    const everyEntry = onlyUntil([...(reading?.entries ?? []), ...closedDays(reading?.free ?? [], chosen)], until, record.zone).filter((e) => e.end > now());
+    const apart = notPlaced(everyEntry, [...[...entriesOn.values()].flat(), ...nowhere.flatMap((s) => s.entries)]).map((e) => leftOutBecause(e, whyNotPlaced(e, record.wholeDays)));
+
+    // By what each says itself as well, and not only by where it was sorted to above.
+    const owedOn = new Map(places.map((p) => [p.id, [...(entriesOn.get(p.id) ?? [])]]));
+    const { by } = record;
+    if (by !== null) {
+      for (const e of current) {
+        const rooms = (e.labels[by] ?? []).filter((room) => answers[room] === undefined);
+        rooms.flatMap((room) => labels.get(sameName(room))?.resourceIds ?? []).forEach((id) => owedOn.get(id)?.push(e));
+      }
+    }
+
     // Without a newer reading everything stays as it is.
     const compared = reading === null ? null : compare(present, (id) => entriesOn.get(id) ?? [], look.gone);
     const targets = compared?.targets ?? [];
@@ -514,9 +645,14 @@ export function createImportService(deps: ImportDeps): ImportService {
       overlaps: crowded.filter((x) => x.by === "old calendar" && !unchanged.has(spot(x.entry, x.resourceId))).map((x) => entryLine(x.entry, zone, { in: inHere(x.resourceId) })),
       unsure:
         reading === null
-          ? record.unsure
+          ? [
+              ...record.parts
+                .filter((p) => p.resourceIds.length > 0 && !p.resourceIds.some((id) => nameHere.has(id)))
+                .map((p): UnsureLine => ({ when: null, what: p.label ?? record.name, in: null, note: null, reason: ALL_DELETED, copied: false, day: null })),
+              ...record.unsure,
+            ]
           : [
-              ...unsureLines(reading.unsure, zone),
+              ...unsureLines([...reading.unsure, ...withoutCalendar, ...apart], zone),
               // Told apart by room, such a cell is a new room and asked about there.
               ...(record.by === null && present.some((p) => p.capacity > 1)
                 ? told.unclear.flatMap(({ cell }) =>
@@ -569,6 +705,7 @@ export function createImportService(deps: ImportDeps): ImportService {
       newRooms.map((s) => [s.name, answered.get(sameName(s.name)) ?? null, s.entries.map((e) => JSON.stringify({ ...e, uid: null })).sort()]),
       roomsGone,
       reading?.unsure ?? record.unsure,
+      reading?.oldRows ?? null,
       lines,
     ];
     const seen = createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 24);
@@ -585,6 +722,9 @@ export function createImportService(deps: ImportDeps): ImportService {
       unsure: { count: lines.unsure.length, lines: lines.unsure },
       free,
       over: listed((reading?.leftOut.over ?? []).map((m) => mentionLine(m, zone))),
+      cancelled: listed((reading?.leftOut.cancelled ?? []).map((m) => mentionLine(m, zone))),
+      notUsed: reading?.notUsed ?? [],
+      oldRows: reading === null ? record.oldRows : (reading.oldRows ?? null),
       firstWeeks: firstWeeks(afterwards, zone, now()),
       rooms,
       roomsGone,
@@ -597,8 +737,10 @@ export function createImportService(deps: ImportDeps): ImportService {
     return ok({
       difference,
       copies: reading === null ? [] : calendars.map((c) => ({ calendarId: c.calendar.id, targets: c.places.flatMap((p) => onPlace.get(p.id) ?? []) })),
+      owed: reading === null ? [] : calendars.map((c) => ({ calendarId: c.calendar.id, on: new Map(c.places.map((p) => [p.id, owedOn.get(p.id) ?? []])) })),
       after: {
         ...record,
+        oldRows: difference.oldRows,
         parts: [...record.parts, ...rooms.map((r) => ({ label: r.name, resourceIds: [...(r.goesTo ?? [])] }))],
         free: reading === null ? record.free : free.map(rememberFree),
         until,
@@ -619,9 +761,11 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   async function switchOver(owner: string, importId: string, yes: Yes): Promise<Outcome<Switched>> {
+    const known = mine(owner, importId);
+    if (known?.saidYesTo === yes.seen && !isWaiting(known)) return ok({ switched: true, import: view(known) });
     const planned = await planFor(owner, importId, yes);
     if (!planned.ok) return planned;
-    const { difference, copies, after } = planned.value;
+    const { difference, copies, owed, after } = planned.value;
     if (difference.seen !== yes.seen) return ok({ switched: false, difference });
     const undecided = difference.free.filter((f) => f.wholeDay && f.choice === null);
     if (undecided.length > 0) return fail(`Say first whether these days stay closed: ${fewOf(undecided.map((f) => `“${f.what}”, ${f.when}`))}.`);
@@ -633,59 +777,68 @@ export function createImportService(deps: ImportDeps): ImportService {
     let refused = 0;
     for (const { calendarId, targets } of copies) refused += (await bringUpToDate(calendarId, targets, after.by)).refused;
     if (refused > 0) return fail(`${refused} of the bookings no longer fit, because somebody booked here in the meantime. Look at the changes once more.`);
-    deps.imports.put(after);
-    for (const { id } of calendarsOf(after)) {
-      const opened = await openOwnedCalendar(owned, { id, owner });
-      if (!opened.ok) return opened;
+    const lost = await missing(owed, after.by);
+    if (lost.length > 0) {
+      console.error(`an import stays closed (${after.id}): ${lost.length} entries are neither taken nor named`);
+      return fail(`${lost.length.toLocaleString("en")} ${lost.length === 1 ? "entry of your old calendar is" : "entries of your old calendar are"} neither taken here nor in the list you saw, so nothing opens: ${fewOf(lost.map((e) => `“${nameOf(e)}”, ${sayWhen(e, after.zone)}`))}. Look at the changes once more.`);
     }
-    // Which free entries there were stays known without what they say, so that a later export shows only new ones.
-    const opened: ImportRecord = { ...after, link: null, unsure: [], free: after.free.map((f) => ({ ...f, line: null })), notInTable: undefined };
-    deps.imports.put(opened);
-    return ok({ switched: true, import: view(opened) });
+    // The yes. Whatever happens from here on, every one of its calendars opens.
+    const yesSaid: ImportRecord = { ...after, doing: "opening", saidYesTo: yes.seen };
+    deps.imports.put(yesSaid);
+    const opened = await openAll(yesSaid);
+    return opened.ok ? ok({ switched: true, import: view(opened.value) }) : opened;
+  }
+
+  /** `known` is the import as it was when they asked. If a restart had cut it off, it may be taken back by now. */
+  async function undo(owner: string, known: ImportRecord): Promise<Outcome<null>> {
+    const record = mine(owner, known.id);
+    if (!record) return ok(null);
+    if (calendarsOf(record).some((c) => c.notOpenYet === null)) return fail(OPEN);
+    const goes: ImportRecord = { ...record, doing: "undoing" };
+    deps.imports.put(goes);
+    await takeBack(goes);
+    return ok(null);
   }
 
   return {
     preview: (owner, input) => limited(owner, NOT_READ, () => preview(owner, input)),
-    create: (owner, input, contact) => limited(owner, NOT_MADE, () => oneAtATime(owner, () => create(owner, input, contact))),
+    create: (owner, input, contact) => limited(owner, NOT_MADE, () => changing(owner, NOT_MADE, () => create(owner, input, contact))),
     look: (owner, importId, look) =>
       limited(owner, NOT_READ, async () => {
+        // Compared with calendars that are all open, and not with some that are.
+        if (mine(owner, importId)?.doing === "opening") {
+          const finished = await changing(owner, NOT_FINISHED, async () => ok(null));
+          if (!finished.ok) return finished;
+        }
         const planned = await planFor(owner, importId, look);
         return planned.ok ? ok(planned.value.difference) : planned;
       }),
-    switchOver: (owner, importId, yes) => limited(owner, NOT_FINISHED, () => oneAtATime(owner, () => switchOver(owner, importId, yes))),
+    switchOver: (owner, importId, yes) => limited(owner, NOT_FINISHED, () => changing(owner, NOT_FINISHED, () => switchOver(owner, importId, yes))),
 
-    undo: (owner, importId) =>
-      guarded(
-        () =>
-          oneAtATime(owner, async (): Promise<Outcome<null>> => {
-            const record = mine(owner, importId);
-            if (!record) return fail(NOT_YOURS);
-            const calendars = calendarsOf(record);
-            if (calendars.some((c) => c.notOpenYet === null)) return fail("People can book on it already. Delete its calendars one by one if you no longer want them.");
-            for (const { id } of calendars) {
-              const removed = await deleteOwnedCalendar(owned, { id, owner });
-              if (!removed.ok) return removed;
-            }
-            deps.imports.delete(importId);
-            return ok(null);
-          }),
-        NOT_FINISHED
-      ),
+    async undo(owner, importId) {
+      const record = alive().find((r) => r.id === importId && r.owner === owner);
+      if (!record) return fail(NOT_YOURS);
+      if (record.doing === "opening") return fail(OPENING);
+      return changing(owner, NOT_FINISHED, () => undo(owner, record));
+    },
 
-    list: (owner) =>
-      alive()
-        .filter((r) => r.owner === owner)
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .map(view),
+    list: (owner) => allOf(owner).sort((a, b) => b.createdAt - a.createdAt).map(view),
 
-    async cleanUp() {
-      alive();
-      const cutOff = deps.registry.list().filter((r) => r.notOpenYet === "loading");
-      for (const { id } of cutOff) {
-        const owner = deps.registry.ownerOf(id);
-        if (owner !== undefined) await discard(owner, [id]);
+    async finish() {
+      const records = alive();
+      for (const record of records) {
+        if (!record.textDeleted && record.createdAt < now() - KEEP_TEXT_MS && isWaiting(record) && !deps.underway.isBusy(record.owner)) deps.imports.put(forgetText(record));
       }
-      if (cutOff.length > 0) console.log(`removed ${cutOff.length} calendars of an import that was cut off`);
+      const owners = new Set([...records.filter((r) => r.doing !== null).map((r) => r.owner), ...calendarsLoading().flatMap((c) => deps.registry.ownerOf(c.id) ?? [])]);
+      // Side by side, so that one that gets no answer from deltat keeps nobody else's waiting.
+      await Promise.all(
+        [...owners]
+          .filter((owner) => !deps.underway.isBusy(owner))
+          .map(async (owner) => {
+            const done = await changing(owner, NOT_FINISHED, async () => ok(null));
+            if (!done.ok) console.error("an import that was cut off could not be finished yet, and is tried again");
+          })
+      );
     },
   };
 }

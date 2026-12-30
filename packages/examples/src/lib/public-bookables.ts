@@ -7,6 +7,7 @@ import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import { readFloorPlan, type FloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { isListing, type Listing } from "./listings";
+import { sharedRows } from "./shared-rows";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -224,12 +225,13 @@ function isStoredRecord(value: unknown): value is StoredRecord {
   );
 }
 
-function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> {
+/** Null where there is nothing that can be read. */
+function loadRecords(path: string, canonicalOwner: (owner: string) => string): Map<string, StoredRecord> | null {
   try {
-    if (!existsSync(path)) return new Map();
+    if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const records = (parsed as Partial<RegistryFile> | null)?.records;
-    if (!Array.isArray(records)) return new Map();
+    if (!Array.isArray(records)) return null;
     // A record that fails its shape check is dropped rather than trusted: the file is durable state
     // an operator can hand-edit, and a half-typed entry must not become an unownable bookable.
     // Owners written under another of the provider's issuers are read as the one id that person has
@@ -245,7 +247,7 @@ function loadRecords(path: string, canonicalOwner: (owner: string) => string): M
         .map((r) => [r.id, r.owner === undefined ? r : { ...r, owner: canonicalOwner(r.owner) }])
     );
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -305,10 +307,22 @@ export function openBookableRegistry(
   }
 ): BookableRegistry {
   const maxEntries = opts?.maxEntries ?? MAX_PUBLIC_BOOKABLES;
-  const records = loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+  const shared = sharedRows(path, () => {
+    dropIndexes();
+    return loadRecords(path, opts?.canonicalOwner ?? ((owner) => owner));
+  });
+  const records = {
+    get: (id: string) => shared.now().get(id),
+    has: (id: string) => shared.now().has(id),
+    values: () => shared.now().values(),
+    get size() {
+      return shared.now().size;
+    },
+  };
 
   // The map squares search looks in, built from the records on the first search after a change. Every
-  // change ends in flush(), which drops them, so they can never disagree with the records.
+  // change ends in write(), and one by another process in a new reading. Both drop them, so they can
+  // never disagree with the records.
   const listedGrid = () =>
     geoGrid([...records.values()].flatMap(({ id, listing }) => (isListing(listing) ? [{ id, lat: listing.lat, lon: listing.lon }] : [])));
   const map: { grid: ReturnType<typeof listedGrid> | null } = { grid: null };
@@ -317,18 +331,25 @@ export function openBookableRegistry(
   const items: { calendarOf: ReadonlyMap<string, StoredRecord> | null } = { calendarOf: null };
   const calendarOfItem = (id: string): StoredRecord | undefined =>
     (items.calendarOf ??= new Map([...records.values()].flatMap((r) => (r.floor?.items ?? []).map((i) => [i.id, r] as const)))).get(id);
+  const dropIndexes = (): void => {
+    map.grid = null;
+    items.calendarOf = null;
+  };
 
   // Write to a sibling then rename. A crash during a direct writeFileSync truncates the file first,
   // which would lose every bookable at once rather than the one being written.
-  const flush = (): void => {
-    map.grid = null;
-    items.calendarOf = null;
+  const write = (id: string, record: StoredRecord | null): void => {
+    const next = new Map(shared.now());
+    if (record) next.set(id, record);
+    else next.delete(id);
+    dropIndexes();
     const dir = dirname(path);
     if (dir && !existsSync(dir)) mkdirSync(dir, { recursive: true });
     const tmp = `${path}.tmp`;
-    const file: RegistryFile = { version: 1, records: [...records.values()] };
+    const file: RegistryFile = { version: 1, records: [...next.values()] };
     writeFileSync(tmp, JSON.stringify(file));
     renameSync(tmp, path);
+    shared.wrote(next);
   };
 
   // Not a secret: the id is in the public booking URL, so an early return on an unknown id leaks
@@ -364,8 +385,7 @@ export function openBookableRegistry(
         ...(input.display !== undefined && { display: input.display }),
         ...(input.notOpenYet !== undefined && { notOpenYet: input.notOpenYet }),
       };
-      records.set(stored.id, stored);
-      flush();
+      write(stored.id, stored);
       return { record: toPublic(stored), manageKey };
     },
 
@@ -432,16 +452,14 @@ export function openBookableRegistry(
         ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
         ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
       };
-      records.set(id, updated);
-      flush();
+      write(id, updated);
       return toPublic(updated);
     },
 
     unregisterOwned(id, owner) {
       const record = records.get(id);
       if (!record || record.owner !== owner) return false;
-      records.delete(id);
-      flush();
+      write(id, null);
       return true;
     },
 
@@ -455,15 +473,13 @@ export function openBookableRegistry(
       const record = ownedRecord(id, key);
       if (!record) return undefined;
       const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
-      records.set(id, renamed);
-      flush();
+      write(id, renamed);
       return toPublic(renamed);
     },
 
     unregister(id, key) {
       if (!ownedRecord(id, key)) return false;
-      records.delete(id);
-      flush();
+      write(id, null);
       return true;
     },
 

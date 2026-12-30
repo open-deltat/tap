@@ -5,6 +5,7 @@ import type { Notifier } from "../notify";
 import { createMyCalendars } from "../my-calendars";
 import { createImportService } from "../import/import-service";
 import { openImports } from "../import/imports";
+import { openUnderway } from "../import/underway";
 import { BEN, MIN, OWNER, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 /** The public origin the fixtures' booking links are built from. */
@@ -64,6 +65,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     payments: meetings.payments,
     mail: meetings.mail,
     imports: openImports(tmpPath(`imports_${crypto.randomUUID()}`)),
+    underway: openUnderway(tmpPath(`underway_${crypto.randomUUID()}`)),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 3_600_000 }),
     fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => meetings.clock.now,

@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import type { ImportAsk } from "@open-deltat/examples/lib/import/import-request";
 import type { Difference } from "@open-deltat/examples/lib/import/import-service";
+import type { OldRows } from "@open-deltat/examples/lib/import/source";
+import type { Listed } from "@open-deltat/examples/lib/import/understand";
+import { notCopied, sayOldRows } from "@open-deltat/examples/lib/import/unsure";
 import { CLOSE_HERE, DayField, QuietButton, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
 import { FreeDays } from "./free-days";
@@ -24,6 +27,25 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
 const SAYS = "mt-0.5 text-[14px] leading-relaxed text-dt-ink-2";
 const PICK = "flex min-h-11 cursor-pointer items-center gap-3 text-[14.5px] text-dt-ink";
 
+/** An assistant read that table and counted its rows. Whether that is all of them, only its owner can tell. */
+function OldTable({ rows }: { rows: OldRows }) {
+  return (
+    <p className="text-[14.5px] leading-relaxed text-dt-ink">
+      <span className="tabular-nums">{sayOldRows(rows)}</span> Your assistant counted them. If your table has more or fewer than {rows.total.toLocaleString("en")}, ask it to read the table again.
+    </p>
+  );
+}
+
+/** Left out as the old calendar says, so it is folded away. */
+function Folded({ list, says }: { list: Listed; says: string }) {
+  return (
+    <details className="border-t border-dt-line pt-2 text-[14.5px] text-dt-ink">
+      <summary className="flex min-h-11 cursor-pointer items-center underline underline-offset-4">{says}</summary>
+      <Lines list={list} />
+    </details>
+  );
+}
+
 // What the old calendar says now against what was copied, by name and time. Nothing opens before its
 // owner has seen this, so all of it is here and nothing is only a number.
 export function Differences({ d, decided, busy, onDecide }: { d: Difference; decided: Decided; busy: boolean; onDecide: (decided: Decided) => void }) {
@@ -31,7 +53,7 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
   const newFreeDays = d.free.filter((f) => f.isNew && f.wholeDay);
   const freeDaysBefore = d.free.filter((f) => !f.isNew && f.wholeDay).map((f) => ({ ...f, note: f.choice === "close" ? "stays closed" : "can be booked" }));
   const freeBefore = d.free.filter((f) => !f.isNew && !f.wholeDay);
-  const isSame = d.from !== "copy" && d.added.count + d.moved.count + d.changed.count + d.gone.count + d.rooms.length + newFree.length + newFreeDays.length === 0;
+  const isSame = d.from !== "copy" && d.added.count + d.moved.count + d.changed.count + d.gone.count + d.rooms.length + newFree.length + newFreeDays.length + notCopied(d.unsure.lines) === 0;
   const nameOf = new Map(d.places.map((p) => [p.id, p.name]));
   const pick = (room: string, ids: string[]) => onDecide({ ...decided, rooms: { ...decided.rooms, [room]: ids } });
   return (
@@ -40,6 +62,7 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
         {isSame ? "Nothing changed there. " : null}
         <span className="tabular-nums">{count(d.unchanged, "booking")}</span> {d.unchanged === 1 ? "is" : "are"} as copied.
       </p>
+      {d.oldRows ? <OldTable rows={d.oldRows} /> : null}
 
       {d.rooms.map((room) => {
         const goesTo = decided.rooms[room.name];
@@ -99,12 +122,15 @@ export function Differences({ d, decided, busy, onDecide }: { d: Difference; dec
         </Part>
       ) : null}
       {freeBefore.length > 0 ? (
-        <details className="border-t border-dt-line pt-2 text-[14.5px] text-dt-ink">
-          <summary className="flex min-h-11 cursor-pointer items-center underline underline-offset-4">
-            {count(freeBefore.length, "other entry", "other entries")} marked as free, so {freeBefore.length === 1 ? "its time" : "their times"} can be booked here
-          </summary>
-          <Lines list={{ count: freeBefore.length, lines: freeBefore }} />
-        </details>
+        <Folded list={{ count: freeBefore.length, lines: freeBefore }} says={`${count(freeBefore.length, "other entry", "other entries")} marked as free, so ${freeBefore.length === 1 ? "its time" : "their times"} can be booked here`} />
+      ) : null}
+      {d.cancelled.count > 0 ? <Folded list={d.cancelled} says={`${d.cancelled.count.toLocaleString("en")} cancelled there, so left out`} /> : null}
+      {d.over.count > 0 ? <Folded list={d.over} says={`${d.over.count.toLocaleString("en")} over already, so left out`} /> : null}
+      {d.notUsed.length > 0 ? (
+        <Folded
+          list={{ count: d.notUsed.length, lines: d.notUsed.map((n) => ({ when: null, what: n.what, in: null, note: n.example === null ? null : `for example “${n.example}”` })) }}
+          says="What else is in the file and is not copied"
+        />
       ) : null}
       {d.unsure.count > 0 ? (
         <Part title="What we are not sure about">

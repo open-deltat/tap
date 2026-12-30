@@ -148,7 +148,7 @@ export async function createOwnedCalendar(
 
   if (input.notOpenYet) {
     // The entry first, since nobody can book on it: a crash in between leaves something with an owner,
-    // which the next start finds and removes (cleanUp in lib/import), and never a resource without one.
+    // which `finish` in lib/import finds and removes, and never a resource without one.
     try {
       register();
     } catch (err) {
@@ -160,7 +160,7 @@ export async function createOwnedCalendar(
         // An answer that got lost can have made it all the same. Until deltat says it is gone, the entry stays.
         await deleteIfThere(deps.dt, id).then(
           () => deps.registry.unregisterOwned(id, input.owner),
-          () => console.error(`half a calendar could not be removed (${id}), the next start does it`)
+          () => console.error(`half a calendar could not be removed (${id}), and is tried again`)
         );
         return failed(err);
       }

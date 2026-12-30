@@ -8,6 +8,9 @@ import { publicRegistry } from "../public-registry";
 import { createRateLimiter } from "../rate-limit";
 import { createImportService, type ImportService } from "./import-service";
 import { openImports } from "./imports";
+import { openUnderway } from "./underway";
+
+const path = process.env.IMPORTS_PATH?.trim() || "./data/imports.json";
 
 // One per process, on globalThis for the registry's reason (public-registry.ts).
 const shared = globalThis as typeof globalThis & { __deltatImports?: ImportService };
@@ -19,7 +22,8 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   calendars: myCalendars,
   payments,
   mail: guestMail,
-  imports: openImports(process.env.IMPORTS_PATH?.trim() || "./data/imports.json"),
+  imports: openImports(path),
+  underway: openUnderway(`${path}.underway`),
   // Reading a calendar can cost seconds of the one process there is. Correcting the guesses takes a few tries.
   limiter: createRateLimiter({ limit: 120, windowMs: 3_600_000 }),
   fetchPublic: publicFetch,

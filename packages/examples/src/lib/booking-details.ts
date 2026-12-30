@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { sharedRows } from "./shared-rows";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -13,8 +14,10 @@ import { dirname } from "node:path";
  *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store, and a message that waits to be
- *   sent has the address too (`GuestMail.erase`, guest-mail.ts); erase it there as well.
+ *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent
+ *   has the address too (`GuestMail.erase`, guest-mail.ts), and an old calendar that is not switched
+ *   over yet has the entries that were not copied (`Imports.erase`, import/imports.ts, which also
+ *   finds a name); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -160,16 +163,15 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
-function load(path: string): Map<string, BookingDetails> {
+/** Null where there is nothing that can be read. */
+function load(path: string): Map<string, BookingDetails> | null {
   try {
-    if (!existsSync(path)) return new Map();
+    if (!existsSync(path)) return null;
     const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
     const rows = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    return Array.isArray(rows)
-      ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }]))
-      : new Map();
+    return Array.isArray(rows) ? new Map(rows.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ?? null }])) : null;
   } catch {
-    return new Map();
+    return null;
   }
 }
 
@@ -177,7 +179,7 @@ const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowe
 
 export function openBookingDetailsStore(path: string, opts?: { now?: () => number }): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
-  let rows = load(path);
+  const shared = sharedRows(path, () => load(path));
 
   // Sibling then rename, so a crash mid-write cannot truncate every row at once. The rows change here
   // only once they are on the disk: after a write that failed, both have what was there before.
@@ -187,9 +189,10 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
     const tmp = `${path}.tmp`;
     writeFileSync(tmp, JSON.stringify({ version: 1, rows: [...next.values()] }));
     renameSync(tmp, path);
-    rows = next;
+    shared.wrote(next);
   };
   const remove = (ids: ReadonlySet<string>): number => {
+    const rows = shared.now();
     const next = new Map([...rows].filter(([id]) => !ids.has(id)));
     const gone = rows.size - next.size;
     if (gone > 0) save(next);
@@ -199,32 +202,33 @@ export function openBookingDetailsStore(path: string, opts?: { now?: () => numbe
   return {
     async put(...details) {
       if (details.length === 0) return;
+      const rows = shared.now();
       const added = details.filter((d) => !rows.has(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
       if (added.length > 0 && rows.size + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
       save(new Map([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
     },
     async get(bookingId) {
-      return rows.get(bookingId);
+      return shared.now().get(bookingId);
     },
     async forCalendar(calendarId) {
-      return [...rows.values()].filter((d) => d.calendarId === calendarId);
+      return [...shared.now().values()].filter((d) => d.calendarId === calendarId);
     },
     async forCalendars(calendarIds) {
       const wanted = new Set(calendarIds);
-      return [...rows.values()].filter((d) => wanted.has(d.calendarId));
+      return [...shared.now().values()].filter((d) => wanted.has(d.calendarId));
     },
     async forAccount(account) {
-      return [...rows.values()].filter((d) => d.account === account);
+      return [...shared.now().values()].filter((d) => d.account === account);
     },
     async erase(match) {
-      return remove(new Set("bookingId" in match ? [match.bookingId].flat() : [...rows.values()].filter((d) => sameEmail(d.email, match.email)).map((d) => d.bookingId)));
+      return remove(new Set("bookingId" in match ? [match.bookingId].flat() : [...shared.now().values()].filter((d) => sameEmail(d.email, match.email)).map((d) => d.bookingId)));
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
-      const calendars = [...new Set([...rows.values()].map((d) => d.calendarId))];
+      const calendars = [...new Set([...shared.now().values()].map((d) => d.calendarId))];
       const live = new Map(await Promise.all(calendars.map(async (c) => [c, await liveIds(c).catch(() => null)] as const)));
-      const orphans = [...rows.values()]
+      const orphans = [...shared.now().values()]
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
           const ids = live.get(d.calendarId);

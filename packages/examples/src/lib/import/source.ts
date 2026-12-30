@@ -60,6 +60,16 @@ export interface Unsure extends Mention {
   readonly room: string | null;
   /** Where the day is clear and the time is not. */
   readonly day?: number | null;
+  /** Which row of the old table it is. */
+  readonly row?: number;
+}
+
+/** What became of the rows of a table that an assistant read. */
+export interface OldRows {
+  readonly total: number;
+  /** Rows that a booking was read from, and how many bookings those are. */
+  readonly copied: number;
+  readonly bookings: number;
 }
 
 /** Something in the file that a copy goes without: a column, the descriptions, a kind of entry. */
@@ -100,6 +110,8 @@ export interface Reading {
   /** The time zone the file names, or null. */
   readonly zone: string | null;
   readonly name: string | null;
+  /** Only where an assistant read the table, because then nobody else has counted. */
+  readonly oldRows?: OldRows;
 }
 
 export interface Window {
@@ -135,6 +147,9 @@ export const isPlace = (zone: string): boolean => ZONE_AREAS.some((area) => zone
 
 /** What the owner knows an entry by. */
 export const nameOf = ({ name, title }: Pick<SourceEntry, "name" | "title">): string => name ?? title ?? "a booking without a name";
+
+/** An entry that is read and understood, and still not copied. */
+export const leftOutBecause = (entry: SourceEntry, problem: string, room = entry.labels.room?.join(", ") ?? null): Unsure => ({ what: nameOf(entry), at: entry, problem, said: null, copied: false, room });
 
 /** The night the clocks go forward is an hour shorter. */
 export const SHORTEST_DAY_MS = 23 * 3_600_000;

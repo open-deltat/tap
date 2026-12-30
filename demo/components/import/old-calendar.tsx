@@ -21,6 +21,7 @@ interface Compared {
 }
 
 const AS_FOUND: Decided = { gone: "keep", rooms: {}, freeDays: {}, until: null };
+const CLOSED = "flex flex-col gap-4 rounded-3xl border border-dt-line bg-dt-surface px-5 py-5 shadow-dt-surface sm:px-6";
 
 // Moving from the old calendar to this one: compare the two, show the owner what is different, and
 // open on their yes. It covers every calendar of the same import, because they were one over there.
@@ -103,8 +104,25 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
     </label>
   );
 
+  if (view.opening) {
+    const isOpen = view.calendars.filter((c) => c.open);
+    return (
+      <section className={CLOSED}>
+        <div>
+          <h2 className="text-balance text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">Opening</h2>
+          <p className="mt-1 text-[14.5px] leading-relaxed text-dt-ink-2">
+            Something cut this off after you said yes. {isOpen.length > 0 ? `People can book on ${isOpen.map((c) => `“${c.name}”`).join(", ")} already. ` : null}The rest opens by itself, usually within seconds.
+          </p>
+        </div>
+        <div>
+          <QuietButton onClick={() => router.refresh()}>Look again</QuietButton>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className={view.open ? "flex flex-col gap-3" : "flex flex-col gap-4 rounded-3xl border border-dt-line bg-dt-surface px-5 py-5 shadow-dt-surface sm:px-6"}>
+    <section className={view.open ? "flex flex-col gap-3" : CLOSED}>
       {view.open ? (
         <p className="text-sm text-dt-ink-2">This came from another calendar, last read on {readAt}. If more was booked there, add a newer file. Nothing is ever there twice.</p>
       ) : (
@@ -115,6 +133,13 @@ export function OldCalendar({ from: view, onSwitched }: { from: ImportView; onSw
               Copied on {readAt}. When you want to move, stop your old calendar from taking bookings first. Then switch over: you see what changed there since the copy, and {all ? "they open" : "it opens"} when you say so.
             </p>
           )}
+          {view.text && !compared && !asking ? (
+            <p className="mt-2 text-[14px] leading-relaxed text-dt-ink-2">
+              {view.text.deleted
+                ? "The names and titles of entries that were not copied were deleted after 30 days. Add a newer file to see them again."
+                : `The names and titles of entries that were not copied stay here until you switch over, or until ${view.text.on} at the latest.`}
+            </p>
+          ) : null}
         </div>
       )}
 

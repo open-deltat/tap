@@ -1,17 +1,23 @@
 import { z } from "zod";
 import { readJsonFile, writeJsonFile } from "../json-file";
+import { sharedRows } from "../shared-rows";
 import { LABEL_KINDS } from "./source";
 import { ChoicesSchema } from "./understand";
+import type { UnsureLine } from "./unsure";
 
 /**
  * Which old calendar became which calendars here, so that a newer reading finds them again.
  *
+ * A record here is what makes an import: it is written once, when everything is copied. Calendars that
+ * are "loading" without one were cut off and go; those with one are finished.
+ *
  * Whether a calendar is open is on the calendar (notOpenYet), not here. A link to an old calendar lets
  * anyone read it, and what is not copied has names in it, so all of that is kept only until the owner
- * switches over, and the link is never shown.
+ * switches over, and the link is never shown. What entries say goes after 30 days in any case.
  *
  * One file, one process, like the registry beside it.
  */
+const Line = z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() });
 const ImportRecord = z.object({
   id: z.string(),
   owner: z.string(),
@@ -19,6 +25,10 @@ const ImportRecord = z.object({
   name: z.string(),
   /** The calendars it made: several, or one with a plan. */
   calendarIds: z.array(z.string()).min(1),
+  /** Written before the first of its calendars opens or is deleted, so that a restart in between goes on with the others. */
+  doing: z.enum(["opening", "undoing"]).nullable(),
+  /** The differences its owner said yes to last. The same yes again, after an answer that got lost, is done already. */
+  saidYesTo: z.string().nullable(),
   zone: z.string(),
   by: z.enum(LABEL_KINDS).nullable(),
   /** What the old calendar calls a room, and the calendars or tables here that are taken with it. None where its owner left it out. One without a label takes everything. */
@@ -38,43 +48,78 @@ const ImportRecord = z.object({
   /** Whether the owner picked that day. Then it only moves when they say so. */
   untilChosen: z.boolean(),
   readAt: z.number(),
+  /** What became of the rows of a table that an assistant read. */
+  oldRows: z.object({ total: z.number(), copied: z.number(), bookings: z.number() }).nullable(),
   /** What was not surely understood, all of it, for the owner to see again before they open. */
-  unsure: z.array(
-    z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable(), reason: z.string(), copied: z.boolean(), day: z.string().nullable() })
-  ),
+  unsure: z.array(Line.extend({ reason: z.string(), copied: z.boolean(), day: z.string().nullable(), row: z.number().optional() })),
   /** Every entry marked as free that its owner has seen, and what they said about its days. What it says is erased once they open. */
   free: z.array(
     z.object({
       id: z.string(),
       wholeDay: z.boolean(),
       choice: z.enum(["close", "open"]).nullable(),
-      line: z.object({ when: z.string().nullable(), what: z.string(), in: z.string().nullable(), note: z.string().nullable() }).nullable(),
+      line: Line.nullable(),
     })
   ),
+  /** Whether what its entries say is deleted already, because nobody switched over. */
+  textDeleted: z.boolean(),
 });
 export type ImportRecord = Readonly<z.infer<typeof ImportRecord>>;
 
 export interface Imports {
   list(): ImportRecord[];
-  get(id: string): ImportRecord | undefined;
   put(record: ImportRecord): void;
   delete(id: string): void;
+  /** For somebody who wants to be forgotten: delete what every entry says that has this email address or name in it. When it was and why it was not copied stay, for the owner. Returns how many. */
+  erase(said: string): number;
 }
 
 const Stored = z.object({ rows: z.array(ImportRecord) });
 
+const DELETED = "Text deleted";
+
+/** The record without what those of its entries say that `isMeant` picks. How many there are stays, and the owner is asked to say that number. */
+function withoutText(record: ImportRecord, isMeant: (text: string) => boolean): { readonly record: ImportRecord; readonly deleted: number } {
+  const count = { deleted: 0 };
+  const cleaned = <L extends z.infer<typeof Line>>(line: L, row?: UnsureLine["row"]): L => {
+    if (![line.what, line.in, line.note].some((text) => text !== null && isMeant(text))) return line;
+    count.deleted += 1;
+    return { ...line, what: row === undefined ? DELETED : `Row ${row}: text deleted`, in: null, note: null };
+  };
+  const cleanedRecord = {
+    ...record,
+    unsure: record.unsure.map((line) => cleaned(line, line.row)),
+    free: record.free.map((f) => (f.line === null ? f : { ...f, line: cleaned(f.line) })),
+    // Also in `unsure`, and counted there.
+    notInTable: record.notInTable?.split("\n").map((line) => (line.trim() !== "" && isMeant(line) ? DELETED : line)).join("\n"),
+  };
+  return { record: cleanedRecord, deleted: count.deleted };
+}
+
+export const forgetText = (record: ImportRecord): ImportRecord => ({ ...withoutText(record, () => true).record, textDeleted: true });
+
 export function openImports(path: string): Imports {
-  const rows = new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, r]));
-  const flush = () => writeJsonFile(path, { rows: [...rows.values()] });
+  const shared = sharedRows(path, () => new Map(readJsonFile(path, Stored, { rows: [] }).rows.map((r) => [r.id, r])));
+  const write = (rows: ReadonlyMap<string, ImportRecord>) => {
+    writeJsonFile(path, { rows: [...rows.values()] });
+    shared.wrote(rows);
+  };
+  // One that cannot be read stops the server here, and not at somebody's switch.
+  shared.now();
   return {
-    list: () => [...rows.values()],
-    get: (id) => rows.get(id),
-    put(record) {
-      rows.set(record.id, record);
-      flush();
-    },
+    list: () => [...shared.now().values()],
+    put: (record) => write(new Map([...shared.now(), [record.id, record]])),
     delete(id) {
-      if (rows.delete(id)) flush();
+      const rows = shared.now();
+      if (rows.has(id)) write(new Map([...rows].filter(([other]) => other !== id)));
+    },
+    erase(said) {
+      const wanted = said.trim().toLowerCase();
+      if (wanted === "") return 0;
+      const cleaned = [...shared.now().values()].map((r) => withoutText(r, (text) => text.toLowerCase().includes(wanted)));
+      const deleted = cleaned.reduce((n, c) => n + c.deleted, 0);
+      if (deleted > 0) write(new Map(cleaned.map(({ record }) => [record.id, record])));
+      return deleted;
     },
   };
 }

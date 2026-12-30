@@ -1,3 +1,4 @@
+import type { OldRows } from "./source";
 import type { Line } from "./understand";
 
 // Thousands of rows can have the same thing wrong with them. Grouped, a person sees in one glance what
@@ -9,6 +10,15 @@ export interface UnsureLine extends Line {
   /** Whether its time is copied all the same. Where it isn't, that time can be sold here. */
   readonly copied: boolean;
   readonly day: string | null;
+  /** Which row of the old table it is, where it was one. */
+  readonly row?: number;
+}
+
+/** "300 rows in your old table: 298 of them became 298 bookings, 2 were left out." Only the owner knows whether the first number is right. */
+export function sayOldRows({ total, copied, bookings }: OldRows): string {
+  const n = (count: number, one: string, more: string) => `${count.toLocaleString("en")} ${count === 1 ? one : more}`;
+  const left = total - copied;
+  return `${n(total, "row", "rows")} in your old table: ${copied.toLocaleString("en")} of them became ${n(bookings, "booking", "bookings")}, ${n(left, "was", "were")} left out.`;
 }
 
 export interface UnsureGroup {
