@@ -1,6 +1,5 @@
-import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
-import type { Place } from "@open-deltat/examples/lib/place-times";
-import { sliceIntoSlots, type Slot } from "./slots";
+import { timesIn, type Timetable } from "@open-deltat/examples/lib/offered-times";
+import type { Slot } from "./slots";
 
 /** A day in the calendar's own time zone, as YYYY-MM-DD. Sorts as text in date order. */
 export type DayKey = string;
@@ -11,24 +10,20 @@ export function dayKeyIn(ms: number, timeZone: string): DayKey {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-/**
- * The bookable slots in an availability read, by the calendar's day. A day is open exactly when it
- * has a slot here: the slot list and the month's open days come from this one read, never from the
- * rules, so they cannot disagree and a held or booked time never shows as free.
- */
-export const slotsByDay = (spans: readonly Slot[], slotMs: number, now: number, timeZone: string): ReadonlyMap<DayKey, Slot[]> =>
-  byDayIn(sliceIntoSlots(spans, slotMs, now), timeZone);
-
-/** The times a place offers from now on, by its own day. `spans` are its open hours as deltat has them, which decide when the two differ. */
-export function placeTimesByDay(place: Place, spans: readonly Slot[], now: number, horizonDays: number): ReadonlyMap<DayKey, Slot[]> {
-  const { week, timezone, slotMinutes, floor } = place;
-  const [fromDay, toDay] = [dayKeyIn(now, timezone), dayKeyIn(now + horizonDays * 86_400_000, timezone)];
-  const times = offeredTimes({ week, timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay, toDay });
-  return byDayIn(
-    times.filter((t) => t.start >= now && spans.some((s) => s.start <= t.start && s.end >= t.end)),
-    timezone
-  );
+/** What getPublicOpenTime reads. */
+interface Open {
+  readonly horizonDays: number;
+  readonly turnoverMinutes: number;
+  readonly spans: readonly Slot[];
 }
+
+/**
+ * The times to book from now on, by the calendar's day. A day is open exactly when it has one here:
+ * the list of times and the month's open days come from this one read, so they cannot disagree and a
+ * held or booked time never shows as free.
+ */
+export const slotsByDay = (calendar: Timetable, { spans, turnoverMinutes, horizonDays }: Open, now: number): ReadonlyMap<DayKey, Slot[]> =>
+  byDayIn(timesIn(spans, calendar, turnoverMinutes, { start: now, end: now + (horizonDays + 1) * 86_400_000 }), calendar.timezone);
 
 function byDayIn(slots: readonly Slot[], timeZone: string): ReadonlyMap<DayKey, Slot[]> {
   // Each slot's day is worked out once: a round-the-clock calendar has thousands of slots in one read.

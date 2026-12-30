@@ -1,9 +1,9 @@
 import { expandRecurrence } from "@open-deltat/client/recurrence";
-import { weekToRanges, type WeekHours } from "../examples/builder/schedule";
+import { dateRangeInZone, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { sliceIntoSlots, type Slot } from "./slots";
 
-// When the tables of a place can be booked: the one answer for the booking page, a hold, search and
-// the owner's day. It comes from the weekly hours alone, because deltat cuts its open hours where a
+// When a calendar or the tables of a place can be booked: the one answer for the booking page, a
+// hold, search and the owner's day. It comes from the weekly hours alone, because deltat cuts its open hours where a
 // question begins and where they were last written, and a count from there gives other times.
 //
 // Pure and without server imports, so the browser can ask too.
@@ -56,4 +56,29 @@ export function offeredTimes({ week, timezone, slotMinutes, turnoverMinutes, fro
     .sort((a, b) => a.start - b.start);
   const openings = joined(open).flatMap((opening) => cutAtWholeDays(opening, days));
   return sliceIntoSlots(openings, slotMinutes * 60_000, first.start, turnoverMinutes * 60_000).filter((t) => t.start < last.end);
+}
+
+/** What says when a calendar's times begin. Every calendar's record has it. */
+export interface Timetable {
+  readonly week: WeekHours;
+  readonly timezone: string;
+  readonly slotMinutes: number;
+}
+
+export const covered = (spans: readonly Slot[] | undefined, { start, end }: Slot): boolean =>
+  (spans ?? []).some((s) => s.start <= start && s.end >= end);
+
+/**
+ * The times that begin from `from` until before `to` and lie in free time (free-time.ts), read from
+ * slotReadStart on.
+ */
+export function timesIn(free: readonly Slot[], timetable: Timetable, turnoverMinutes: number, { start: from, end: to }: Slot): Slot[] {
+  // Calendars from before the weekly hours were kept have only what deltat has open.
+  if (weekToRanges(timetable.week).length === 0) {
+    return sliceIntoSlots(free, timetable.slotMinutes * 60_000, from, turnoverMinutes * 60_000).filter((t) => t.start < to);
+  }
+  const dayOf = (at: number) => dateRangeInZone(at, timetable.timezone, 0).fromDate;
+  return offeredTimes({ ...timetable, turnoverMinutes, fromDay: dayOf(from), toDay: dayOf(to) }).filter(
+    (t) => t.start >= from && t.start < to && covered(free, t)
+  );
 }

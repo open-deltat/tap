@@ -1,4 +1,4 @@
-import type { AvailabilitySlot, DeltaT } from "@open-deltat/client";
+import type { DeltaT } from "@open-deltat/client";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
 import type { Notifier } from "./notify";
@@ -6,6 +6,9 @@ import { requireDisplayText } from "./display-text";
 import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
 import { takenAway } from "./closing";
 import { commitAndConfirm } from "./commit-outcome";
+import { freeTimeOf } from "./free-time";
+import { covered } from "./offered-times";
+import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 
 // Asking for a meeting on a calendar whose owner approves each one, and the owner's answer. The web
@@ -106,12 +109,9 @@ function validateSpan(record: BookableRecord, start: number, end: number, now: n
   return ok(null);
 }
 
-const covers = (slots: readonly AvailabilitySlot[], start: number, end: number) =>
-  slots.some((slot) => slot.start <= start && slot.end >= end);
-
 export interface MeetingService {
   /** Free windows on a calendar that takes requests, clamped to the calendar's horizon. */
-  freeTimes(input: { calendarId: string; start: number; end: number }): Promise<Outcome<{ record: BookableRecord; slots: AvailabilitySlot[] }>>;
+  freeTimes(input: { calendarId: string; start: number; end: number }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
   request(input: {
     calendarId: string;
     requester: string;
@@ -152,7 +152,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       const from = Math.max(start, now());
       const to = Math.min(end, from + MAX_QUERY_WINDOW_MS, now() + HORIZON_DAYS * DAY_MS);
       if (to <= from) return ok({ record, slots: [] });
-      return ok({ record, slots: await deps.dt.availability.get({ resourceId: calendarId, start: from, end: to }) });
+      return ok({ record, slots: (await freeTimeOf(deps.dt, calendarId, { start: from, end: to }, now())).spans });
     },
 
     async request(input) {
@@ -182,8 +182,8 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       }
 
       // Free now. Nothing is held, so approval checks again and is the real guard.
-      const free = await deps.dt.availability.get({ resourceId: input.calendarId, start: input.start, end: input.end });
-      if (!covers(free, input.start, input.end)) return fail("That time is not free. Pick another.");
+      const free = await freeTimeOf(deps.dt, input.calendarId, { start: input.start, end: input.end }, at);
+      if (!covered(free.spans, input)) return fail("That time is not free. Pick another.");
 
       const created = ((): Outcome<MeetingRequest> => {
         try {

@@ -1,5 +1,5 @@
 import { ulid } from "ulid";
-import { counterOffer, type AvailabilitySlot, type DeltaT } from "@open-deltat/client";
+import { counterOffer, type DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { requireDisplayText } from "./display-text";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
@@ -7,7 +7,9 @@ import { opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } fro
 import { takenAway } from "./closing";
 import { commitAndConfirm, releaseForSure } from "./commit-outcome";
 import { MAX_OPEN_HOLDS, type OpenHold, type OpenHolds } from "./open-holds";
+import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
+import type { Slot } from "./slots";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
 // passed in: list slots, hold, book, release, and the manage-link writes (rename, delete, bookings).
@@ -117,18 +119,17 @@ export async function deleteBookable(
   return { ok: true, value: null };
 }
 
-export async function listSlots(
+/** The free time on a calendar, and the turnover its times are counted with (offered-times.ts). */
+export async function openTime(
   deps: BookableDeps,
   id: string,
   start: number,
   end: number
-): Promise<AvailabilitySlot[]> {
-  if (!deps.registry.get(id)) return [];
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+): Promise<{ turnoverMinutes: number; spans: Slot[] }> {
+  if (!deps.registry.get(id) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return { turnoverMinutes: 0, spans: [] };
   // Clamp rather than reject: a client asking for a wider window gets the window we will serve, and
   // the per-resource sweep never runs over an unbounded span.
-  const clampedEnd = Math.min(end, start + MAX_QUERY_WINDOW_MS);
-  return deps.dt.availability.get({ resourceId: id, start, end: clampedEnd });
+  return freeTimeOf(deps.dt, id, { start, end: Math.min(end, start + MAX_QUERY_WINDOW_MS) }, Date.now());
 }
 
 /**

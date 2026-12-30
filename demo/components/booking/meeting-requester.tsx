@@ -62,14 +62,13 @@ export function MeetingRequester({
     setLoading(true);
     setLoadFailed(false);
     try {
-      const { spans } = await getPublicOpenTime(record.id);
-      setByDay(slotsByDay(spans, slotMs, Date.now(), tz));
+      setByDay(slotsByDay(record, await getPublicOpenTime(record.id), Date.now()));
     } catch {
       setLoadFailed(true);
     } finally {
       setLoading(false);
     }
-  }, [record.id, slotMs, tz]);
+  }, [record]);
 
   useEffect(() => {
     void load();

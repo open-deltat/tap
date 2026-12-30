@@ -4,9 +4,11 @@ import { dateRangeInZone } from "../examples/builder/schedule";
 import { HORIZON_DAYS, type Outcome } from "./bookable-service";
 import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
 import type { FloorItem } from "./floor-plan";
-import { freeAtEach, isPlace, timesBetween, turnoverMs } from "./place-times";
+import { freeTime, type Shape } from "./free-time";
+import { timesIn } from "./offered-times";
+import { freeAtEach, isPlace, placeShapes } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
-import { sliceIntoSlots, slotReadStart, type Slot } from "./slots";
+import { slotReadStart, type Slot } from "./slots";
 
 // "What, where, how far, when": the calendars their owners listed for search that are near a point,
 // of the asked kind and price, with the times that are free right now. The registry says where things
@@ -165,10 +167,11 @@ interface Asked extends Candidate {
   readonly windows: readonly Slot[];
 }
 
-function freeSlots({ record, spots, windows }: Asked, free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
-  if (!isPlace(record) || !spots) return sliceIntoSlots(free[record.id] ?? [], record.slotMinutes * 60_000, now).map((s) => ({ ...s, spots: null }));
+function freeSlots({ record, spots, windows }: Asked, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, now: number): FreeSlot[] {
+  const turnoverMinutes = record.floor?.turnoverMinutes ?? (shapes.find((s) => s.id === record.id)?.bufferAfter ?? 0) / 60_000;
+  const times = windows.flatMap((w) => timesIn(free[record.id] ?? [], record, turnoverMinutes, { start: Math.max(now, w.start), end: w.end }));
+  if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null }));
   const byId = new Map(spots.map((s) => [s.id, s]));
-  const times = windows.flatMap((w) => timesBetween(record, Math.max(now, w.start), w.end));
   return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) =>
     ids.length === 0 ? [] : [{ ...time, spots: { free: ids.length, first: ids.slice(0, SPOTS_PER_SLOT).flatMap((id) => byId.get(id) ?? []) } }]
   );
@@ -176,15 +179,20 @@ function freeSlots({ record, spots, windows }: Asked, free: Readonly<Record<stri
 
 async function hitsAmong(deps: SearchDeps, near: readonly Candidate[], query: SearchQuery, now: number): Promise<SearchHit[]> {
   const asked = near.map((found): Asked => ({ ...found, windows: windowsIn(found.record.timezone, query, now) }));
-  const ends = asked.flatMap(({ record, windows }) => windows.map((w) => w.end + (isPlace(record) ? turnoverMs(record) : 0)));
-  const free = await deps.dt.availability.getMany({
-    resourceIds: asked.flatMap(idsOf),
-    start: slotReadStart(now),
-    end: Math.max(now, ...ends),
-  });
+  const shapes = (
+    await Promise.all(
+      asked.map(async ({ record, spots }): Promise<Shape[]> => {
+        if (isPlace(record)) return placeShapes(record, (spots ?? []).map((s) => s.id));
+        const shape = await deps.dt.resources.find(record.id);
+        return shape ? [shape] : [];
+      })
+    )
+  ).flat();
+  const end = Math.max(now, ...asked.flatMap(({ windows }) => windows.map((w) => w.end)));
+  const free = await freeTime(deps.dt, shapes, { start: slotReadStart(now), end }, now);
   return asked.flatMap((one) => {
     const { record, listing, km, windows, spots } = one;
-    const slots = freeSlots(one, free, now)
+    const slots = freeSlots(one, shapes, free, now)
       .filter((slot) => windows.some((w) => slot.start >= w.start && slot.end <= w.end))
       .sort((a, b) => a.start - b.start);
     if (slots.length === 0) return [];

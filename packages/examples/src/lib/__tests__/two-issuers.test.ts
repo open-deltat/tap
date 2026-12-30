@@ -77,6 +77,7 @@ describe("one person, two issuers", () => {
     // Created through the site: the owner is whatever the site's session verified to.
     meetings.registry.register({ id: "simon", name: "Simon", slotMinutes: 30, timezone: "Europe/Berlin", owner: site.principalId });
     meetings.registry.updateOwned("simon", site.principalId, { bookingMode: "request" });
+    meetings.state.resources.set("simon", { id: "simon", parentId: null, name: "Simon", capacity: 1, bufferAfter: null });
 
     const server = Bun.serve({
       port: 0,

@@ -1,6 +1,5 @@
 "use server";
 
-import type { AvailabilitySlot } from "@open-deltat/client";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
@@ -16,7 +15,7 @@ import { createHoldBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
-import { slotReadStart } from "../lib/slots";
+import { slotReadStart, type Slot } from "../lib/slots";
 
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
@@ -38,24 +37,16 @@ const siteWideReleases = createRateLimiter({ limit: 3_000, windowMs: HOUR_MS });
 
 export type BookingResult<T> = Outcome<T>;
 
-export async function getPublicSlots(
-  id: string,
-  start: number,
-  end: number
-): Promise<AvailabilitySlot[]> {
-  return service.listSlots(deps, id, start, end);
-}
-
 /**
  * Free time from now to the end of the horizon open hours are written for, in one read: the booking
  * page derives both its open days and each day's slots from it. One day past the horizon, because
  * the horizon's last day is a whole day in the calendar's zone. It starts before now so that the
  * slots fall where search finds them (slotReadStart); the page drops the ones already past.
  */
-export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; spans: AvailabilitySlot[] }> {
+export async function getPublicOpenTime(id: string): Promise<{ horizonDays: number; turnoverMinutes: number; spans: Slot[] }> {
   const now = Date.now();
-  const spans = await service.listSlots(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
-  return { horizonDays: service.HORIZON_DAYS, spans };
+  const open = await service.openTime(deps, id, slotReadStart(now), now + (service.HORIZON_DAYS + 1) * 24 * HOUR_MS);
+  return { horizonDays: service.HORIZON_DAYS, ...open };
 }
 
 /** What is free at a place with a plan on one day, YYYY-MM-DD by the clock there. */

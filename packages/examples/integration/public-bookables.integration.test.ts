@@ -30,7 +30,7 @@ import {
   deleteBookable,
   holdSlot,
   listBookings,
-  listSlots,
+  openTime,
   releaseHold,
   renameBookable,
   type HoldDeps,
@@ -115,6 +115,8 @@ async function legacyBookable(name: string) {
   const { manageKey } = d().registry.register({ id: resource.id, name, slotMinutes: 30, timezone: "Europe/Berlin" });
   return { id: resource.id, manageKey };
 }
+
+const listSlots = async (...asked: Parameters<typeof openTime>) => (await openTime(...asked)).spans;
 
 /** The first `count` free half hours that are still ahead of us. */
 async function futureSlots(id: string, count: number) {

@@ -65,10 +65,10 @@ export function AppointmentsBooker({
   const load = useCallback(async () => {
     setLoadFailed(false);
     try {
-      const { horizonDays, spans } = await getPublicOpenTime(record.id);
+      const read = await getPublicOpenTime(record.id);
       const now = Date.now();
-      const byDay = slotsByDay(spans, slotMs, now, tz);
-      setOpen({ byDay, horizonDays });
+      const byDay = slotsByDay(record, read, now);
+      setOpen({ byDay, horizonDays: read.horizonDays });
       if (!placed.current) {
         placed.current = true;
         const first = openingDay(byDay, dayKeyIn(now, tz), requestedDay);
@@ -80,7 +80,7 @@ export function AppointmentsBooker({
       // and give them the one action that helps.
       setLoadFailed(true);
     }
-  }, [record.id, slotMs, tz, requestedDay]);
+  }, [record, tz, requestedDay]);
 
   useEffect(() => {
     void load();

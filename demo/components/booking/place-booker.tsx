@@ -16,7 +16,7 @@ import type { Prefill } from "./prefill";
 import { formatPrice } from "./price";
 import { HoldForm } from "./hold-form";
 import { useHold, type Held } from "./use-hold";
-import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, placeTimesByDay, type DayKey } from "./open-days";
+import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
 import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
 /** How old the colours may get while somebody is looking. Holding asks deltat again either way. */
@@ -73,11 +73,11 @@ export function PlaceBooker({
   useEffect(() => {
     let left = false;
     getPublicOpenTime(place.id)
-      .then(({ horizonDays, spans }) => {
+      .then((read) => {
         if (left) return;
         const now = Date.now();
-        const byDay = placeTimesByDay(place, spans, now, horizonDays);
-        setOpen({ byDay, horizonDays });
+        const byDay = slotsByDay(place, read, now);
+        setOpen({ byDay, horizonDays: read.horizonDays });
         // Read again whenever the server sends the place anew. Whoever is on a day by then stays there.
         const first = openingDay(byDay, dayKeyIn(now, tz), askedAt === null ? askedDay : dayKeyIn(askedAt, tz));
         setDay((current) => (current !== null && byDay.has(current) ? current : first));

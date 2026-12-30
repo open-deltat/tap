@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
-import { commitHold, holdSlot, listSlots, releaseHold } from "../src/lib/bookable-service";
+import { commitHold, holdSlot, openTime, releaseHold } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { MAX_RESULTS, searchCalendars, type SearchQuery } from "../src/lib/calendar-search";
 import { kmBetween } from "../src/lib/geo-grid";
@@ -127,7 +127,7 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const court = await create("Court");
     must(await calendars.setListing(OWNER, court, COURT));
     const now = Date.now();
-    const page = sliceIntoSlots(await listSlots(booking, court, slotReadStart(now), now + 61 * DAY), HOUR, now).map((s) => s.start);
+    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY)).spans, HOUR, now).map((s) => s.start);
     const [hit] = (await search()).hits;
     expect(hit?.slots.map((s) => s.start)).toEqual(page.slice(0, hit?.slots.length));
     expect(new Date(page[0] ?? 0).getUTCMinutes()).toBe(0);

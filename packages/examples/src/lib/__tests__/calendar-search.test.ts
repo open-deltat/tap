@@ -21,6 +21,7 @@ function setup() {
   const asked: { resourceIds: string[]; start: number; end: number }[] = [];
   const state = { down: false };
   const dt = {
+    resources: { find: async (id: string) => ({ id, parentId: null, name: null, capacity: 1, bufferAfter: null }) },
     availability: {
       getMany: async (q: { resourceIds: string[]; start: number; end: number }) => {
         asked.push(q);

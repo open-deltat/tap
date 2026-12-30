@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT, expandRecurrence } from "@open-deltat/client";
 import type { WeekHours } from "../src/examples/builder/schedule";
-import { PICK_FROM_PLAN, commitHold, holdSlot, releaseHold } from "../src/lib/bookable-service";
+import { PICK_FROM_PLAN, commitHold, holdSlot, openTime, releaseHold } from "../src/lib/bookable-service";
+import { offeredTimes, timesIn } from "../src/lib/offered-times";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
 import { openBookingPassStore } from "../src/lib/booking-passes";
@@ -709,6 +710,67 @@ describe.skipIf(!enabled)("times", () => {
   });
 });
 
+describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
+  /** A calendar whose hours were changed after people had booked it at times that do not fit the new ones. */
+  const changed = async (capacity: number) => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["08:00", "20:00"]), slotMinutes: 30, bufferMinutes: 20, capacity });
+    const busy = [["10:10", "10:40"], ["11:30", "12:00"], ["14:05", "14:35"], ["18:00", "19:00"]] as const;
+    for (const [from, to] of busy) {
+      for (let i = 0; i < capacity; i += 1) must(await s.book(id, { start: at(SOON, from, BERLIN), end: at(SOON, to, BERLIN) }));
+    }
+    must(await s.book(id, { start: at(SOON, "08:00", BERLIN), end: at(SOON, "08:30", BERLIN) }));
+    must(await saveAvailability(s.places, { id, owner: OWNER, week: everyDay(["08:00", "14:00"], ["16:00", "17:50"]), slotMinutes: 30, priceCents: null }));
+    const record = the(s.registry.get(id), "a calendar");
+    const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
+    const offered = async () => {
+      const { spans, turnoverMinutes } = await openTime(s.places, id, day.start, day.end);
+      return timesIn(spans, record, turnoverMinutes, day);
+    };
+    return { ...s, id, offered, all: offeredTimes({ ...record, turnoverMinutes: 20, fromDay: SOON, toDay: SOON }) };
+  };
+
+  for (const capacity of [1, 2]) {
+    test(`with room for ${capacity}, exactly the times that are offered can be held, also beside a booking the new hours leave outside`, async () => {
+      const s = await changed(capacity);
+      const offered = new Set((await s.offered()).map((t) => t.start));
+      const held = await Promise.all(s.all.map(async (time) => {
+        // One after the other would be the same: each hold is let go, and no two of these times touch.
+        const got = await s.hold(s.id, time);
+        if (got.ok) await releaseHold(s.booking, s.id, got.value.holdId);
+        return got.ok ? [localTime(time.start, BERLIN)] : [];
+      }));
+      expect(held.flat()).toEqual(s.all.filter((t) => offered.has(t.start)).map((t) => localTime(t.start, BERLIN)));
+      expect(held.flat().length).toBeGreaterThan(2);
+      expect(offered.size).toBeLessThan(s.all.length);
+    });
+  }
+
+  test("every time of the day can be booked, whatever the order", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
+    const record = the(s.registry.get(id), "a calendar");
+    const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
+    const read = await openTime(s.places, id, day.start, day.end);
+    const times = timesIn(read.spans, record, read.turnoverMinutes, day);
+    expect(times.map((t) => localTime(t.start, BERLIN))).toEqual(["09:00", "10:15", "11:30", "12:45", "14:00", "15:15"]);
+    const booked = await Promise.all([...times].reverse().map((t) => s.book(id, t)));
+    expect(booked.flatMap((b) => refusal(b) ?? [])).toEqual([]);
+  });
+
+  test("an assistant with a pass, or one that asks for a meeting, is offered the same room", async () => {
+    const s = site();
+    const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
+    must(await s.book(id, { start: at(SOON, "11:00", BERLIN), end: at(SOON, "12:00", BERLIN) }));
+    const window = { from: at(SOON, "09:00", BERLIN), to: at(SOON, "17:00", BERLIN) };
+    const { token } = must(s.passes.create({ owner: OWNER, calendarId: id, ...window, lengthsMinutes: [60], maxBookings: 1 }));
+    const { free } = must(await s.passes.findTimes({ token, caller: ANNA }));
+    expect(free.map((f) => [localTime(f.start, BERLIN), localTime(f.end, BERLIN)])).toEqual([["09:00", "10:45"], ["12:15", "17:00"]]);
+    expect(refusal(await s.passes.hold({ token, caller: ANNA, start: at(SOON, "10:00", BERLIN) }))).toContain("not free");
+    must(await s.passes.hold({ token, caller: ANNA, start: at(SOON, "09:45", BERLIN) }));
+  });
+});
+
 describe.skipIf(!enabled)("limits", () => {
   const took = async <T>(what: () => Promise<T>): Promise<{ ms: number; value: T }> => {
     const began = performance.now();
@@ -898,6 +960,10 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     must(await book(table("B"), the((await readDay(id))[1], "a second time")));
     must(await calendars.update(OWNER, id, { week: everyDay(["10:15", "14:15"]) }));
     // 10:15 to 11:15 fits by itself, but its turnover runs into the booking at 11:30.
+    expect(await disagreements(id)).toEqual([]);
+    // Now that booking is after closing, and still in the way.
+    must(await calendars.update(OWNER, id, { week: everyDay(["10:15", "11:15"]) }));
+    expect((await readDay(id)).map((t) => t.free.includes(table("B")))).toEqual([false]);
     expect(await disagreements(id)).toEqual([]);
   });
 
