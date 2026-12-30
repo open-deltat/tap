@@ -96,7 +96,7 @@ describe("the booking-details store", () => {
     const store = openBookingDetailsStore(path);
     expect(await store.get("w0")).toBeUndefined();
     const file = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
-    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(0); }`]);
+    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(2); }`]);
     while (!(await store.get("w0"))) await Bun.sleep(1);
     for (const { bookingId, email } of newer.slice(1)) {
       await store.erase(Number(bookingId.slice(1)) % 2 ? { email: email ?? "" } : { bookingId });
