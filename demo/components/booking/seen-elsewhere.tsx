@@ -14,7 +14,8 @@ export function SeenElsewhere({ seen, priceCents, currency }: { seen: string | u
   if (!before || (before.cents === (priceCents ?? 0) && (before.currency === currency || before.cents === 0))) return null;
   return (
     <p role="status" className="mx-auto mt-6 w-[calc(100%-2rem)] max-w-2xl rounded-xl bg-dt-held-soft px-3.5 py-2.5 text-[15px] text-dt-held-ink">
-      The price here is {formatPrice(priceCents, currency)}. The search you came from showed {formatPrice(before.cents, before.currency)}.
+      {priceCents ? `This costs ${formatPrice(priceCents, currency)}` : "This is free of charge"} here. The search you came from
+      {before.cents ? ` showed ${formatPrice(before.cents, before.currency)}.` : " showed it as free."}
     </p>
   );
 }

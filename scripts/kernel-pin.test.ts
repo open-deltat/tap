@@ -27,4 +27,7 @@ test("the deployed kernel is the released image the integration suite tests agai
   const [name, tag] = nameAndTag.split(":");
   expect({ name, tag }).toEqual({ name: IMAGE, tag: String(ciVersion) });
   expect(digest?.startsWith("sha256:")).toBe(true); // a tag can be pushed again; a digest cannot
+
+  const own = record(record(yaml("self-host/compose.yaml"), "self-host compose").services, "self-host services");
+  expect([own.deltat, own.files].map((service) => record(service, "service").image)).toEqual([image, image]);
 });

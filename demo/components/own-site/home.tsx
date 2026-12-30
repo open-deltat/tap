@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import type { OwnSite } from "@open-deltat/examples/lib/own-site";
+import { Button } from "@open-deltat/examples/components/ui/button";
+import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
 import { kindLabel } from "@open-deltat/examples/lib/listings";
 import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
@@ -43,9 +45,14 @@ export async function OwnHome({ site }: { site: OwnSite }) {
         </ul>
       ) : owner ? (
         <ConnectAgent />
-      ) : (
+      ) : networkCopies().states().length > 0 ? null : (
         <p className="text-dt-ink-2">Nothing can be booked here yet. If you were sent a link to a calendar, open that link.</p>
       )}
+      {networkCopies().states().length > 0 ? (
+        <Button asChild className="h-11 self-start">
+          <Link href="/search">Find a free time near you</Link>
+        </Button>
+      ) : null}
       <OwnFooter legalNoticeUrl={site.legalNoticeUrl} />
     </main>
   );

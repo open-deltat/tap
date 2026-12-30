@@ -53,8 +53,15 @@ function describeHit(hit: SearchHit, bookingBase: string | null) {
   };
 }
 
+function nextStepThere({ listing }: HitElsewhere): string {
+  if (listing.takesRequests) return "call request_meeting there";
+  if (listing.people !== null) return "call search_bookable there, which names its tables or seats, then hold_time with one of them";
+  return "call hold_time there with this calendar_id, a start and expected_price_cents";
+}
+
 /** A place on another server. Booking it means going there: this server cannot, and must not pretend to. */
-function describeElsewhere({ listing, ...hit }: HitElsewhere) {
+function describeElsewhere(hit: HitElsewhere) {
+  const { listing } = hit;
   return {
     calendar_id: listing.id,
     on_another_server: hit.server,
@@ -72,9 +79,7 @@ function describeElsewhere({ listing, ...hit }: HitElsewhere) {
     how_to_book: [
       "Not on this server, so no tool here can hold or book it. Say whose server it is and which website links to it, then give the person the booking_link.",
       hit.assistantsAt &&
-        `If they want you to do it, connect to assistants_connect_to, where they sign in to ${hit.server}, and ${
-          listing.takesRequests ? "call request_meeting there" : "call hold_time there with this calendar_id, a start and expected_price_cents"
-        }.`,
+        `If they want you to do it, connect to assistants_connect_to, where they sign in to ${hit.server}, and ${nextStepThere(hit)}.`,
     ]
       .filter(Boolean)
       .join(" "),

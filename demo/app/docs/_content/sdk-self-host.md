@@ -1,5 +1,7 @@
 Δt is one binary. No Postgres, no Redis, no sidecar to babysit. It keeps your calendars in memory while writing every change to a small append-only log on disk, so a restart picks up exactly where it left off. If you can run a single process and give it a port and a folder, you can host it.
 
+This page is about the database alone, for your own code. For a whole booking site with sign-in, calendars and https, see [run a booking site](/docs/self-host).
+
 ## Run it with Docker
 
 ```bash

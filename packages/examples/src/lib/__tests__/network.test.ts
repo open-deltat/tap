@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { importJWK } from "jose";
+import { CompactSign, importJWK } from "jose";
 import { createNetworkCopies, serversFrom } from "../network-copies";
 import { GOOD_FOR_MS, readDocument, signListing, type ListingsDocument, type NetworkListing } from "../network-listing";
 import { listingsDocument, openSigningKey } from "../network-publish";
@@ -118,6 +118,14 @@ describe("reading a server that lies", () => {
     const got = await readDocument(both, BOOK, NOW);
     expect(got?.copies.map((c) => c.listing.id)).toEqual(["good"]);
     expect(got?.refused).toBe(1);
+  });
+
+  test("signed text that is no JSON costs that listing only", async () => {
+    const signer = await importJWK(key, "EdDSA");
+    const junk = await new CompactSign(new TextEncoder().encode("not json")).setProtectedHeader({ alg: "EdDSA", kid: key.kid }).sign(signer);
+    const document = JSON.parse(await documentOf([listing()]));
+    const got = await readDocument(JSON.stringify({ ...document, listings: [junk, ...document.listings] }), BOOK, NOW);
+    expect(got).toMatchObject({ refused: 1, copies: [{ listing: { id: "court1" } }] });
   });
 
   test("a changed copy fails its signature", async () => {

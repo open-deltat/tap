@@ -111,9 +111,11 @@ export async function readDocument(body: string, address: string, now: number): 
   const keySet = createLocalJWKSet({ keys: keys.keys satisfies JWK[] });
   const read = await Promise.all(
     listings.map(async (signed): Promise<Copy | null> => {
-      const payload = await compactVerify(signed, keySet, { algorithms: [ALGORITHM] }).then((v) => new TextDecoder().decode(v.payload), () => null);
-      if (payload === null) return null;
-      const listing = NetworkListing.safeParse(JSON.parse(payload));
+      // A signature can be good and what it signs no JSON at all: that costs this listing, not the others.
+      const said = await compactVerify(signed, keySet, { algorithms: [ALGORITHM] })
+        .then((v): unknown => JSON.parse(new TextDecoder().decode(v.payload)))
+        .catch(() => null);
+      const listing = NetworkListing.safeParse(said);
       if (!listing.success) return null;
       const { data } = listing;
       // A clock a little ahead is common; a listing good until next year would outlive its owner's changes.
