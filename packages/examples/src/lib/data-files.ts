@@ -33,6 +33,7 @@ const MOVED: Readonly<Record<string, { readonly usual: string; readonly file: St
 /** Still files: keys and links that somebody copies or writes by hand, and what a few owners set once. */
 const FILES = {
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
+  IMPORTS_PATH: "./data/imports.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
   SAVED_CARDS_PATH: "./data/saved-cards.json",
   SELLER_ACCOUNTS_PATH: "./data/seller-accounts.json",

@@ -1,0 +1,37 @@
+# Added to the image's own collector config. Two things it does not do by itself: read Δt's metrics,
+# and count every kind of span with buckets fine enough for round trips well under a millisecond.
+receivers:
+  prometheus/deltat:
+    config:
+      scrape_configs:
+        - job_name: deltat
+          scrape_interval: 5s
+          static_configs:
+            - targets: ["host.docker.internal:5672"]
+          # Δt's command names, said the way TAP names its round trips, so the two can be compared.
+          metric_relabel_configs:
+            - { source_labels: [command], regex: "(?:batch_)?insert_(resource|rule|hold|booking)s?", target_label: statement, replacement: "INSERT $${1}s" }
+            - { source_labels: [command], regex: "select_(resource|rule|hold|booking)s?(?:_multi)?", target_label: statement, replacement: "SELECT $${1}s" }
+            - { source_labels: [command], regex: "select_.*availability.*", target_label: statement, replacement: "SELECT availability" }
+            - { source_labels: [command], regex: "update_(resource|rule)", target_label: statement, replacement: "UPDATE $${1}s" }
+            - { source_labels: [command], regex: "delete_(resource|rule|hold|booking)", target_label: statement, replacement: "DELETE $${1}s" }
+            - { source_labels: [command], regex: "commit_hold", target_label: statement, replacement: "UPDATE holds" }
+            - { source_labels: [command], regex: "commit_holds", target_label: statement, replacement: "INSERT bookings" }
+
+connectors:
+  span_metrics:
+    histogram:
+      unit: s
+      exponential: {}
+    dimensions:
+      - name: db.system.name
+    metrics_flush_interval: 5s
+
+service:
+  pipelines:
+    traces/counted:
+      receivers: [otlp]
+      exporters: [span_metrics]
+    metrics/ours:
+      receivers: [prometheus/deltat, span_metrics]
+      exporters: [otlp_http/metrics]

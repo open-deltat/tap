@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { openBookingDetailsStore, type BookingDetails } from "../booking-details";
+import { listFile } from "../move-files";
 import { openBookableRegistry } from "../public-bookables";
+import { sharedRows } from "../shared-rows";
 import { rowsOnDisk } from "./database-fixtures";
 import { BEN, OWNER, tmpPath } from "./meeting-fixtures";
 
@@ -29,6 +31,28 @@ test("the same for who booked", async () => {
   await newer.put(booking("b2"));
   await older.put(booking("b3"));
   expect((await newer.forCalendar("c1")).map((d) => d.bookingId).sort()).toEqual(["b1", "b2", "b3"]);
+});
+
+test("what the other process writes between a store's reading and its writing stays", () => {
+  const path = tmpPath(`rows_${crypto.randomUUID()}`);
+  const open = (meanwhile: () => void) =>
+    sharedRows<{ id: string; is: string }>(
+      path,
+      listFile("rows", "id"),
+      (rows) => new Map(rows.map(([id, row]) => [id, row as { id: string; is: string }])),
+      (row) => {
+        meanwhile();
+        return row;
+      }
+    );
+  const other = open(() => {});
+  const theyWrite = (...rows: [string, string][]) => other.change(rows.map(([id, is]) => [id, { id, is }]));
+  theyWrite(["kept", "1"], ["changed", "1"], ["deleted", "1"], ["theirs", "1"]);
+  const frozen = open(() => theyWrite(["theirs", "2"], ["new", "2"]));
+  expect(frozen.now().size).toBe(4);
+  frozen.change([["changed", { id: "changed", is: "mine" }]], ["deleted"]);
+  const all = { kept: "1", changed: "mine", theirs: "2", new: "2" };
+  for (const rows of [frozen.now(), other.now(), open(() => {}).now()]) expect(Object.fromEntries([...rows.values()].map(({ id, is }) => [id, is]))).toEqual(all);
 });
 
 test("a calendar that is not open yet has no hours on the disk: a version from before imports would open it", () => {
