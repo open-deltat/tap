@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useTransition } from "react";
+import { useState, useEffect, useCallback, useMemo, useTransition } from "react";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronRight, Loader2, Minus, Plus, Users } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -11,129 +11,73 @@ import { BookingConfirmedModal, type BookingResult } from "../../components/book
 import { RestaurantFloorPlan, type FloorTable, type FloorBar } from "./restaurant-floor-plan";
 import { RestaurantTimePicker, restaurantTimeSlots } from "./restaurant-time-picker";
 import { toLocalDateString, formatTime, dayBounds } from "@open-deltat/shared/time";
-import { askedOrFirst, askedTime } from "../../lib/asked-time";
+import { askedOrFirst } from "../../lib/asked-time";
 import { formatError } from "../../lib/format-error";
-import type { Resource, AvailabilitySlot, Booking } from "../../lib/schemas";
+import { within } from "../../lib/today";
 
-import { getTablesForPartySize, getBar } from "./actions";
-import { getResources } from "../../actions/resources";
-import { getAvailability, getMultiResourceAvailability } from "../../actions/availability";
-import { getBookingsForResource, batchBookSlots } from "../../actions/bookings";
+import { readService, type RestaurantView } from "./read";
+import { batchBookSlots } from "../../actions/bookings";
+import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 
 const MAX_PARTY = 8;
 
-interface Table {
-  id: string;
-  name: string;
-  section: string;
-  maxGuests: number;
-}
+const dayOf = (date: string) => dayBounds(new Date(`${date}T00:00:00`));
 
-interface Bar {
-  id: string;
-  name: string;
-  capacity: number;
-  price: number | null;
-}
-
-interface ReservationProps {
-  restaurantId: string;
-}
-
-export function RestaurantReservation({ restaurantId }: ReservationProps) {
+export function RestaurantReservation({ first }: { first: RestaurantView }) {
+  const { asked } = first;
   const [partySize, setPartySize] = useState(2);
-  const [asked] = useState(askedTime);
-  const [date, setDate] = useState(() => toLocalDateString(new Date(asked?.at ?? Date.now())));
+  const [firstDate] = useState(() => toLocalDateString(new Date(asked?.at ?? Date.now())));
+  // The day picked. Until its service is here, the page keeps showing the day before it.
+  const [pickedDate, setPickedDate] = useState(firstDate);
+  const [view, refresh] = useView<RestaurantView & { date?: string }>(first, async (now) => {
+    const { dayStart, dayEnd } = dayOf(pickedDate);
+    const tableIds = now.tables.map((t) => t.id);
+    return { ...now, date: pickedDate, service: await readService(now.id, tableIds, now.bar?.id ?? null, { start: dayStart, end: dayEnd }) };
+  });
+  const { id: restaurantId, tables: allTables, bar, service, date = firstDate } = view;
+  useEffect(() => {
+    if (pickedDate !== date) void refresh();
+  }, [pickedDate, date, refresh]);
   const [isPending, startTransition] = useTransition();
 
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [tables, setTables] = useState<Table[]>([]);
-  const [bar, setBar] = useState<Bar | null>(null);
+  const tables = useMemo(
+    () => allTables.filter((t) => t.maxGuests >= partySize).sort((a, b) => a.maxGuests - b.maxGuests),
+    [allTables, partySize]
+  );
 
-  const [timeSlots, setTimeSlots] = useState<{ start: number; end: number }[]>([]);
-  const [slot, setSlot] = useState<{ start: number; end: number } | null>(null);
+  // The restaurant's open hours for the chosen day → discrete 90-min slots.
+  const timeSlots = useMemo(() => {
+    const { dayStart, dayEnd } = dayOf(date);
+    return restaurantTimeSlots(within(service.hours, { start: dayStart, end: dayEnd }));
+  }, [service.hours, date]);
+  const [pickedStart, setPickedStart] = useState<number | null>(null);
+  const slot = timeSlots.find((s) => s.start === pickedStart) ?? askedOrFirst(timeSlots, asked);
 
-  const [freeTableIds, setFreeTableIds] = useState<Set<string>>(new Set());
-  const [barRemaining, setBarRemaining] = useState(0);
+  const barTaken = slot ? service.barBookings.filter((b) => b.start < slot.end && b.end > slot.start).length : 0;
+  const barRemaining = bar && slot ? Math.max(0, bar.capacity - barTaken) : 0;
 
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [barSelected, setBarSelected] = useState(false);
   const [result, setResult] = useState<BookingResult | null>(null);
 
-  // Tables that fit the party + the bar, re-fetched when party size changes.
-  useEffect(() => {
-    getTablesForPartySize(restaurantId, partySize)
-      .then(setTables)
-      .catch(() => setTables([]));
-    getBar(restaurantId)
-      .then(setBar)
-      .catch(() => setBar(null));
-    setSelectedTableId(null);
-    setBarSelected(false);
-  }, [restaurantId, partySize]);
-
-  // The restaurant's open hours for the chosen day → discrete 90-min slots.
-  useEffect(() => {
-    const { dayStart, dayEnd } = dayBounds(new Date(`${date}T00:00:00`));
-    getAvailability(restaurantId, dayStart, dayEnd)
-      .then((slots: AvailabilitySlot[]) => {
-        const discrete = restaurantTimeSlots(slots);
-        setTimeSlots(discrete);
-        setSlot(askedOrFirst(discrete, asked));
-      })
-      .catch(() => {
-        setTimeSlots([]);
-        setSlot(null);
-      });
-  }, [restaurantId, date, asked]);
-
-  // For the chosen slot: which tables are free (a table closed by the blocking rule for
-  // tonight's service shows unavailable) and how many bar seats remain.
-  const refresh = useCallback(async () => {
-    if (!slot || tables.length === 0) {
-      setFreeTableIds(new Set());
-      return;
-    }
-    const tableIds = tables.map((t) => t.id);
-    const [availMap, barBks] = await Promise.all([
-      getMultiResourceAvailability(tableIds, slot.start, slot.end),
-      bar ? getBookingsForResource(bar.id) : Promise.resolve([] as Booking[]),
-    ]);
-    const free = new Set<string>();
-    for (const [id, slots] of Object.entries(availMap)) {
-      if (slots.some((s) => s.start <= slot.start && s.end >= slot.end)) free.add(id);
-    }
-    setFreeTableIds(free);
-    if (bar) {
-      const taken = barBks.filter((b) => b.start < slot.end && b.end > slot.start).length;
-      setBarRemaining(Math.max(0, bar.capacity - taken));
-    }
-  }, [slot, tables, bar]);
-
-  useEffect(() => {
-    refresh();
-  }, [refresh]);
-
   // A bubbled BookingConfirmed/Cancelled (yours or another client's) re-derives free tables
   // and bar remaining for the current slot.
   const onWsEvent = useCallback(() => {
-    if (isPending) return;
-    refresh();
+    if (!isPending) void refresh();
   }, [isPending, refresh]);
-  useWebSocket(restaurantId ? { type: "subscribe", resourceId: restaurantId, onChange: onWsEvent } : null);
+  useWebSocket({ type: "subscribe", resourceId: restaurantId, onChange: onWsEvent });
 
-  // Seed-independent: pull full Resource rows once for the modal's deltat record.
-  useEffect(() => {
-    getResources().then(setResources).catch(() => setResources([]));
-  }, [restaurantId]);
-
-  function shiftDay(delta: number) {
-    const d = new Date(date);
-    d.setDate(d.getDate() + delta);
-    setDate(toLocalDateString(d));
+  function clearPick() {
     setSelectedTableId(null);
     setBarSelected(false);
+  }
+
+  function shiftDay(delta: number) {
+    const d = new Date(`${pickedDate}T00:00:00`);
+    d.setDate(d.getDate() + delta);
+    setPickedDate(toLocalDateString(d));
+    clearPick();
   }
 
   function pickTable(id: string) {
@@ -151,7 +95,6 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
 
   function bookTable() {
     if (!selectedTable || !slot) return;
-    const resource = resources.find((r) => r.id === selectedTable.id);
     startTransition(async () => {
       try {
         const created = await batchBookSlots([
@@ -166,7 +109,7 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
           title: `${selectedTable.name} · ${partySize} guest${partySize > 1 ? "s" : ""}`,
           subtitle: `${selectedTable.section} · ${formatTime(slot.start)} to ${formatTime(slot.end)}`,
           bookings: created,
-          resources: resource ? [resource] : undefined,
+          resources: [selectedTable],
         });
         setSelectedTableId(null);
         await refresh();
@@ -180,7 +123,6 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
     if (!bar || !slot) return;
     const k = Math.min(partySize, barRemaining);
     if (k <= 0) return;
-    const resource = resources.find((r) => r.id === bar.id);
     const rows = Array.from({ length: k }, () => ({
       resourceId: bar.id,
       start: slot.start,
@@ -194,7 +136,7 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
           title: `Bar · ${k} seat${k > 1 ? "s" : ""}`,
           subtitle: `${formatTime(slot.start)} to ${formatTime(slot.end)}`,
           bookings: created,
-          resources: resource ? [resource] : undefined,
+          resources: [bar],
         });
         setBarSelected(false);
         await refresh();
@@ -204,9 +146,10 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
     });
   }
 
+  // A table closed by the blocking rule for tonight's service shows unavailable.
   const floorTables: FloorTable[] = tables.map((t) => ({
     ...t,
-    available: freeTableIds.has(t.id),
+    available: slot !== null && (service.tables[t.id] ?? []).some((s) => s.start <= slot.start && s.end >= slot.end),
   }));
   const floorBar: FloorBar | null = bar
     ? { id: bar.id, name: bar.name, capacity: bar.capacity, remaining: barRemaining }
@@ -248,7 +191,10 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
           {Array.from({ length: MAX_PARTY }, (_, i) => i + 1).map((n) => (
             <button
               key={n}
-              onClick={() => setPartySize(n)}
+              onClick={() => {
+                setPartySize(n);
+                clearPick();
+              }}
               aria-pressed={partySize === n}
               className={cn(
                 "h-10 w-10 shrink-0 rounded-full border text-[13px] font-medium tabular-nums transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] sm:h-9 sm:w-9",
@@ -263,10 +209,9 @@ export function RestaurantReservation({ restaurantId }: ReservationProps) {
       <RestaurantTimePicker
         slots={timeSlots}
         selectedStart={slot?.start ?? null}
-        onSelect={(start, end) => {
-          setSlot({ start, end });
-          setSelectedTableId(null);
-          setBarSelected(false);
+        onSelect={(start) => {
+          setPickedStart(start);
+          clearPick();
         }}
       />
     </div>

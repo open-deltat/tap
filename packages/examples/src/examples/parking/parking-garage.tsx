@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useTransition } from "react";
+import { useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -11,11 +11,10 @@ import { ParkingControls, DURATIONS } from "./parking-controls";
 import { ParkingGrid, type ZoneTile } from "./parking-grid";
 import { toLocalDateString, formatTime } from "@open-deltat/shared/time";
 import { formatError } from "../../lib/format-error";
-import type { Resource } from "../../lib/schemas";
 
-import { getResources } from "../../actions/resources";
-import { getAvailability } from "../../actions/availability";
-import { getMultiResourceBookings, bookSlot } from "../../actions/bookings";
+import { bookSlot } from "../../actions/bookings";
+import { useView } from "../../hooks/use-view";
+import { readSpots, type ParkingView } from "./read";
 
 function nowTime(): string {
   const now = new Date();
@@ -25,105 +24,43 @@ function nowTime(): string {
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-interface ParkingGarageProps {
-  garageId: string;
-}
-
-export function ParkingGarage({ garageId }: ParkingGarageProps) {
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [loading, setLoading] = useState(true);
+export function ParkingGarage({ first }: { first: ParkingView }) {
+  const [{ floors, open, bookings }, refresh] = useView(first, async (now) => ({
+    ...now,
+    ...(await readSpots(now.floors.flatMap((f) => f.zones.map((z) => z.id)))),
+  }));
   const [isPending, startTransition] = useTransition();
 
   const [date] = useState(toLocalDateString(new Date()));
   const [startTime, setStartTime] = useState(nowTime());
   const [duration, setDuration] = useState(120);
 
-  // Per-zone derived state for the selected window.
-  const [tiles, setTiles] = useState<Map<string, { remaining: number; closed: boolean }>>(new Map());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [result, setResult] = useState<BookingResult | null>(null);
 
-  // Structure: floors are direct children of the garage; zones are capacity-N children of a floor.
-  const floors = resources.filter((r) => r.parentId === garageId);
-  const zones = resources.filter((r) => floors.some((f) => f.id === r.parentId));
+  const [hour, minute] = startTime.split(":").map(Number);
+  const start = new Date(`${date}T00:00:00`).setHours(hour, minute, 0, 0);
+  const end = start + duration * 60_000;
 
-  function windowMs(): { start: number; end: number } {
-    const [h, m] = startTime.split(":").map(Number);
-    const d = new Date(`${date}T00:00:00`);
-    d.setHours(h, m, 0, 0);
-    const start = d.getTime();
-    return { start, end: start + duration * 60_000 };
+  // The next hours are here already, so another time shows at once. Nothing here is live, so it is
+  // also the moment to ask what others have booked since.
+  function changeWindow(change: () => void) {
+    change();
+    setSelectedId(null);
+    void refresh();
   }
 
-  const refresh = useCallback(
-    async (zoneList: Resource[], start: number, end: number) => {
-      if (zoneList.length === 0) return;
-      const ids = zoneList.map((z) => z.id);
-      const [bookMap, availLists] = await Promise.all([
-        getMultiResourceBookings(ids),
-        Promise.all(zoneList.map((z) => getAvailability(z.id, start, end))),
-      ]);
-
-      const next = new Map<string, { remaining: number; closed: boolean }>();
-      zoneList.forEach((z, i) => {
-        const overlapping = (bookMap[z.id] ?? []).filter((b) => b.start < end && b.end > start);
-        const remaining = Math.max(0, z.capacity - overlapping.length);
-        // Closed = a blocking rule leaves no available time covering the requested window.
-        const slots = availLists[i];
-        const covered = slots.some((s) => s.start <= start && s.end >= end);
-        next.set(z.id, { remaining, closed: !covered });
-      });
-      setTiles(next);
-    },
-    []
-  );
-
-  // Seed-derived resources + initial load.
-  useEffect(() => {
-    (async () => {
-      try {
-        const all = await getResources();
-        setResources(all);
-        const fs = all.filter((r) => r.parentId === garageId);
-        const zs = all.filter((r) => fs.some((f) => f.id === r.parentId));
-        const { start, end } = windowMs();
-        await refresh(zs, start, end);
-      } catch {
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Recompute when the requested window changes.
-  useEffect(() => {
-    if (!zones.length) return;
-    const { start, end } = windowMs();
-    startTransition(() => void refresh(zones, start, end));
-    setSelectedId(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startTime, duration, resources]);
-
-  const zoneTiles: ZoneTile[] = zones.map((z) => {
-    const floor = floors.find((f) => f.id === z.parentId);
-    const t = tiles.get(z.id);
-    return {
-      id: z.id,
-      name: z.name ?? z.id,
-      floorName: floor?.name ?? "",
-      capacity: z.capacity,
-      remaining: t?.remaining ?? z.capacity,
-      price: z.price ?? 0,
-      closed: t?.closed ?? false,
-    };
-  });
-
-  const grouped = floors.map((f) => ({
-    name: f.name ?? f.id,
-    zones: zoneTiles.filter((z) => z.floorName === (f.name ?? f.id)),
+  const grouped: { name: string; zones: ZoneTile[] }[] = floors.map((floor) => ({
+    name: floor.name,
+    zones: floor.zones.map((z) => ({
+      ...z,
+      floorName: floor.name,
+      remaining: Math.max(0, z.capacity - (bookings[z.id] ?? []).filter((b) => b.start < end && b.end > start).length),
+      // Closed = a blocking rule leaves no available time covering the requested window.
+      closed: !(open[z.id] ?? []).some((s) => s.start <= start && s.end >= end),
+    })),
   }));
+  const zoneTiles = grouped.flatMap((f) => f.zones);
 
   const selected = zoneTiles.find((z) => z.id === selectedId) ?? null;
   const totalCapacity = zoneTiles.reduce((n, z) => n + z.capacity, 0);
@@ -132,8 +69,6 @@ export function ParkingGarage({ garageId }: ParkingGarageProps) {
 
   function book() {
     if (!selected) return;
-    const { start, end } = windowMs();
-    const selRes = zones.find((z) => z.id === selected.id);
     const label = `${selected.name} · ${durLabel}`;
     startTransition(async () => {
       try {
@@ -142,36 +77,24 @@ export function ParkingGarage({ garageId }: ParkingGarageProps) {
           title: `1 spot · ${selected.name}`,
           subtitle: `${selected.floorName} · ${formatTime(start)} – ${formatTime(end)}`,
           bookings: [created],
-          resources: selRes ? [selRes] : undefined,
+          resources: [{ ...selected, bufferMinutes: 0 }],
         });
         setSelectedId(null);
-        await refresh(zones, start, end);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
-        await refresh(zones, start, end);
+        await refresh();
       }
     });
   }
 
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
-  }
-
-  const { start: winStart, end: winEnd } = windowMs();
   const ribbon = (
     <ParkingControls
       startTime={startTime}
-      onStartTimeChange={setStartTime}
+      onStartTimeChange={(time) => changeWindow(() => setStartTime(time))}
       duration={duration}
-      onDurationChange={setDuration}
-      summary={`${totalRemaining.toLocaleString()} of ${totalCapacity.toLocaleString()} spots free for ${formatTime(winStart)} – ${formatTime(winEnd)} across ${zones.length} zones`}
+      onDurationChange={(minutes) => changeWindow(() => setDuration(minutes))}
+      summary={`${totalRemaining.toLocaleString()} of ${totalCapacity.toLocaleString()} spots free for ${formatTime(start)} – ${formatTime(end)} across ${zoneTiles.length} zones`}
     />
   );
 

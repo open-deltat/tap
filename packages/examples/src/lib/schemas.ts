@@ -16,12 +16,14 @@ export interface SectionLayout {
   assigned: boolean; // true = capacity-1 premium box, false = capacity-N pool
 }
 
+/** What the confirmation of a booking says about what was booked. */
+export type BookedResource = Pick<DeltaTResource, "id" | "name" | "capacity"> & { bufferMinutes: number };
+
+/** One of the stadium's resources: Δt's row, with its price and its place in the oval. */
+export type Resource = DeltaTResource & { bufferMinutes: number; price: number | null; section?: SectionLayout };
+
 export interface ResourceMeta {
   slotMinutes: number;
   price: number | null;
-  maxGuests?: number;
   section?: SectionLayout;
 }
-
-// The demo's Resource = deltat Resource + app metadata + derived bufferMinutes
-export type Resource = DeltaTResource & ResourceMeta & { bufferMinutes: number };

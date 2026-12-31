@@ -7,6 +7,7 @@
   "exports": {
     "./config": "./src/examples/config.ts",
     "./manifest": "./src/examples/manifest.ts",
+    "./pages": "./src/examples/pages.tsx",
     "./seeds": "./src/examples/seeds.ts",
     "./airline": "./src/examples/airline/index.tsx",
     "./availability": "./src/examples/availability/index.tsx",

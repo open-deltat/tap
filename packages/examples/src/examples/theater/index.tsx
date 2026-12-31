@@ -1,11 +1,7 @@
+import type { SeatView } from "../../actions/seat-view";
+import type { FirstView } from "../../components/connected";
 import { SeatBookingPage } from "../../components/seat-booking-page";
-import { seedTheater } from "./seed";
 
-export default function TheaterExample() {
-  return (
-    <SeatBookingPage
-      seedFn={seedTheater}
-      primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }}
-    />
-  );
+export default function TheaterExample({ first }: { first: FirstView<SeatView> }) {
+  return <SeatBookingPage first={first} primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }} />;
 }

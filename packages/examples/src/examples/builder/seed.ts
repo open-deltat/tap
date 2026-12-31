@@ -6,13 +6,13 @@ import { setWeeklyAvailability } from "../../lib/demo-hours";
 import { DemoWeek, readDemo } from "../../lib/demo-limits";
 import { spendDemo } from "../../lib/spend-demo";
 import { weekProblem, weekToRanges, builderDateRange, type WeekHours } from "./schedule";
-import { BUFFER_MINUTES, DEFAULT_WEEK, NAME, SLOT_MINUTES } from "./structure";
+import { BUFFER_MINUTES, DEFAULT_WEEK, NAME } from "./structure";
 
 // One calendar the builder edits. Starts with the default weekday 9-to-5 schedule so the page has
 // something real to show on first load; saving in the UI replaces it with whatever you set.
 export async function ensureBuilderCalendar(): Promise<string> {
   const existing = await findRootByName(NAME);
-  const id = existing ?? (await createVenue(NAME, { slotMinutes: SLOT_MINUTES, bufferMinutes: BUFFER_MINUTES })).id;
+  const id = existing ?? (await createVenue(NAME, BUFFER_MINUTES)).id;
 
   // These hours are the one thing on the site a visitor is invited to overwrite, so topping them
   // up would clobber whatever they just saved. Step in only once the window has lapsed entirely,

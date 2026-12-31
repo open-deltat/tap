@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
 import { dirname } from "path";
 import type { ResourceMeta } from "./schemas";
 
-// Single responsibility: persist app-level resource metadata to disk.
-// slotMinutes and price are UI concerns that deltat doesn't track.
+// Only the stadium's seed still writes here, and nothing reads it: a seed runs once, so whatever it
+// leaves outside Δt is gone after a restart. What Δt does not keep about an example is in its structure.ts.
 
 const STORE_PATH = process.env.STORE_PATH ?? "./data/web-store.json";
 
@@ -40,14 +40,6 @@ function flush(): void {
   } catch (err) {
     console.error("Failed to persist store:", err);
   }
-}
-
-export function get(id: string): ResourceMeta | undefined {
-  return meta.get(id);
-}
-
-export function getAll(): Map<string, ResourceMeta> {
-  return meta;
 }
 
 export function set(id: string, m: ResourceMeta): void {

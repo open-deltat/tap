@@ -1,13 +1,9 @@
 "use client";
 
+import type { SeatView } from "../../actions/seat-view";
+import type { FirstView } from "../../components/connected";
 import { SeatBookingPage } from "../../components/seat-booking-page";
-import { seedAirline } from "./seed";
 
-export default function AirlineExample() {
-  return (
-    <SeatBookingPage
-      seedFn={seedAirline}
-      primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }}
-    />
-  );
+export default function AirlineExample({ first }: { first: FirstView<SeatView> }) {
+  return <SeatBookingPage first={first} primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }} />;
 }

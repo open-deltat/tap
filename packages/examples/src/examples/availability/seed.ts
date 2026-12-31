@@ -1,11 +1,10 @@
 "use server";
 
 import { dt } from "../../lib/deltat";
-import * as store from "../../lib/store";
 import { ensureSchedule, findRootByName, baseMs } from "../../actions/seed-helpers";
-import { DAYS_OFF, NAME, OFFICE_HOURS, SLOT_MINUTES } from "./structure";
+import { DAYS_OFF, NAME, OFFICE_HOURS } from "./structure";
 
-// The hours, slot length and days off are in ./structure, which the hosted MCP's modelling guide
+// The hours and days off are in ./structure, which the hosted MCP's modelling guide
 // reads too; this file only builds them.
 
 export async function seedAvailabilityScheduler(): Promise<string> {
@@ -16,7 +15,6 @@ export async function seedAvailabilityScheduler(): Promise<string> {
   }
 
   const r = await dt.resources.create({ name: NAME });
-  store.set(r.id, { slotMinutes: SLOT_MINUTES, price: null });
 
   await ensureSchedule(r.id, OFFICE_HOURS);
 
