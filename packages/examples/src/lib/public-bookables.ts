@@ -12,6 +12,7 @@ import { listFile } from "./move-files";
 import { weekOf } from "./own-hours";
 import { readPeopleList, type Plan } from "./people-list";
 import { sharedRows } from "./shared-rows";
+import { LIMITS } from "./site-limits";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
 // the two things deltat must never learn (NOT-02): who may edit a bookable, and the presentation
@@ -21,7 +22,7 @@ import { sharedRows } from "./shared-rows";
 export const MAX_BOOKABLE_NAME_LENGTH = 60;
 
 /** Ceiling on the whole public tenant, so a caller who outlasts the rate limiter still cannot fill the disk. */
-export const MAX_PUBLIC_BOOKABLES = 5_000;
+export const MAX_PUBLIC_BOOKABLES = LIMITS.calendars;
 
 export interface BookableRecord {
   readonly id: string;

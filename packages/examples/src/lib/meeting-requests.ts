@@ -97,6 +97,8 @@ export interface MeetingRequestStore {
   bookingCancelled(bookingId: string): void;
   /** Remove every request on a calendar, whatever became of it. */
   forgetCalendar(calendarId: string): void;
+  /** The accounts that asked with this email, for whoever runs the site (demo/scripts/blocks.ts). */
+  accountsWith(email: string): string[];
   /** Delete every request with this email (case-insensitive), whatever became of it. Returns how many. */
   erase(email: string): number;
   count(): number;
@@ -175,6 +177,7 @@ export function openMeetingRequestStore(
       )
   );
   const all = () => [...shared.now().values()];
+  const withEmail = (email: string) => all().filter((r) => r.contact.email?.trim().toLowerCase() === email.trim().toLowerCase());
   const save = (request: MeetingRequest): MeetingRequest => {
     shared.change([[request.id, request]]);
     return request;
@@ -227,8 +230,10 @@ export function openMeetingRequestStore(
       shared.change([], all().filter((r) => r.calendarId === calendarId).map((r) => r.id));
     },
 
+    accountsWith: (email) => withEmail(email).map((r) => r.requester),
+
     erase(email) {
-      const theirs = all().filter((r) => r.contact.email?.trim().toLowerCase() === email.trim().toLowerCase());
+      const theirs = withEmail(email);
       shared.change([], theirs.map((r) => r.id));
       return theirs.length;
     },

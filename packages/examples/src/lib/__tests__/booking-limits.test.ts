@@ -222,7 +222,7 @@ test("calendars with different rules next to each other never affect each other"
       ...DEFAULT_RULES,
       ahead: roll(3) === 0 ? { kind: "dates", from: "2036-01-06", to: `2036-01-${10 + roll(10)}` } : { kind: "days", days: 1 + roll(14) },
       noticeMinutes: roll(3) * 12 * 60,
-      bookingsPerPerson: maybe(1 + roll(3)),
+      bookingsPerPerson: maybe(roll(4) === 0 ? "none" : 1 + roll(3)),
       bookingsPerDay: maybe(1 + roll(3)),
       bookingsPerWeek: maybe(2 + roll(5)),
     });
@@ -245,7 +245,7 @@ test("calendars with different rules next to each other never affect each other"
       const expected =
         start >= Math.max(from, NOW + rules.noticeMinutes * MIN) &&
         start < until &&
-        fits(rules.bookingsPerPerson, before.filter((b) => b.who === who && b.start > NOW).length) &&
+        fits(rules.bookingsPerPerson === "none" ? null : (rules.bookingsPerPerson ?? 5), before.filter((b) => b.who === who && b.start > NOW).length) &&
         fits(rules.bookingsPerDay, before.filter((b) => day(b.start) === day(start)).length) &&
         fits(rules.bookingsPerWeek, before.filter((b) => week(b.start) === week(start)).length);
       const { ok } = await together.book(id, start, who);

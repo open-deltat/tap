@@ -27,7 +27,6 @@ import { StartCard, startCardClass, START_ROW } from "./start-card";
 
 /** What the service allows, read from it by the page. */
 export interface Limits {
-  readonly slotMinutes: readonly number[];
   readonly nameLength: number;
   readonly currencies: readonly string[];
   readonly zones: readonly string[];
@@ -232,7 +231,7 @@ export function CreateCalendar({
 
             <div className="divide-y divide-dt-line border-y border-dt-line">
               <Row field="slot_minutes" label="One booking lasts" error={errorOf("slot_minutes")}>
-                <Picker id="new-slot_minutes" value={settings.slotMinutes} options={slotOptions(limits.slotMinutes, settings.slotMinutes)} onChange={(slotMinutes) => set({ slotMinutes })} {...invalid("slot_minutes")} />
+                <Picker id="new-slot_minutes" value={settings.slotMinutes} options={slotOptions(settings.slotMinutes)} onChange={(slotMinutes) => set({ slotMinutes })} {...invalid("slot_minutes")} />
               </Row>
               <Fold id="new-weekly_hours" label="Open" value={weekInWords(settings.week)} open={hoursOpen} onToggle={() => setHoursOpen(!hoursOpen)}>
                 <WeekHoursEditor week={settings.week} onChange={(week) => set({ week })} />

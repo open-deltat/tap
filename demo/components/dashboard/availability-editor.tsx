@@ -12,14 +12,11 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
 import { Picker } from "@open-deltat/examples/components/ui/picker";
+import { LIMITS } from "@open-deltat/examples/lib/site-limits";
 import { InfoHint } from "@/components/ui/tooltip";
 
-// Kept in sync with ALLOWED_SLOT_MINUTES in bookable-service (server-only; not imported into the
-// client bundle). The server action re-validates against the authoritative list.
-export const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
-
-/** The lengths to pick from, and the one it has, which can be another when an agent or an old calendar set it. */
-export const slotOptions = (minutes: readonly number[], now: number) => [...new Set([...minutes, now])].sort((a, b) => a - b).map((m) => ({ value: m, label: `${m} minutes` }));
+/** The lengths this site offers, and the one it has now, which may be from before that list was changed. */
+export const slotOptions = (now: number) => [...new Set([...LIMITS.slotMinutes, now])].sort((a, b) => a - b).map((m) => ({ value: m, label: `${m} minutes` }));
 
 export function AvailabilityEditor({
   id,
@@ -71,7 +68,7 @@ export function AvailabilityEditor({
             Slot length
             <InfoHint>How long each bookable appointment is. A day of open hours is divided into slots of this length.</InfoHint>
           </Label>
-          <Picker id="slot-length" value={slotMinutes} options={slotOptions(SLOT_OPTIONS, initialSlotMinutes)} onChange={setSlotMinutes} />
+          <Picker id="slot-length" value={slotMinutes} options={slotOptions(initialSlotMinutes)} onChange={setSlotMinutes} />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="price" className="flex items-center gap-1.5">

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { CONTACT_EMAIL } from "@open-deltat/examples/lib/contact-email";
 import { docsSectionOf } from "./docs-nav";
 
 // One place for the site's SEO identity and structured-data builders. Titles stay short, descriptions
@@ -11,7 +12,7 @@ export const SITE = {
   org: "open-deltat",
   github: "https://github.com/open-deltat",
   deltatRepo: "https://github.com/open-deltat/deltat",
-  email: "simon@delt.at",
+  email: CONTACT_EMAIL,
   headline: "Real-Time Calendars for Agents",
   defaultTitle: "Δt: Real-Time Calendars for Agents",
   description:

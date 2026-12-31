@@ -71,6 +71,7 @@ export function setupPasses(opts: { lookupLimit?: number; notify?: Notifier } = 
     imports: openImports(tmpPath(`imports_${crypto.randomUUID()}`)),
     underway: openUnderway(tmpPath(`underway_${crypto.randomUUID()}`)),
     limiter: createRateLimiter({ limit: 1_000, windowMs: 3_600_000 }),
+    perDay: createRateLimiter({ limit: 1_000, windowMs: 86_400_000 }),
     fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => meetings.clock.now,
   });

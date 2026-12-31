@@ -56,12 +56,13 @@ function openSite() {
   const registry = openBookableRegistry(file("registry"));
   const details = openBookingDetailsStore(file("details"));
   const cancelling = openCancelling(file("cancelling"), { dt });
-  const meetings = createMeetingService({ dt, registry, store: openMeetingRequestStore(file("requests")), details, notify: async () => {}, mail: noGuestMail });
+  const [requests, openHolds] = [openMeetingRequestStore(file("requests")), openOpenHolds(file("holds"))];
+  const meetings = createMeetingService({ dt, registry, store: requests, openHolds, details, notify: async () => {}, mail: noGuestMail });
   return {
     dt,
     registry,
     calendars: createMyCalendars({ dt, registry, payments: noPayments, cancelling, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) }),
-    booking: { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments, cancelling, mail: noGuestMail },
+    booking: { dt, registry, openHolds, requests, details, payments: noPayments, cancelling, mail: noGuestMail },
     mine: { dt, registry, details },
   };
 }

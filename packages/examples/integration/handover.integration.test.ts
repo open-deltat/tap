@@ -62,9 +62,10 @@ function site() {
   const stillTaken = createStillTaken({ dt, details, registry });
   const cancelling = openCancelling(file("cancelling"), { dt, details, stillTaken });
   const notify = async () => {};
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments, cancelling, mail: noGuestMail };
+  const requests = openMeetingRequestStore(file("requests"));
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), requests, details, payments: noPayments, cancelling, mail: noGuestMail };
   const passes = createBookingPassService({ dt, registry, details, notify, mail: noGuestMail, store: openBookingPassStore(file("passes")), lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR }) });
-  const meetings = createMeetingService({ dt, registry, details, notify, mail: noGuestMail, store: openMeetingRequestStore(file("requests")) });
+  const meetings = createMeetingService({ dt, registry, details, notify, mail: noGuestMail, store: requests, openHolds: booking.openHolds });
   const calendars = createMyCalendars({ dt, registry, details, cancelling, stillTaken, meetings, payments: noPayments, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn });
   const handovers = createHandovers({
     dt,

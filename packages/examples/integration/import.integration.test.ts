@@ -113,7 +113,7 @@ const whatIn = (list: Listed) => list.lines.map((l) => l.what);
 const open: { clients: DeltaT[] } = { clients: [] };
 const NOTHING_CHANGED: Look = { source: null, nothingChanged: true, gone: "keep", rooms: {}, freeDays: {}, until: null };
 
-function site({ now = Date.now, link = async () => ({ ok: false, error: "no link here" }) as const }: { now?: () => number; link?: (url: string) => Promise<Read<Uint8Array>> } = {}) {
+function site({ now = Date.now, link = async () => ({ ok: false, error: "no link here" }) as const, importsPerDay = 1_000 }: { now?: () => number; link?: (url: string) => Promise<Read<Uint8Array>>; importsPerDay?: number } = {}) {
   const dt = new DeltaT({
     host: process.env.DELTAT_INTEGRATION_HOST ?? "127.0.0.1",
     port: Number(PORT_ENV),
@@ -146,7 +146,7 @@ function site({ now = Date.now, link = async () => ({ ok: false, error: "no link
     const answer = await link(address);
     return answer.ok ? { ok: true, url: new URL(address), body: answer.value } : { ok: false, why: "down" };
   };
-  const deps: ImportDeps = { dt, registry, details, stillTaken, calendars, payments: noPayments, mail, imports: openImports(files.imports), underway: openUnderway(files.underway), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), fetchPublic, now };
+  const deps: ImportDeps = { dt, registry, details, stillTaken, calendars, payments: noPayments, mail, imports: openImports(files.imports), underway: openUnderway(files.underway), limiter: createRateLimiter({ limit: 1_000, windowMs: HOUR }), perDay: createRateLimiter({ limit: importsPerDay, windowMs: 24 * HOUR }), fetchPublic, now };
   const direct = createDirectBookings({ ...booking, payments: { ...noPayments, start: async () => ({ ok: false, error: "nothing is paid here" }) }, meetings, cancelling, notify, holdBudget: createHoldBudget({ anybodySignsUp: () => false }), bookingBase: null, now });
   const service = createImportService(deps);
   /** Look, and say yes to what was seen. */
@@ -943,12 +943,23 @@ describe.skipIf(!enabled)("many at once, and cut off halfway", () => {
 
   test("no room left for so many: the owner hears that, and nothing is left behind", async () => {
     const s = site();
-    const full = spyOn(s.details, "put").mockRejectedValue(new DetailsFull("full"));
+    const full = spyOn(s.details, "put").mockRejectedValue(new DetailsFull("site", "full"));
     const quiet = spyOn(console, "error").mockImplementation(() => {});
     expect(refusal(await s.bring(tenDays()))).toContain("no room");
     full.mockRestore();
     quiet.mockRestore();
     expect(s.registry.listOwned(OWNER)).toEqual([]);
+  });
+
+  test("only so many a day for one owner, and looking or asking for the same again costs none", async () => {
+    const s = site({ importsPerDay: 1 });
+    const source = fromIcs(tenDays());
+    must(await s.copyOf(source));
+    must(await s.copyOf(source));
+    const other = fromIcs([{ uid: "other", start: at(3, 9), end: at(3, 10) }]);
+    must(await s.service.preview(OWNER, { source: other, choices: {}, browserZone: UTC }));
+    expect(refusal(await s.copyOf(other))).toContain("10 old calendars a day");
+    must(await s.copyOf(other, {}, "https://issuer.test#another"));
   });
 
   test("the site dies in the middle: the next start removes the half, and only that", async () => {

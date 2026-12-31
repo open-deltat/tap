@@ -185,6 +185,6 @@ test("nothing is booked where only who books cannot be written down", async () =
   const { dt, details, state } = setupMeetings();
   const target = { resourceId: "cal1", holdId: "h1", start: T, end: END, label: "ref_1" };
   const who = { account: null, name: "Wendy Web", email: null, note: null, source: "web", createdAt: T } as const;
-  expect(await bookHeld({ dt, details: cannotPut(details) }, target, who)).toEqual({ kind: "not_written" });
+  expect(await bookHeld({ dt, details: cannotPut(details) }, target, who)).toMatchObject({ kind: "not_written", refusal: { error: expect.stringContaining("cannot save bookings") } });
   expect(state.bookings).toEqual([]);
 });

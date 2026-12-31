@@ -85,6 +85,8 @@ Leave out `--owner` for a guest. The link works once, for a day. Whoever has it 
 
 A new password signs that person out everywhere and disconnects their assistants, so this is also what to do when somebody else got into an account. If a guest becomes an owner, they get a new, empty account: the site cannot know who made the old one, and what was booked with it no longer shows under "Your bookings". The bookings themselves stay.
 
+**Your limits.** Your site starts with the limits of delt.at, so that no single person or calendar takes everything. They are yours to change: see [limits](#limits).
+
 **Your legal notice.** In many countries a site needs one, and one about privacy: you now keep people's names and emails. Put its address in `.env` as `LEGAL_NOTICE_URL` and run `docker compose up -d`. It is then linked on every page.
 
 **Emails about bookings.** Give the site a mail server and it writes to guests who leave an address, and to you when somebody books or cancels. Put the server in `.env` as `MAIL_URL`, in this form, with special characters in the password percent-encoded, and run `docker compose up -d`:
@@ -96,6 +98,59 @@ MAIL_URL=smtps://user:password@smtp.example.org:465?from=bookings@example.org
 The site never checks whether an address belongs to the person who typed it. So a guest's email has the day, the time and a link to your booking page, but no names, and at most 50 confirmations go out in a day. After that people can still book, the booking page tells them that no email will come, and you see it on your dashboard. How often you hear from it is a setting on the dashboard.
 
 **Money.** A price is shown to whoever books. The site does not collect it yet; people pay you as they do today.
+
+## Limits
+
+Put any of these in `.env` and run `docker compose up -d`. A count takes a whole number, or `none` for no limit. What cannot be read is ignored, and the log says so.
+
+| Setting | What it limits | Without it |
+| --- | --- | --- |
+| `LIMIT_BOOKINGS_PER_PERSON` | Bookings one person has ahead on one calendar, where its owner chose nothing | 5 |
+| `LIMIT_BOOKINGS_PER_ACCOUNT` | The same on all calendars of other people together | 100 |
+| `LIMIT_OPEN_HOLDS` | Times one account holds at once | 2 |
+| `LIMIT_HOLDS_PER_HOUR` | Times one account, or one address without an account, holds in an hour | 20 |
+| `LIMIT_HOLDS_PER_HOUR_ADDRESS` | The same for all accounts at one address | 40 |
+| `LIMIT_HOLDS_PER_HOUR_VISITORS` | The same for everybody without an account together | 600 |
+| `LIMIT_REQUESTS_PER_CALENDAR` | Requests of one person that wait for an answer on one calendar | 3 |
+| `LIMIT_REQUESTS_PER_PERSON` | The same on all calendars together | 10 |
+| `LIMIT_RULE_COUNT` | The highest number an owner can set for bookings per person, day or week | 1000 |
+| `LIMIT_TOGETHER` | Tables or seats in one booking, up to 100 | 10 |
+| `LIMIT_DAYS_AHEAD` | How many days ahead a calendar can be booked, up to 3650 | 365 |
+| `LIMIT_NOTICE_DAYS` | The longest notice an owner can ask for, in days, up to 3650 | 90 |
+| `LIMIT_SLOT_MINUTES` | How long one booking can be, in minutes with commas between them. A new calendar starts at 30 | 5,10,15,20,30,45,60,90,120,150,180 |
+| `LIMIT_CALENDARS_PER_OWNER` | Calendars of one owner | 20 |
+| `LIMIT_CALENDARS` | Calendars on the whole site | 5000 |
+| `LIMIT_RECORDS_PER_CALENDAR` | Bookings of one calendar with its tables, until about a week after they are over | 10000 |
+| `LIMIT_RECORDS_PER_OWNER` | The same for all calendars of one owner | 25000 |
+| `LIMIT_RECORDS` | The same for the whole site | 100000 |
+| `LIMIT_IMPORTED_BOOKINGS` | Bookings one owner brings over from old calendars | 5000 |
+| `LIMIT_IMPORTS_PER_DAY` | Old calendars one owner brings over in a day | 10 |
+| `LIMIT_REQUESTS_PER_HOUR` | Requests one account sends in an hour | 30 |
+| `LIMIT_BLOCK_FIRST_SECONDS` | How long the first block is, in seconds; `none` for no blocks | 30 |
+| `LIMIT_BLOCK_LONGEST_HOURS` | The longest block that comes by itself, in hours, up to 8760 | 168 |
+| `LIMIT_BLOCK_QUIET_HOURS` | Hours without a block after which the next one is short again, up to 8760 | 168 |
+| `LIMIT_BLOCK_ADDRESS_HOURS` | Both of these for an internet address, up to 24 | 1 |
+
+`LIMIT_RECORDS` is about memory. Once a day the site reads all of them to delete the old ones: with 300,000 that takes about 1 GB and a second on a fast computer, in which nobody gets an answer. Imports fill at most half of it.
+
+A calendar with other lengths than the usual ones cannot be found from other sites, and does not show under a name at delt.at.
+
+### Blocks
+
+Whoever goes past the holds or the requests for an hour is blocked for 30 seconds. Each time it happens again, the block is twice as long: a minute, two, four, up to a week. Asking again during a block does not make it longer. A blocked person cannot hold, book, ask for a time or set up a calendar. They still see and cancel what they booked, and they read until when it lasts.
+
+People without an account are blocked by their internet address, for an hour at most, because an office can share one. That needs `TRUST_PROXY=1`, which the setup sets when your site has an address of its own. The address is deleted within about ten minutes once an hour has passed since the block ended. Your notice about privacy should say so.
+
+You can also block an account yourself:
+
+```bash
+docker compose exec site bun run scripts/blocks.ts                       # who is blocked now
+docker compose exec site bun run scripts/blocks.ts who ada@example.org   # the accounts that used this email
+docker compose exec site bun run scripts/blocks.ts block ACCOUNT --days 7
+docker compose exec site bun run scripts/blocks.ts unblock ACCOUNT
+```
+
+Leave out `--days` to block until you lift it. Put the account in quotes, because it has a `#` in it.
 
 ## Backups
 

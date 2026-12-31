@@ -11,6 +11,8 @@ import { meetings } from "./meetings";
 import { createOnce } from "./create-once";
 import { createMyCalendars, type MyCalendarsService } from "./my-calendars";
 import { payments } from "./payments-live";
+import { blocks } from "./blocks-live";
+import { calendarsUnlessBlocked } from "./while-blocked";
 
 type Create = MyCalendarsService["create"];
 const newOnce = () => createOnce<Awaited<ReturnType<Create>>>();
@@ -22,7 +24,7 @@ const shared = globalThis as typeof globalThis & { __deltatMyCalendars?: MyCalen
 
 const once = (shared.__deltatCreateOnce ??= newOnce());
 
-export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= createMyCalendars({
+export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= calendarsUnlessBlocked(blocks, createMyCalendars({
   dt: dtPublic,
   registry: publicRegistry,
   // Asked each time, because a site can get its name, or another one, while it runs.
@@ -37,7 +39,7 @@ export const myCalendars: MyCalendarsService = (shared.__deltatMyCalendars ??= c
   details: bookingDetails,
   mail: guestMail,
   mayCreate: maySetUpCalendars,
-}));
+})));
 
 /** Create for somebody who may press twice: the same calendar under the same `press` is made once. */
 export const createCalendarOnce = (owner: string, press: string, input: Parameters<Create>[1]) =>

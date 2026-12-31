@@ -10,6 +10,7 @@ import { clearOpenHours } from "./open-hours";
 import { MAX_ITEMS_PER_OWNER } from "./place-service";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import type { PurchaseStore } from "./purchases";
+import { LIMITS } from "./site-limits";
 
 // Giving a calendar to somebody else with a link. Whoever holds the link counts: nobody checks that
 // they run the business.
@@ -20,8 +21,8 @@ import type { PurchaseStore } from "./purchases";
 
 export interface HandoverDeps {
   readonly dt: DeltaT;
-  readonly registry: Pick<BookableRegistry, "authorizeOwner" | "handedOver" | "byClaimCode" | "handOver" | "floorItems">;
-  readonly details: Pick<BookingDetailsStore, "passOn" | "forAccount">;
+  readonly registry: Pick<BookableRegistry, "authorizeOwner" | "handedOver" | "byClaimCode" | "handOver" | "floorItems" | "listOwned">;
+  readonly details: Pick<BookingDetailsStore, "passOn" | "forAccount" | "countOn">;
   readonly purchases: Pick<PurchaseStore, "forCalendar" | "forBooking">;
   /** Why this account cannot have one more calendar, or null (MyCalendarsService.noRoomFor). */
   readonly noRoomFor: (account: string) => string | null;
@@ -77,6 +78,7 @@ const OWN_LINK = "This calendar is yours already, so nothing changed. Send the l
 const PAYING = "Somebody is paying for a time there at this moment. Press again in a minute.";
 const COPYING = "Bookings are being copied into this calendar at this moment. Press again in a minute.";
 const TOO_MANY_TABLES = `One account can have ${MAX_ITEMS_PER_OWNER} tables, seats, people and rooms in all, and with this calendar it would be more.`;
+const TOO_MANY_BOOKINGS = `One owner can have ${LIMITS.recordsPerOwner.toLocaleString("en")} bookings on all their calendars, and with this calendar it would be more. Delete one you no longer need, or try again in a few days.`;
 
 export function createHandovers(deps: HandoverDeps): Handovers {
   const { dt, registry } = deps;
@@ -89,6 +91,8 @@ export function createHandovers(deps: HandoverDeps): Handovers {
     if (noRoom !== null) return noRoom;
     const tables = record.floor?.items.length ?? 0;
     if (tables > 0 && registry.floorItems(account).owned + tables > MAX_ITEMS_PER_OWNER) return TOO_MANY_TABLES;
+    const theirs = registry.listOwned(account).flatMap(resourceIdsOf);
+    if (deps.details.countOn([...theirs, ...resourceIdsOf(record)]) > LIMITS.recordsPerOwner) return TOO_MANY_BOOKINGS;
     if (deps.isImporting(owner)) return COPYING;
     // The card is reserved for the owner before, and the booking is about to be made.
     const isPaying = resourceIdsOf(record).some((id) => deps.purchases.forCalendar(id).some((p) => p.state.kind === "authorized"));
