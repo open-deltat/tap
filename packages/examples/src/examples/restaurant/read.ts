@@ -4,8 +4,10 @@ import { getAvailability, getMultiResourceAvailability } from "../../actions/ava
 import { getMultiResourceBookings } from "../../actions/bookings";
 import type { AskedTime } from "../../lib/asked-time";
 import { dt } from "../../lib/deltat";
+import { roomForTurnover } from "../../lib/free-time";
 import type { AvailabilitySlot, BookedResource, Booking } from "../../lib/schemas";
 import { aroundDay } from "../../lib/today";
+import { seatGuests } from "./guests";
 import { seedRestaurant } from "./seed";
 import { BAR, SECTIONS, TURNOVER_MINUTES } from "./structure";
 
@@ -23,7 +25,7 @@ export interface Bar extends BookedResource {
 export interface Service {
   /** When the restaurant is open. */
   hours: AvailabilitySlot[];
-  /** When each table is free. */
+  /** When each table can be booked, with the time to reset it before the next guests. */
   tables: Record<string, AvailabilitySlot[]>;
   barBookings: Booking[];
 }
@@ -38,12 +40,13 @@ export interface RestaurantView {
 
 /** One day's service, or whatever else lies between `start` and `end`. */
 export async function readService(id: string, tableIds: string[], barId: string | null, { start, end }: AvailabilitySlot): Promise<Service> {
-  const [hours, tables, bookings] = await Promise.all([
+  const [hours, free, bookings] = await Promise.all([
     getAvailability(id, start, end),
     getMultiResourceAvailability(tableIds, start, end),
-    getMultiResourceBookings(barId ? [barId] : [], { start, end }),
+    getMultiResourceBookings(barId ? [...tableIds, barId] : tableIds, { start, end }),
   ]);
-  return { hours, tables, barBookings: Object.values(bookings).flat() };
+  const roomAt = (tableId: string) => roomForTurnover(free[tableId] ?? [], bookings[tableId] ?? [], { id: tableId, capacity: 1, bufferAfter: TURNOVER_MINUTES * 60_000 });
+  return { hours, tables: Object.fromEntries(tableIds.map((tableId) => [tableId, roomAt(tableId)])), barBookings: (barId && bookings[barId]) || [] };
 }
 
 export async function readRestaurant(asked: AskedTime | null): Promise<RestaurantView> {
@@ -60,5 +63,7 @@ export async function readRestaurant(asked: AskedTime | null): Promise<Restauran
   });
   const barRow = under(under(id, BAR.section)?.id, BAR.name);
   const bar = barRow ? { id: barRow.id, name: BAR.name, capacity: barRow.capacity, bufferMinutes: TURNOVER_MINUTES } : null;
-  return { asked, id, tables, bar, service: await readService(id, tables.map((t) => t.id), bar?.id ?? null, aroundDay(asked?.at)) };
+  await seatGuests(id, tables, bar);
+  // Two days, because late in the evening the page opens on tomorrow.
+  return { asked, id, tables, bar, service: await readService(id, tables.map((t) => t.id), bar?.id ?? null, aroundDay(asked?.at, 2)) };
 }

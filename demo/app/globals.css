@@ -21,6 +21,8 @@
   --color-dt-ink-2: var(--dt-ink-2);
   --color-dt-ink-3: var(--dt-ink-3);
   --color-dt-on-ink: var(--dt-on-ink);
+  --color-dt-action: var(--dt-action);
+  --color-dt-on-action: var(--dt-on-action);
   --color-dt-accent: var(--dt-accent);
   --color-dt-accent-ink: var(--dt-accent-ink);
   --color-dt-accent-soft: var(--dt-accent-soft);
@@ -76,33 +78,37 @@
 }
 
 :root {
-  /* Ink is the action colour (cal.com, Apple): selection and the one primary button. Emerald means
-     free or live, amber means someone else is holding it. Every ink/ink-2/ink-3 pair is at least
-     4.5:1 on canvas and surface. */
-  --dt-canvas: #f5f5f7;
+  /* White cards on a cool light grey, and navy where others have black. Green is the one strong
+     colour: the primary button (action), and whatever is free or live (accent). Ink is what is
+     picked, amber means someone else is holding it. Every ink/ink-2/ink-3 pair is at least 4.5:1 on
+     canvas, surface and sunken. */
+  --dt-canvas: #f6f9fc;
   --dt-surface: #ffffff;
-  --dt-sunken: #f0f0f3;
-  --dt-raised: rgb(255 255 255 / 0.82);
-  --dt-line: rgb(12 12 20 / 0.08);
-  --dt-line-strong: rgb(12 12 20 / 0.16);
-  --dt-ink: #0a0a0f;
-  --dt-ink-2: #45454f;
-  --dt-ink-3: #6b6b76;
+  --dt-sunken: #eef3f8;
+  --dt-raised: rgb(255 255 255 / 0.88);
+  --dt-line: rgb(10 37 64 / 0.1);
+  --dt-line-strong: rgb(10 37 64 / 0.18);
+  --dt-ink: #0a2540;
+  --dt-ink-2: #425466;
+  --dt-ink-3: #5a6b80;
   --dt-on-ink: #ffffff;
+  --dt-action: #047857;
+  --dt-on-action: #ffffff;
   --dt-accent: #059669;
   --dt-accent-ink: #047857;
   --dt-accent-soft: rgb(5 150 105 / 0.1);
   --dt-held: #d97706;
   --dt-held-ink: #92400e;
   --dt-held-soft: rgb(217 119 6 / 0.14);
-  --dt-taken: rgb(12 12 20 / 0.06);
+  --dt-taken: rgb(10 37 64 / 0.07);
   /* How much is left, as one hue fading out: accent (plenty), ramp-2 (filling), ramp-3 (nearly
      gone). Solid colours, because a canvas cannot resolve color-mix(). */
   --dt-ramp-2: #6fcaa9;
   --dt-ramp-3: #c4eadb;
-  --dt-shadow-surface: 0 1px 2px rgb(16 16 24 / 0.04), 0 16px 40px -12px rgb(16 16 24 / 0.12);
-  --dt-shadow-float: 0 2px 6px rgb(16 16 24 / 0.06), 0 24px 56px -12px rgb(16 16 24 / 0.22);
-  --radius: 0.625rem;
+  --dt-shadow-surface: 0 1px 3px rgb(10 37 64 / 0.06), 0 13px 27px -8px rgb(10 37 64 / 0.12);
+  --dt-shadow-float: 0 4px 12px rgb(10 37 64 / 0.08), 0 30px 60px -12px rgb(10 37 64 / 0.24);
+  /* Input and button in a card 8 (lg), card 12 (xl), dialog 16 (2xl). Buttons that act are pills. */
+  --radius: 0.5rem;
   --background: oklch(1 0 0);
   --foreground: oklch(0.145 0 0);
   --card: oklch(1 0 0);
@@ -137,16 +143,18 @@
 }
 
 .dark {
-  --dt-canvas: #08080a;
-  --dt-surface: #111114;
-  --dt-sunken: #0c0c0f;
-  --dt-raised: rgb(26 26 30 / 0.8);
-  --dt-line: rgb(255 255 255 / 0.08);
-  --dt-line-strong: rgb(255 255 255 / 0.16);
-  --dt-ink: #f5f5f7;
-  --dt-ink-2: #b4b4bd;
-  --dt-ink-3: #8c8c97;
-  --dt-on-ink: #0a0a0f;
+  --dt-canvas: #07131f;
+  --dt-surface: #0e2032;
+  --dt-sunken: #0a1a2a;
+  --dt-raised: rgb(18 40 61 / 0.86);
+  --dt-line: rgb(190 215 240 / 0.12);
+  --dt-line-strong: rgb(190 215 240 / 0.22);
+  --dt-ink: #f3f7fb;
+  --dt-ink-2: #b5c4d4;
+  --dt-ink-3: #8b9eb3;
+  --dt-on-ink: #07192a;
+  --dt-action: #34d399;
+  --dt-on-action: #07192a;
   --dt-accent: #34d399;
   --dt-accent-ink: #6ee7b7;
   --dt-accent-soft: rgb(52 211 153 / 0.12);
@@ -231,12 +239,17 @@
 }
 .dt-rise { animation: dt-rise 420ms var(--ease-dt) both; }
 
-/* A slot or seat that changed because someone else acted: one soft flash, never a loop. */
+/* A slot or seat that changed because someone else acted: one soft flash, never a loop. Amber when it
+   was taken; whatever became free sets --dt-ping to the accent. */
 @keyframes dt-ping {
-  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--dt-held) 55%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--dt-ping, var(--dt-held)) 55%, transparent); }
   100% { box-shadow: 0 0 0 10px transparent; }
 }
 .dt-ping { animation: dt-ping 900ms var(--ease-dt) 1; }
+
+/* A number or a line of news that was just replaced: the new one comes up into its place. */
+@keyframes dt-tick { from { opacity: 0; transform: translateY(0.5em); } to { opacity: 1; transform: none; } }
+.dt-tick { animation: dt-tick 280ms var(--ease-dt) both; }
 
 /* The booked tick draws itself once: the peak of every example. */
 @keyframes dt-draw { to { stroke-dashoffset: 0; } }
@@ -273,7 +286,7 @@
 .dt-dot { animation: dt-dot 1.4s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .dt-rise, .dt-ping, .dt-breathe, .dt-breathe-soft, .dt-clash, .dt-dot { animation: none; }
+  .dt-rise, .dt-ping, .dt-tick, .dt-breathe, .dt-breathe-soft, .dt-clash, .dt-dot { animation: none; }
   .dt-draw-ring, .dt-draw-tick { animation: none; stroke-dashoffset: 0; }
 }
 

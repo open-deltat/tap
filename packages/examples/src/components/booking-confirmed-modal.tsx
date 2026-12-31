@@ -42,18 +42,19 @@ export function BookingConfirmedModal({
 
   return (
     <Dialog open={result != null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="gap-0 overflow-hidden rounded-[28px] border-dt-line bg-dt-surface p-0 text-dt-ink shadow-dt-float sm:max-w-md">
+      <DialogContent className="gap-0 overflow-hidden rounded-2xl border-dt-line bg-dt-surface p-0 text-dt-ink shadow-dt-float sm:max-w-md">
         <div className="flex flex-col items-center px-7 pb-6 pt-9 text-center">
           <svg viewBox="0 0 56 56" className="h-14 w-14 text-dt-accent" aria-hidden>
             <circle className="dt-draw-ring" cx="28" cy="28" r="24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" transform="rotate(-90 28 28)" />
             <path className="dt-draw-tick" d="M18.5 28.5l6.5 6.5 12.5-13" fill="none" stroke="currentColor" strokeWidth="2.75" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <DialogTitle className="mt-5 text-balance text-xl font-semibold tracking-tight">{result?.title}</DialogTitle>
-          <DialogDescription className="mt-1.5 text-[14px] tabular-nums text-dt-ink-2">
+          <DialogTitle className="mt-5 text-balance text-[1.75rem] font-bold leading-tight tracking-[-0.03em]">{result?.title}</DialogTitle>
+          <DialogDescription className="mt-1.5 text-balance text-[15px] tabular-nums text-dt-ink-2">
             {result?.subtitle ?? "Booked."}
           </DialogDescription>
-          <p className="mt-4 text-[12.5px] text-dt-ink-3">
-            {count > 1 ? `${count} bookings written in one step: all of them or none.` : "Written once. Nobody else can hold this time now."}
+          {/* Every example clears its visitors' bookings: BOOKING_TTL_MS in lib/session-bookings.ts. */}
+          <p className="mt-4 text-pretty text-[13px] text-dt-ink-3">
+            Nobody else can book {count > 1 ? "them" : "it"} for this time. A booking in a demo clears itself after 30 seconds.
           </p>
         </div>
 
@@ -70,7 +71,7 @@ export function BookingConfirmedModal({
                 resource && resource.bufferMinutes > 0 ? `buffer ${resource.bufferMinutes}m` : null,
               ].filter(Boolean).join(" · ");
               return (
-                <div key={booking.id} className="rounded-2xl bg-dt-sunken p-3.5 font-mono text-[11px] leading-relaxed">
+                <div key={booking.id} className="rounded-lg bg-dt-sunken p-3.5 font-mono text-[11px] leading-relaxed">
                   <Field label="id" value={booking.id} copyable />
                   <Field label="resource" value={booking.resourceId} note={resource?.name ?? undefined} />
                   <Field label="span (ms)" value={`[${booking.start}, ${booking.end})`} />

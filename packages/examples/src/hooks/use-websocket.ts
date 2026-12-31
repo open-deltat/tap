@@ -16,6 +16,8 @@ export type StreamStatus = "connecting" | "live" | "expiring" | "paused";
 
 export interface StreamControl {
   status: StreamStatus;
+  /** Opens the stream again after a pause. */
+  resume: () => void;
 }
 
 /** App-defined close code the proxy uses when it pauses a stream by policy (age/idle). On this code
@@ -31,6 +33,9 @@ export function useWebSocket(options: SubscribeOptions | null): StreamControl {
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const [status, setStatus] = useState<StreamStatus>("connecting");
+  const [resumed, setResumed] = useState(0);
+  // Whatever changed while the stream was closed was never announced, so the next opening reads again.
+  const hasMissed = useRef(false);
 
   useEffect(() => {
     if (!options) return;
@@ -54,6 +59,8 @@ export function useWebSocket(options: SubscribeOptions | null): StreamControl {
             ...(optionsRef.current?.database ? { database: optionsRef.current.database } : {}),
           })
         );
+        if (hasMissed.current) optionsRef.current?.onChange();
+        hasMissed.current = false;
       };
 
       ws.onmessage = (e) => {
@@ -70,6 +77,7 @@ export function useWebSocket(options: SubscribeOptions | null): StreamControl {
       // backoff so live updates resume without hammering on a flapping connection.
       ws.onclose = (ev) => {
         if (cancelled) return;
+        hasMissed.current = true;
         if (ev.code === POLICY_CLOSE) { setStatus("paused"); return; }
         setStatus("connecting");
         const delay = Math.min(1000 * 2 ** attempt, 15000);
@@ -85,7 +93,7 @@ export function useWebSocket(options: SubscribeOptions | null): StreamControl {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws.close();
     };
-  }, [options?.resourceId, options?.database]);
+  }, [options?.resourceId, options?.database, resumed]);
 
-  return { status };
+  return { status, resume: () => setResumed((n) => n + 1) };
 }
