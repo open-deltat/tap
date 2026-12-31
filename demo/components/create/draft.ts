@@ -38,7 +38,7 @@ const asExample = ({ args }: StartingPoint): Settings => ({
   freeAfter: String(args.buffer_minutes ?? 0),
   price: args.price ? String(args.price.amount) : "",
   currency: args.price?.currency ?? "EUR",
-  asksFirst: args.takes_meeting_requests ?? false,
+  asksFirst: args.takes_meeting_requests === true,
 });
 
 export const settingsOf = (draft: Draft, point: StartingPoint): Settings => ({ ...asExample(point), ...draft.changed[point.id] });

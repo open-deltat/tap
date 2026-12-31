@@ -2,9 +2,9 @@
 
 import { z } from "zod";
 import { meetings } from "../lib/meetings";
-import { effectiveStatus } from "../lib/meeting-request-service";
-import type { MeetingRequest, RequestContact, RequestStatus } from "../lib/meeting-requests";
+import { effectiveStatus, type MeetingRequest, type RequestContact, type RequestStatus } from "../lib/meeting-requests";
 import type { Outcome } from "../lib/bookable-service";
+import type { Answer } from "../lib/booking-questions";
 import { authConfig, getSession } from "../lib/auth-session";
 import { fetchVerifiedContact } from "../lib/userinfo";
 import { createRateLimiter } from "../lib/rate-limit";
@@ -25,6 +25,10 @@ const RequestInput = z.object({
   note: z.string().max(2_000).nullish(),
   /** Used only when the identity provider gives no name. */
   name: z.string().max(200).nullish(),
+  /** Used only when the identity provider gives no email. */
+  email: z.string().max(400).nullish(),
+  /** By the question's id. The service checks them against the calendar's questions. */
+  answers: z.unknown().optional(),
 });
 
 /** What a page renders. The contact is present only in the owner's view. */
@@ -39,6 +43,7 @@ export interface RequestView {
   /** The owner's reason, when declined with one. */
   reason: string | null;
   contact?: RequestContact;
+  answers: readonly Answer[];
 }
 
 function toView(request: MeetingRequest, withContact: boolean): RequestView {
@@ -52,6 +57,7 @@ function toView(request: MeetingRequest, withContact: boolean): RequestView {
     createdAt: request.createdAt,
     status: effectiveStatus(request, Date.now()),
     reason: decision.status === "declined" ? decision.reason : null,
+    answers: request.answers ?? [],
     ...(withContact && { contact: request.contact }),
   };
 }
@@ -79,9 +85,12 @@ export async function requestMeeting(raw: z.input<typeof RequestInput>): Promise
   if (!gate.allowed) return { ok: false, error: slowDown(gate.retryAfterMs) };
 
   const verified = await myContact();
-  const typed = input.data.name?.trim();
-  const contact: RequestContact | null = verified ?? (typed ? { name: typed, email: null, emailVerified: false } : null);
-  if (!contact) return { ok: false, error: "Add your name, so the owner knows who is asking." };
+  const { email } = input.data;
+  const contact: RequestContact = {
+    name: verified?.name ?? input.data.name ?? "",
+    email: verified?.email ?? email ?? null,
+    emailVerified: verified?.emailVerified ?? false,
+  };
 
   return viewed(false)(
     await meetings.request({
@@ -91,6 +100,7 @@ export async function requestMeeting(raw: z.input<typeof RequestInput>): Promise
       start: input.data.start,
       end: input.data.end,
       note: input.data.note ?? null,
+      answers: input.data.answers,
     })
   );
 }
@@ -122,13 +132,15 @@ export async function calendarMeetingRequests(calendarId: string): Promise<Outco
   return inbox.ok ? { ok: true, value: inbox.value.map((r) => toView(r, true)) } : inbox;
 }
 
-export async function approveMeetingRequest(requestId: string): Promise<Outcome<RequestView>> {
+/** Books it, and answers with which of the owner's own limits that goes past, in words. */
+export async function approveMeetingRequest(requestId: string): Promise<Outcome<readonly string[]>> {
   if (!Id.safeParse(requestId).success) return { ok: false, error: "No such request on a calendar you own." };
   const session = await getSession();
   if (!session) return { ok: false, error: "Sign in to answer requests." };
   const gate = perPrincipalAnswers.check(session.principal.principalId);
   if (!gate.allowed) return { ok: false, error: slowDown(gate.retryAfterMs) };
-  return viewed(true)(await meetings.approve({ requestId, owner: session.principal.principalId }));
+  const approved = await meetings.approve({ requestId, owner: session.principal.principalId });
+  return approved.ok ? { ok: true, value: approved.value.overLimits } : approved;
 }
 
 export async function declineMeetingRequest(requestId: string, reason?: string | null): Promise<Outcome<RequestView>> {

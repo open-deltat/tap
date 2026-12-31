@@ -1,3 +1,4 @@
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 import { listFile } from "./move-files";
 import { storedRows } from "./stored-rows";
 
@@ -43,6 +44,8 @@ export interface PassHold {
   readonly expiresAt: number;
   /** The verified principal whose agent placed it (`iss#sub`). */
   readonly placedBy: string;
+  /** Until when the booking can be cancelled, as it was shown to who holds it. Absent on older rows. */
+  readonly cancel?: CancelRule;
   readonly outcome: HoldOutcome;
 }
 
@@ -189,6 +192,7 @@ const isHold = (v: unknown): v is PassHold =>
   v.end > v.start &&
   isNumber(v.expiresAt) &&
   typeof v.placedBy === "string" &&
+  StoredCancelRule.optional().safeParse(v.cancel).success &&
   isOutcome(v.outcome);
 
 const isClaim = (v: unknown): v is PassClaim | null =>

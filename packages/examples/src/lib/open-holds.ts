@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { written } from "./book-held";
+import { opaqueRef } from "./booking-details";
+import { CEILINGS, StoredCancelRule } from "./booking-rules";
 import { listFile, type StoreFile } from "./move-files";
 import { sharedRows } from "./shared-rows";
 
@@ -13,9 +15,6 @@ import { sharedRows } from "./shared-rows";
  *
  * On disk, so a deploy does not throw out everyone who is about to confirm.
  */
-
-/** Two, so someone can keep one time while looking at another. Every further one is squatting. */
-export const MAX_OPEN_HOLDS = 2;
 
 /**
  * What else is held for the same time and booked in the same step: more seats, more tables. The
@@ -35,26 +34,50 @@ const OpenHold = z.object({
   account: z.string().nullable(),
   /** Not in rows from before several could be held together. */
   more: z.array(HeldTogether).default([]),
+  /** The label its booking gets in deltat, chosen here so that the two are known to be one thing. */
+  label: z.string().default(opaqueRef),
+  /** Whether the owner has to approve a time that starts soon was decided then. Not in older rows, which nobody had to ask for. */
+  heldAt: z.number().default(0),
+  /** Until when the booking can be cancelled, as it was shown to who holds it. */
+  cancel: StoredCancelRule.catch({ kind: "always" }).default({ kind: "always" }),
+  /** Its card payment has begun, so its place on the day is kept (booking-limits.ts). */
+  isPaying: z.boolean().default(false),
 });
 export type OpenHold = Readonly<z.infer<typeof OpenHold>>;
+
+/** How many tables or seats of one plan, `ids`, one account may hold over all its holds. */
+export interface PlanLimit {
+  readonly ids: readonly string[];
+  readonly together: number;
+}
 
 export interface OpenHolds {
   /**
    * Record a hold about to be placed. Counting and recording are one step, so any number of requests
-   * at once still end at the limit. A group is one hold, and `place` bounds how much of one place an
-   * account has in all its holds. `mine` is all the account holds now, this one included, and `freeAt`
-   * when its earliest hold runs out. `not_written`: the disk is full, so who books could not be written
-   * down either (book-held.ts), and there is no use in holding a time.
+   * at once still end at the limit. A group is one hold. `plan` is left out where there is none and for
+   * the calendar's owner, who still has no more than the site allows. `freeAt` is when the earliest hold
+   * in the way runs out. `not_written`: the disk is full, so who books could not be written down either
+   * (book-held.ts), and there is no use in holding a time.
    */
   open(
     hold: OpenHold,
-    place?: { readonly ids: readonly string[]; readonly most: number }
+    plan?: PlanLimit
   ):
-    | { readonly ok: true; readonly mine: readonly OpenHold[] }
-    | { readonly ok: false; readonly why: "holds" | "place"; readonly freeAt: number }
+    | { readonly ok: true }
+    | { readonly ok: false; readonly why: "site"; readonly freeAt: number }
+    | { readonly ok: false; readonly why: "together"; readonly most: number }
     | { readonly ok: false; readonly why: "not_written" };
+  /** Every hold on any of these that is open or just being booked. */
+  on(ids: readonly string[]): OpenHold[];
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
+  /**
+   * Book a hold with `work`, and count it until that is over. deltat can take it in its last moment and
+   * answer after it has run out, and in between it would be neither held nor booked.
+   */
+  whileBooking<T>(holdId: string, work: () => Promise<T>): Promise<T>;
+  /** Its card payment begins now. */
+  markPaying(holdId: string): void;
   close(holdId: string): void;
 }
 
@@ -76,21 +99,42 @@ export function openOpenHolds(
   })));
 
   const live = (hold: OpenHold): boolean => hold.expiresAt > now();
+  const beingBooked = new Set<string>();
+  const counts = (hold: OpenHold): boolean => live(hold) || beingBooked.has(hold.holdId);
+
+  const all = () => [...rows.now().values()];
 
   return {
-    open(hold, place) {
-      const over = [...rows.now().values()].filter((h) => !live(h)).map((h) => h.holdId);
-      const mine = hold.account === null ? [] : [...rows.now().values()].filter((h) => live(h) && h.account === hold.account);
-      const freeAt = Math.min(...mine.map((h) => h.expiresAt));
-      if (mine.length >= MAX_OPEN_HOLDS) return { ok: false, why: "holds", freeAt };
-      const there = place && [hold, ...mine].flatMap((h) => [h, ...h.more]).filter((h) => place.ids.includes(h.calendarId));
-      if (place && there && there.length > place.most) return { ok: false, why: "place", freeAt };
+    open(hold, plan) {
+      const over = all().filter((h) => !counts(h)).map((h) => h.holdId);
+      const mine = hold.account === null ? [] : all().filter((h) => counts(h) && h.account === hold.account);
+      if (mine.length >= CEILINGS.holdsPerAccount) return { ok: false, why: "site", freeAt: Math.min(...mine.map((h) => h.expiresAt)) };
+      if (plan) {
+        const here = mine.filter((h) => plan.ids.includes(h.calendarId));
+        const tables = [hold, ...here].reduce((n, h) => n + 1 + h.more.length, 0);
+        if (tables > plan.together) return { ok: false, why: "together", most: plan.together };
+      }
       if (written("A hold", () => rows.change([[hold.holdId, hold]], over)) === "not_written") return { ok: false, why: "not_written" };
-      return { ok: true, mine: [hold, ...mine] };
+      return { ok: true };
     },
+    on: (ids) => all().filter((h) => counts(h) && ids.includes(h.calendarId)),
     get(holdId) {
       const hold = rows.now().get(holdId);
       return hold && live(hold) ? hold : undefined;
+    },
+    async whileBooking(holdId, work) {
+      beingBooked.add(holdId);
+      try {
+        return await work();
+      } finally {
+        beingBooked.delete(holdId);
+      }
+    },
+    markPaying(holdId) {
+      const hold = rows.now().get(holdId);
+      if (!hold) return;
+      const paying = [[holdId, { ...hold, isPaying: true }]] as const;
+      if (written("That a hold is being paid for", () => rows.change(paying)) === "not_written") rows.remember(paying);
     },
     close(holdId) {
       if (!rows.now().has(holdId)) return;

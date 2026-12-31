@@ -21,6 +21,7 @@ import { noGuestNotes } from "../src/lib/guest-mail";
 import { createMeetingService } from "../src/lib/meeting-request-service";
 import { createOwnedCalendar, saveAvailability } from "../src/lib/owned-calendar-service";
 import { silentNotifier } from "../src/lib/notify";
+import { openOpenHolds } from "../src/lib/open-holds";
 import { isOpaqueRef, openBookingDetailsStore } from "../src/lib/booking-details";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -64,6 +65,7 @@ async function requestCalendar(client: DeltaT) {
     registry,
     store: openMeetingRequestStore(join(scratchDir, `requests-${randomUUID()}.json`)),
     details,
+    openHolds: openOpenHolds(join(scratchDir, `holds-${randomUUID()}.json`)),
     notify: silentNotifier,
     mail: noGuestNotes,
   });

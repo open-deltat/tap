@@ -1,86 +1,23 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
-import { bearerToken, handleMcpRequest, protectedResourceMetadata, type McpEndpointDeps } from "../mcp-endpoint";
+import { unzipSync } from "fflate";
+import { createAccountNames } from "../account-names";
+import { bearerToken, handleMcpRequest, protectedResourceMetadata } from "../mcp-endpoint";
+import { NOTHING_OFFLINE, openNameRegistry } from "../name-registry";
+import { NAME_IS_LENT } from "../name-rules";
 import { createRateLimiter } from "../rate-limit";
+import { METADATA_URL, call, connect, endpoint } from "./mcp-fixtures";
 import { ANNA, BEN, OWNER, T, annaContact } from "./meeting-fixtures";
-import { BOOKING_BASE, STRANGER, setupPasses } from "./pass-fixtures";
-import { searchCalendars } from "../calendar-search";
+import { BOOKING_BASE, STRANGER } from "./pass-fixtures";
 import { PASS_NOT_VALID } from "../booking-pass-service";
+import { DEFAULT_RULES } from "../booking-rules";
 import { calendarGuide } from "../calendar-guide";
-import { createDirectBookings } from "../direct-booking";
-import { createHoldBudget } from "../hold-budget";
 import { ALL_EXAMPLE_IDS } from "../../examples/config";
 
-// The hosted endpoint as Claude meets it: the MCP SDK's own HTTP client against the handler served
-// over real HTTP. Token verification is faked (the OidcAdapter has its own tests); everything past
-// it is the production path.
-
-const METADATA_URL = "https://delt.at/.well-known/oauth-protected-resource/mcp";
-const principals: Record<string, VerifiedPrincipal> = {
-  anna: { principalId: ANNA, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "anna" },
-  owner: { principalId: OWNER, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "owner" },
-  nameless: { principalId: "https://issuer.test#nameless", tenant: "public", scopes: [], iss: "https://issuer.test", sub: "nameless" },
-  stranger: { principalId: STRANGER, tenant: "public", scopes: [], iss: "https://issuer.test", sub: "stranger" },
-};
-
-function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsUp = false) {
-  const meetings = setupPasses();
-  const deps: McpEndpointDeps = {
-    verify: async (token) => principals[token] ?? null,
-    resourceMetadataUrl: METADATA_URL,
-    service: meetings.service,
-    passes: meetings.passes,
-    calendars: meetings.calendars,
-    imports: meetings.imports,
-    calendarOf: (id) => meetings.registry.get(id),
-    searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
-    direct: createDirectBookings({
-      dt: meetings.dt,
-      registry: meetings.registry,
-      openHolds: meetings.openHolds,
-      details: meetings.details,
-      payments: { ...meetings.payments, start: async () => ({ ok: false, error: "Nobody takes cards here." }) },
-      meetings: meetings.service,
-      cancelling: meetings.cancelling,
-      notify: async (n) => void meetings.notices.push(n),
-      mail: meetings.mail,
-      holdBudget: createHoldBudget({ anybodySignsUp: () => anybodySignsUp }),
-      bookingBase: BOOKING_BASE,
-      now: () => meetings.clock.now,
-    }),
-    bookingBase: BOOKING_BASE,
-    contactFor: async (_token, principal) => (principal.sub === "anna" ? annaContact : null),
-    limiter: createRateLimiter({ limit: 1_000, windowMs: 60_000 }),
-    ...overrides,
-  };
-  return { deps, meetings };
-}
-
-const servers: { stop: (force?: boolean) => void }[] = [];
-afterEach(() => {
-  for (const s of servers.splice(0)) s.stop(true);
-});
-
-/** Serve the handler and connect an MCP client with `token`, the way a signed-in Claude would. */
-async function connect(deps: McpEndpointDeps, token: string) {
-  const server = Bun.serve({ port: 0, fetch: (req) => handleMcpRequest(req, deps) });
-  servers.push(server);
-  const client = new Client({ name: "test", version: "0" });
-  await client.connect(
-    new StreamableHTTPClientTransport(new URL(`http://localhost:${server.port}/mcp`), {
-      requestInit: { headers: { authorization: `Bearer ${token}` } },
-    })
-  );
-  return client;
-}
-
-const call = async (client: Client, name: string, args: Record<string, unknown>) => {
-  const result = await client.callTool({ name, arguments: args });
-  const content = result.content as { type: string; text: string }[];
-  return { isError: result.isError === true, body: JSON.parse(content[0]?.text ?? "null") as Record<string, unknown> };
-};
+// What the hosted endpoint answers. How it is served and who the callers are is in mcp-fixtures.ts.
 
 const post = (headers: Record<string, string> = {}) =>
   new Request("https://delt.at/mcp", {
@@ -354,6 +291,26 @@ describe("bringing an old calendar over through MCP", () => {
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
   });
 
+  test("a calendar goes out as one .zip, to its owner only, and its settings file comes in again", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const said = await call(owner, "export_calendars", {});
+    expect(said.body).toMatchObject({ file: expect.stringContaining(".zip"), calendars: [{ bookings: 0 }], download_page: "https://delt.at/dashboard" });
+    const { content } = (await owner.callTool({ name: "export_calendars", arguments: { calendar_id: "cal1" } })) as { content: { type: string; resource?: { blob: string } }[] };
+    const files = unzipSync(Buffer.from(content.find((c) => c.type === "resource")?.resource?.blob ?? "", "base64"));
+    expect(Object.keys(files)).toHaveLength(3);
+
+    const stranger = await connect(deps, "stranger");
+    const nothing = [await call(stranger, "export_calendars", { calendar_id: "cal1" }), await call(stranger, "export_calendars", { calendar_id: "no-such" })];
+    expect(nothing.map((n) => n.body)).toEqual(nothing.map(() => ({ error: "REFUSED", message: "You have no calendar like that." })));
+
+    const text = new TextDecoder().decode(files["settings-for-deltat.json"]);
+    const seen = await call(stranger, "import_calendar", { text });
+    expect(seen.body).toMatchObject({ created: false, understood: { calendars: [{ bookings: 0 }] } });
+    expect((await call(stranger, "import_calendar", { text, capacity: 3 })).body).toMatchObject({ error: "REFUSED" });
+    expect((await call(stranger, "import_calendar", { text, create: true })).body).toMatchObject({ created: true, import: { open: false } });
+  });
+
   test("every row the assistant left out is in the answer with its number and why", async () => {
     const client = await connect(endpoint().deps, "stranger");
     const seen = await call(client, "import_calendar", { rows, not_copied: [{ row: 11, text: "Broken Row, 16:00, 2", why: "has a length without a unit" }], rows_in_old_table: 11, timezone: "Europe/Berlin" });
@@ -479,6 +436,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "create_calendar",
       "decline_meeting_request",
       "delete_calendar",
+      "export_calendars",
       "find_free_times",
       "find_meeting_times",
       "find_times_with_pass",
@@ -514,6 +472,30 @@ describe("asking for and answering a meeting through MCP", () => {
       expect(tool.description?.startsWith("Use this")).toBe(true);
       expect(tool.description?.length ?? 0).toBeGreaterThan(80);
     }
+  });
+
+  test("where names are given out, an owner takes one and chooses what it shows, and only for their own calendars", async () => {
+    const { deps, meetings } = endpoint();
+    const registry = openNameRegistry({ path: join(mkdtempSync(join(tmpdir(), "names-mcp-")), "names.json"), offline: () => NOTHING_OFFLINE });
+    const names = createAccountNames({ given: () => ({ names: registry, addressOf: (name) => `https://delt.at/at/${name}` }), registry: meetings.registry });
+    const owner = await connect({ ...deps, names }, "owner");
+    const stranger = await connect({ ...deps, names }, "stranger");
+    expect((await call(owner, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: false }] });
+    expect((await call(owner, "set_my_short_name", { name: "simon" })).body).toMatchObject({ short_name: { name: "simon", address: "https://delt.at/at/simon", cannot_be_used: null } });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(stranger, "set_my_short_name", { name: "simon" })).isError).toBe(true);
+    expect((await call(stranger, "show_under_short_name", { calendar_id: "cal1", shown: true })).isError).toBe(true);
+    expect((await call(stranger, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [] });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(owner, "show_under_short_name", { calendar_id: "cal1", shown: true })).body).toEqual({ calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: true }] });
+    expect(names.places(OWNER)).toHaveLength(1);
+
+    // Whoever asks has to say it to the person before the name is theirs.
+    const { tools } = await owner.listTools();
+    expect(tools.find((t) => t.name === "set_my_short_name")?.description).toContain(NAME_IS_LENT);
+    for (const { name, inputSchema } of tools) expect({ name, more: inputSchema.additionalProperties }).toEqual({ name, more: false });
   });
 
   test("every tool refuses a field it does not know, says which, and tells the agent beforehand", async () => {
@@ -697,6 +679,7 @@ describe("booking directly with a pass through MCP", () => {
           search_listing: null,
           booking_link: "https://delt.at/b/cal1",
           weekly_hours: {},
+          booking_rules: DEFAULT_RULES,
           created_at: expect.any(String),
         },
       ],

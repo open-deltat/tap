@@ -116,7 +116,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
   const details = openBookingDetailsStore(file("details"));
-  const openHolds = openOpenHolds(file("holds"));
+  const openHolds = openOpenHolds(file("holds"), { now });
   const passStore = openBookingPassStore(file("passes"), { now });
   const requests = openMeetingRequestStore(file("requests"), { now });
   const cancelFile = file("cancelling");
@@ -124,10 +124,10 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   const over = (dt: DeltaT) => {
     const stillTaken = createStillTaken({ dt, details, registry, now });
     const cancelling = openCancelling(cancelFile, { dt, details, stillTaken });
-    const booking = { dt, registry, openHolds, details, payments: noPayments, cancelling, mail: noGuestMail };
+    const booking = { dt, registry, openHolds, requests, details, payments: noPayments, cancelling, mail: noGuestMail, now };
     const notify = async () => {};
     const passes = createBookingPassService({ dt, registry, store: passStore, details, lookups: createRateLimiter({ limit: 1_000, windowMs: HOUR, now }), notify, mail: noGuestMail, now });
-    const meetings = createMeetingService({ dt, registry, store: requests, details, notify, mail: noGuestMail, now });
+    const meetings = createMeetingService({ dt, registry, store: requests, details, openHolds, notify, mail: noGuestMail, now });
     const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, stillTaken, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: passes.revokeAllOn, now });
     const hold = (id: string, time: { start: number; end: number }, account = person()) => holdSlot(booking, id, time.start, time.end, account);
     const book = async (id: string, time: { start: number; end: number }, account = person()) => {
@@ -156,7 +156,7 @@ function site({ now = Date.now }: { now?: () => number } = {}) {
   };
   const planOf = (id: string): FloorPlan => the(registry.get(id)?.floor, "a plan");
   const tableOf = (id: string, name: string): string => the(planOf(id).items.find((i) => i.name === name), `a table called ${name}`).id;
-  const readDay = (id: string, day = SOON) => readPlaceDay(places, id, day);
+  const readDay = (id: string, day = SOON) => readPlaceDay(places, id, day, null);
   /** The first hour a calendar without a plan is open, three days from now. */
   const firstHour = async (id: string) => {
     const from = Date.parse(SOON);
@@ -468,13 +468,18 @@ describe.skipIf(!enabled)("many at once", () => {
         i % 2 ? s.hold(b, time) : later.then(() => s.hold(b, time)),
         later.then(() => s.draw(id, tables("A", "B", "D", "E", "F"), owner)),
       ]);
-      return { id, deleted: deleted.ok };
+      return { id, owner, deleted: deleted.ok };
     });
     const [there, deleted] = [await s.dt.resources.get(), ends.filter((e) => e.deleted)];
-    expect(deleted.length).toBeGreaterThan(0);
     expect(there.filter((r) => deleted.some(({ id }) => r.id === id || r.parentId === id))).toEqual([]);
     for (const { id } of ends) expect(await s.under(id)).toEqual(s.planned(id));
     expect(there.filter((r) => r.parentId === null).map((r) => r.id).sort()).toEqual(s.registry.list().map((r) => r.id).sort());
+    // On a busy computer the delete can lose every round to a hold. Once the holds are given back it must work, whatever the race left.
+    for (const { id, owner } of ends.filter((e) => !e.deleted)) {
+      for (const table of await s.under(id)) for (const h of await s.dt.holds.get(table)) await s.dt.holds.release(h.id);
+      must(await s.calendars.delete(owner, id));
+    }
+    expect((await s.dt.resources.get()).filter((r) => ends.some(({ id }) => r.id === id || r.parentId === id))).toEqual([]);
   }, 20_000);
 });
 
@@ -922,7 +927,7 @@ describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
     const record = the(s.registry.get(id), "a calendar");
     const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
     const offered = async () => {
-      const { spans, turnoverMinutes } = await openTime(s.places, id, day.start, day.end);
+      const { spans, turnoverMinutes } = await openTime(s.places, id, day.start, day.end, null);
       return timesIn(spans, record, turnoverMinutes, day);
     };
     return { ...s, id, offered, all: offeredTimes({ ...record, turnoverMinutes: 20, fromDay: SOON, toDay: SOON }) };
@@ -962,7 +967,7 @@ describe.skipIf(!enabled)("a calendar with turnover and no plan", () => {
     const { id } = await s.create({ week: everyDay(["09:00", "17:00"]), slotMinutes: 60, bufferMinutes: 15 });
     const record = the(s.registry.get(id), "a calendar");
     const day = { start: at(SOON, "00:00", BERLIN), end: at(LATER, "00:00", BERLIN) };
-    const read = await openTime(s.places, id, day.start, day.end);
+    const read = await openTime(s.places, id, day.start, day.end, null);
     const times = timesIn(read.spans, record, read.turnoverMinutes, day);
     expect(times.map((t) => localTime(t.start, BERLIN))).toEqual(["09:00", "10:15", "11:30", "12:45", "14:00", "15:15"]);
     const booked = await Promise.all([...times].reverse().map((t) => s.book(id, t)));
@@ -1182,7 +1187,10 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     const { id, table, time, bookingId, mine, book, booking, bookedOn, readDay } = await setup();
     const a = table("A");
     expect(must(await listMyBookings(mine, ANNA))).toEqual([
-      { id: bookingId, calendarId: a, calendarName: "Place, A", timezone: BERLIN, start: time.start, end: time.end, started: false, source: "web", paid: null, example: false },
+      {
+        ...{ id: bookingId, calendarId: a, calendarName: "Place, A", timezone: BERLIN, start: time.start, end: time.end, started: false, source: "web", paid: null, example: false },
+        ...{ cancel: { kind: "always" }, canCancel: true, answers: [] },
+      },
     ]);
     const view = must(await getOwnedCalendar(booking, { id, owner: OWNER }));
     expect(view.bookings.map((b) => ({ on: b.resourceId, who: b.who?.name }))).toEqual([{ on: a, who: "Anna" }]);

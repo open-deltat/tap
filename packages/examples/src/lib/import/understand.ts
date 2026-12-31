@@ -1,13 +1,14 @@
 import { z } from "zod";
 import type { WeekHours } from "../../examples/builder/schedule";
 import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../floor-plan";
-import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
+import type { OwnCalendar } from "../formats/settings-file";
+import { MAX_CALENDARS_PER_OWNER, type CreateCalendarInput } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
 import { notPlaced } from "./audit";
 import { entryIdOf, keyOf, placesOf } from "./copy-bookings";
 import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
 import { MAX_PARTS, guessHours, guessSlotMinutes, guessSplit, shareOut, splitBy, together, type GuessedHours, type Part } from "./guess";
-import type { SourceReading } from "./read-source";
+import type { GuessedReading } from "./read-source";
 import { alsoTaken, sameName, tellRooms, type SharedCell } from "./rooms";
 import { LABEL_KINDS, Temporal, isPlace, leftOutBecause, nameOf, sayDay, sayWhen, type FreeEntry, type LabelKind, type Mention, type NotUsed, type OldRows, type Read, type SourceEntry, type Unsure } from "./source";
 import { placeEntries, type Span } from "./timeline";
@@ -51,17 +52,26 @@ export const ChoicesSchema = z.strictObject({
 });
 export type Choices = z.infer<typeof ChoicesSchema>;
 
+/** A calendar, or a table on its plan. `label` is what the old calendar calls it, `name` what people see here. */
+export interface PlannedPart {
+  readonly label: string | null;
+  readonly name: string;
+  readonly isTable: boolean;
+  readonly entries: readonly SourceEntry[];
+}
+export interface PlannedCalendar {
+  readonly input: Omit<CreateCalendarInput, "notOpenYet" | "floor"> & { readonly floor?: FloorPlanInput };
+  readonly parts: readonly PlannedPart[];
+  /** Where our own export says all about it. */
+  readonly own: OwnCalendar | null;
+}
+
 /** What is made when the owner says yes. */
 export interface Layout {
   readonly name: string;
   readonly zone: string;
-  readonly week: WeekHours;
-  readonly slotMinutes: number;
-  readonly capacity: number;
   readonly by: LabelKind | null;
-  readonly as: "calendars" | "tables";
-  /** One calendar or table each. `label` is what the old calendar calls it, `name` what people see here. */
-  readonly parts: readonly { readonly label: string | null; readonly name: string; readonly entries: readonly SourceEntry[] }[];
+  readonly calendars: readonly PlannedCalendar[];
   /** How many bookings that writes: a day off is one for each place. */
   readonly writes: number;
   /** The last day that repeating bookings are in it for. */
@@ -192,8 +202,24 @@ export function latestFor(entries: readonly SourceEntry[], most: number, zone: s
   return Temporal.PlainDate.compare(last, today) < 0 ? null : last.toString();
 }
 
-export interface Summary {
-  readonly kind: SourceReading["kind"];
+/** Of our own export: nothing in it is a guess, so there is nothing to put right. */
+export interface OwnSummary extends Pick<GuessedSummary, "name" | "zone" | "bookings" | "first" | "last" | "overlaps" | "unsure" | "over" | "free" | "until" | "oldRows"> {
+  readonly kind: "ours";
+  readonly calendars: readonly (Pick<OwnCalendar, "id" | "name" | "slotMinutes" | "capacity" | "bufferMinutes" | "price" | "takesMeetingRequests" | "rules"> & {
+    readonly zone: string;
+    readonly week: WeekHours;
+    /** On its plan, or 0 where it has none. */
+    readonly tables: number;
+    readonly bookings: number;
+    /** How many times it is closed for once. */
+    readonly closed: number;
+    readonly isInSearch: boolean;
+  })[];
+}
+export type Summary = GuessedSummary | OwnSummary;
+
+export interface GuessedSummary {
+  readonly kind: GuessedReading["kind"];
   readonly name: string;
   readonly zone: string;
   readonly zoneFrom: "you" | "file" | "this browser";
@@ -204,7 +230,7 @@ export interface Summary {
   /** The most bookings there ever are at the same time in one calendar. */
   readonly most: number;
   readonly by: LabelKind | null;
-  readonly as: Layout["as"];
+  readonly as: "calendars" | "tables";
   /** `label` is what the old calendar calls it. */
   readonly parts: readonly { readonly label: string | null; readonly name: string; readonly bookings: number }[];
   /** Every way to tell rooms apart that this file offers, and how many bookings don't say which one they are for. */
@@ -283,7 +309,7 @@ export interface About {
 
 const ahead = (entries: readonly SourceEntry[], now: number) => entries.filter((e) => e.end > now);
 
-export async function understand(reading: SourceReading, choices: Choices, about: About): Promise<Read<Understanding>> {
+export async function understand(reading: GuessedReading, choices: Choices, about: About): Promise<Read<Understanding>> {
   const isTable = reading.kind === "table";
   const zone = choices.zone ?? reading.zone ?? about.browserZone;
   const asks: Ask[] = [
@@ -338,9 +364,9 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const picked = (entry: SourceEntry): string | undefined => choices.roomFor?.[entryIdOf(entry)];
   const shared: Part[] = split ? await shareOut(split, capacity, { takenOn: () => [], givenBefore: picked }) : [{ name: "", entries }];
   const [name = FALLBACK_NAME] = publicNames([choices.name?.trim() || reading.name || FALLBACK_NAME], MAX_BOOKABLE_NAME_LENGTH);
-  const parts = shared.map((part, i) => ({ label: split ? part.name : null, name: names[i] ?? name, entries: ahead(part.entries, about.now) }));
+  const parts = shared.map((part, i): PlannedPart => ({ label: split ? part.name : null, name: names[i] ?? name, isTable: as === "tables", entries: ahead(part.entries, about.now) }));
 
-  const placed = await Promise.all(parts.map((p) => placeEntries(p.entries, { capacity, turnover: 0, taken: [], ...(split === null && { placesOf }) })));
+  const placed = await Promise.all(parts.map((p) => placeEntries(p.entries, { capacity, turnover: 0, taken: [], placesOf: placesOf(by) })));
   const writes = placed.reduce((n, p) => n + p.bookings.length, 0);
   if (writes > MAX_BOOKINGS) {
     return askUntil(writes, `That would make ${writes.toLocaleString("en")} bookings, because one that closes a day or takes several rooms counts for each place. ${most} is the most one account can bring over. Leave the whole days out, or lower how many fit at the same time.`);
@@ -356,8 +382,11 @@ export async function understand(reading: SourceReading, choices: Choices, about
   const roomless = parts.flatMap((p) => p.entries.filter((e) => nameless.has(e)).map((entry) => ({ entry, name: p.name, label: p.label ?? p.name })));
   const guessed = roomless.filter(({ entry, label }) => picked(entry) !== label).map(({ entry }) => keyOf(entry));
   const withoutPart = roomlessLines(roomless.map(({ entry, name: room, label }) => ({ ...takenBy(entry), id: entryIdOf(entry), goesTo: label, in: room })), zone);
-  const layout: Layout = { name, zone, week: hours.week, slotMinutes, capacity, by, as, parts, writes, until, guessed };
-  const summary: Summary = {
+  const shape = { timezone: zone, week: hours.week, slotMinutes, capacity };
+  const calendars: PlannedCalendar[] =
+    as === "tables" ? [{ input: { ...shape, name, floor: planOf(parts) }, parts, own: null }] : parts.map((part) => ({ input: { ...shape, name: part.name }, parts: [part], own: null }));
+  const layout: Layout = { name, zone, by, calendars, writes, until, guessed };
+  const summary: GuessedSummary = {
     kind: reading.kind,
     name,
     zone,
@@ -401,7 +430,7 @@ const TABLE_SIZE = 6;
 const GAP = 3;
 
 /** The tables in rows, to be put where they really stand in the plan editor afterwards. */
-export function planOf(parts: Layout["parts"]): FloorPlanInput {
+export function planOf(parts: readonly PlannedPart[]): FloorPlanInput {
   const perRow = Math.ceil(Math.sqrt(parts.length));
   const rows = Math.ceil(parts.length / perRow);
   const side = (n: number) => n * (TABLE_SIZE + GAP) + GAP;

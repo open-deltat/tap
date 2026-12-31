@@ -3,6 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { DEFAULT_RULES } from "@open-deltat/examples/lib/booking-rules";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
 
@@ -40,18 +43,37 @@ const record: BookableRecord = {
   week: {},
   requireLoginToBook: false,
   bookingMode: "request",
+  rules: DEFAULT_RULES,
   display: "appointments",
   listing: null,
+  floor: null,
+  partOf: null,
 };
 
-/** The day the picker has selected, from its accessible name. */
-const selectedDay = (html: string) => html.split("<button").find((b) => b.includes("data-selected-single=\"true\""));
-
-test("the page to ask for a meeting starts on the calendar's today and names the day it selects", async () => {
-  const { MeetingRequester } = await import("./booking/meeting-requester");
-  const html = renderToStaticMarkup(<MeetingRequester record={record} signInHref={null} contact={null} initialRequests={[]} />);
-  expect(html).toContain("Monday, November 15");
-  expect(selectedDay(html)).toContain("November 15th, 2027");
+test("the booking page marks the calendar's today, not the visitor's", async () => {
+  const { AppointmentsBooker } = await import("./booking/appointments-booker");
+  const nowhere = () => {};
+  const router = { back: nowhere, forward: nowhere, refresh: nowhere, push: nowhere, replace: nowhere, prefetch: nowhere };
+  const html = renderToStaticMarkup(
+    <AppRouterContext.Provider value={router}>
+      <SearchParamsContext.Provider value={new URLSearchParams()}>
+        <AppointmentsBooker
+          record={record}
+          prefill={{ name: "", email: "" }}
+          signedIn={false}
+          signInOn
+          isOwner={false}
+          contact={null}
+          initialRequests={[]}
+          paidByCard={false}
+          autoPayCard={null}
+          mailOn={false}
+        />
+      </SearchParamsContext.Provider>
+    </AppRouterContext.Provider>
+  );
+  const today = html.split("<button").find((b) => b.includes("Today, "));
+  expect(today).toContain("Monday, November 15th, 2027");
 });
 
 test("a booking stands in the month under its date where the calendar is", async () => {

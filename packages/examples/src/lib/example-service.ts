@@ -71,21 +71,23 @@ export function createExamples(deps: ExampleDeps): Examples {
     const byName = new Map(record.floor?.items.map((i) => [i.name, i.id]));
     const idsOf = (names: readonly string[]) => names.flatMap((name) => byName.get(name) ?? []);
 
-    const booked = bookings.flatMap(({ guest, tables, ...when }) => {
+    const booked = bookings.flatMap(({ guest, tables, answers = [], ...when }) => {
       const time = timeOn(record, when);
       const label = opaqueRef();
       const ids = tables ? idsOf(tables) : [record.id];
-      return time ? ids.map((resourceId) => ({ id: ulid(), resourceId, ...time, label, guest })) : [];
+      return time ? ids.map((resourceId) => ({ booking: { id: ulid(), resourceId, ...time, label }, guest, answers })) : [];
     });
-    await dt.bookings.create(booked.map(({ guest: _, ...booking }) => booking));
+    await dt.bookings.create(booked.map(({ booking }) => booking));
     await details.put(
-      ...booked.map(({ id, resourceId, guest }) => ({
+      ...booked.map(({ booking: { id, resourceId }, guest, answers }) => ({
         bookingId: id,
         calendarId: resourceId,
         account: guest === null ? owner : null,
         name: guest ?? "You",
         email: null,
         note: null,
+        answers,
+        cancel: record.rules.cancel,
         source: "web" as const,
         createdAt: now(),
       }))

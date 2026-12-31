@@ -3,7 +3,7 @@ import { rollOpenHours, saveAvailability } from "../owned-calendar-service";
 import { dateRangeInZone } from "../../examples/builder/schedule";
 import { NOW, OWNER, setupMeetings } from "./meeting-fixtures";
 
-// Open hours are written as concrete rules HORIZON_DAYS ahead, on a save. Nothing else wrote them, so
+// Open hours are written as concrete rules as far ahead as the calendar can be booked, on a save. Nothing else wrote them, so
 // a calendar nobody re-saved ran out of open hours two months later and took no more bookings.
 
 const DAY = 86_400_000;

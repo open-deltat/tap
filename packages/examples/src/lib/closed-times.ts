@@ -22,7 +22,7 @@ export interface ClosedTime extends Slot {
 const DAY_MS = 86_400_000;
 export const MAX_CLOSED_DAYS = 62;
 /** For each calendar, table or seat. Those that are over are deleted when the next one is added. */
-const MAX_CLOSED_TIMES = 200;
+export const MAX_CLOSED_TIMES = 200;
 
 export const CloseInput = z
   .strictObject({

@@ -20,6 +20,7 @@ import { kmBetween } from "../src/lib/geo-grid";
 import { noGuestNotes } from "../src/lib/guest-mail";
 import { KIND_NAMES, kindMatches } from "../src/lib/listings";
 import { createMyCalendars } from "../src/lib/my-calendars";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { openBookableRegistry, type BookableRegistry } from "../src/lib/public-bookables";
 import { sliceIntoSlots, slotReadStart } from "../src/lib/slots";
@@ -58,8 +59,8 @@ function site() {
   const dt = connect();
   const file = (name: string) => join(scratchDir, `${name}-${randomUUID()}.json`);
   const registry = openBookableRegistry(file("registry"));
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
-  const calendars = createMyCalendars({ ...booking, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
+  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), requests: openMeetingRequestStore(file("requests")), details: openBookingDetailsStore(file("details")), payments: noPayments, mail: noGuestNotes };
+  const calendars = createMyCalendars({ ...booking,bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }) });
   const allDay = [{ start: "00:00", end: "23:00" }];
   const create = async (name: string) =>
     must(await calendars.create(OWNER, { name, timezone: "Europe/Berlin", slotMinutes: 60, week: { 0: allDay, 1: allDay, 2: allDay, 3: allDay, 4: allDay, 5: allDay, 6: allDay } })).id;
@@ -105,13 +106,13 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const slot = await next();
     if (!slot) throw new Error("expected a free time");
     const held = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null, needsApproval: false });
     await releaseHold(booking, court, held.holdId);
     expect(await next()).toEqual(slot);
 
     const again = must(await holdSlot(booking, court, slot.start, slot.end, ANNA));
     must(await commitHold(booking, court, again.holdId, "Anna", null, ANNA));
-    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null });
+    expect(await next()).toEqual({ start: slot.end, end: slot.end + HOUR, spots: null, needsApproval: false });
   });
 
   test("of twenty people who found the same time, one gets it", async () => {
@@ -130,7 +131,7 @@ describe.skipIf(!enabled)("search over a live deltat", () => {
     const court = await create("Court");
     must(await calendars.setListing(OWNER, court, COURT));
     const now = Date.now();
-    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY)).spans, HOUR, now).map((s) => s.start);
+    const page = sliceIntoSlots((await openTime(booking, court, slotReadStart(now), now + 61 * DAY, null)).spans, HOUR, now).map((s) => s.start);
     const [hit] = (await search()).hits;
     expect(hit?.slots.map((s) => s.start)).toEqual(page.slice(0, hit?.slots.length));
     expect(new Date(page[0] ?? 0).getUTCMinutes()).toBe(0);

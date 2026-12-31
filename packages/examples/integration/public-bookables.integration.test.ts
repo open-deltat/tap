@@ -33,10 +33,11 @@ import {
   openTime,
   releaseHold,
   renameBookable,
-  type HoldDeps,
+  type LimitedHoldDeps,
 } from "../src/lib/bookable-service";
 import { timesIn } from "../src/lib/offered-times";
 import { slotReadStart } from "../src/lib/slots";
+import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { isOpaqueRef, openBookingDetailsStore, type BookingDetailsStore } from "../src/lib/booking-details";
@@ -59,7 +60,7 @@ const DAY_MS = 86_400_000;
 const scratchDir = enabled ? mkdtempSync(join(tmpdir(), "tap-public-it-")) : "";
 const newOpenHolds = () => openOpenHolds(join(scratchDir, `open-holds-${randomUUID()}.json`));
 
-type Deps = HoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
+type Deps = LimitedHoldDeps & { details: BookingDetailsStore; payments: typeof noPayments; mail: GuestNotes };
 
 const deps: Deps | null = enabled
   ? {
@@ -67,6 +68,7 @@ const deps: Deps | null = enabled
       payments: noPayments,
       details: openBookingDetailsStore(join(scratchDir, "details.json")),
       openHolds: newOpenHolds(),
+      requests: openMeetingRequestStore(join(scratchDir, "requests.json")),
       dt: new DeltaT({
         host: process.env.DELTAT_INTEGRATION_HOST ?? "127.0.0.1",
         port: Number(PORT_ENV),
@@ -122,14 +124,14 @@ async function legacyBookable(name: string) {
   return { id: resource.id, manageKey };
 }
 
-const listSlots = async (...asked: Parameters<typeof openTime>) => (await openTime(...asked)).spans;
+const listSlots = async (deps: Parameters<typeof openTime>[0], id: string, start: number, end: number) => (await openTime(deps, id, start, end, null)).spans;
 
 /** The first `count` free times that are still ahead of us, as the booking page shows them. */
 async function futureSlots(id: string, count: number) {
   const now = Date.now();
   const record = d().registry.get(id);
   if (!record) throw new Error("no such calendar");
-  const { spans, turnoverMinutes } = await openTime(d(), id, slotReadStart(now), now + 30 * DAY_MS);
+  const { spans, turnoverMinutes } = await openTime(d(), id, slotReadStart(now), now + 30 * DAY_MS, null);
   return timesIn(spans, record, turnoverMinutes, { start: now, end: now + 30 * DAY_MS }).slice(0, count);
 }
 

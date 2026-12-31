@@ -7,6 +7,9 @@ const mailto = (subject: string, body: string) =>
 
 export const EMAIL_HREF = `mailto:${SITE.email}`;
 
+/** For the page of a name, which shows what somebody else wrote. */
+export const reportMailto = (address: string) => mailto(`Report ${address}`, `The page: ${address}\nWhat is wrong with it:\n`);
+
 export const PILOT_MAILTO = mailto(
   "Δt founding pilot",
   "What the agent books:\nHow many calendars or resources:\nWhere the calendar lives today:\n"

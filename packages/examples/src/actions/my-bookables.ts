@@ -1,5 +1,6 @@
 "use server";
 
+import { z } from "zod";
 import { dtPublic } from "../lib/deltat";
 import { publicRegistry } from "../lib/public-registry";
 import { bookingDetails } from "../lib/booking-details-live";
@@ -7,8 +8,11 @@ import { cancelling } from "../lib/cancelling-live";
 import { OWNER_MAIL, type OwnerMail, type OwnerSetting } from "../lib/guest-mail";
 import { guestMail } from "../lib/guest-mail-live";
 import { meetings } from "../lib/meetings";
+import type { MyName } from "../lib/account-names";
+import { accountNames } from "../lib/names-live";
 import { payments } from "../lib/payments-live";
-import { isBookingMode, type BookableRecord } from "../lib/public-bookables";
+import { BOOKING_MODES } from "../lib/booking-rules";
+import type { BookableRecord } from "../lib/public-bookables";
 import * as owned from "../lib/owned-calendar-service";
 import type { AvailabilityInput, CalendarView } from "../lib/owned-calendar-service";
 import type { Outcome } from "../lib/bookable-service";
@@ -41,6 +45,7 @@ const FIELD: Record<keyof CreateCalendarInput, CreateField | null> = {
   slotMinutes: "slot_minutes",
   week: "weekly_hours",
   takesMeetingRequests: "takes_meeting_requests",
+  rules: "booking_rules",
   capacity: "capacity",
   bufferMinutes: "buffer_minutes",
   price: "price",
@@ -105,24 +110,20 @@ export async function saveCalendarAvailability(
   return owned.saveAvailability(deps, { id, owner: o, ...input });
 }
 
-/** Toggle whether a visitor must be signed in to book (reading the schedule stays public). */
-export async function setRequireLoginToBook(
-  id: string,
-  required: boolean
-): Promise<Outcome<BookableRecord>> {
-  const o = await owner();
-  if (!o) return { ok: false, error: "Sign in to change this." };
-  const updated = publicRegistry.updateOwned(id, o, { requireLoginToBook: required });
-  if (!updated) return { ok: false, error: "You do not own this calendar." };
-  return { ok: true, value: updated };
-}
+const Rules = z.object({ mode: z.enum(BOOKING_MODES).optional(), requireLoginToBook: z.boolean().optional(), change: z.unknown() });
 
-/** Book directly (instant) or have every meeting approved first (request). */
-export async function setBookingMode(id: string, mode: string): Promise<Outcome<BookableRecord>> {
-  if (!isBookingMode(mode)) return { ok: false, error: "Unknown booking mode." };
+/**
+ * Change how people book: who has to sign in, whether the owner approves it, and the booking rules.
+ * What is left out stays as it is. `change` is a BookingRulesInput, checked where it is applied.
+ * Reading the schedule stays public.
+ */
+export async function saveBookingRules(id: string, input: z.input<typeof Rules>): Promise<Outcome<BookableRecord>> {
+  const parsed = Rules.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Those rules cannot be read. Load the page again." };
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
-  return owned.setOwnedBookingMode(deps, { id, owner: o, mode });
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return owned.setOwnedBookingRules(deps, { id, owner: o, ...parsed.data });
 }
 
 /** Close the calendar or some of its tables for once; bookings already made stay (closed-times.ts). */
@@ -173,6 +174,22 @@ export async function removeCalendarFromSearch(id: string): Promise<Outcome<Book
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change this." };
   return owned.setOwnedCalendarListing(deps, { id, owner: o, listing: null });
+}
+
+/** Put the calendar on the page of its owner's short name, or take it off again. */
+export async function showUnderName(id: string, shown: boolean): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return accountNames.show(o, id, shown);
+}
+
+/** Take a short name for the signed-in account, or another one in place of the one it has. */
+export async function takeName(name: string): Promise<Outcome<MyName>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to choose a name." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of tries. Try again in a while." };
+  return accountNames.take(o, name);
 }
 
 export async function renameCalendar(id: string, name: string): Promise<Outcome<BookableRecord>> {

@@ -1,3 +1,5 @@
+import { StoredAnswers, type Answer } from "./booking-questions";
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 import { listFile } from "./move-files";
 import { sharedRows } from "./shared-rows";
 
@@ -49,9 +51,22 @@ export interface MeetingRequest {
   readonly start: number;
   readonly end: number;
   readonly note: string | null;
+  /** What they answered to the owner's questions. Kept until the owner has answered: then they are with the booking, or of no use. */
+  readonly answers?: readonly Answer[];
+  /** Until when the booking could be cancelled, as it was shown when they asked. Absent is until it starts. */
+  readonly cancel?: CancelRule;
   readonly createdAt: number;
   readonly decision: RequestDecision;
 }
+
+/** The stored decision, except that a request still pending when its time has come is expired. */
+export function effectiveStatus(request: MeetingRequest, now: number): RequestStatus | "expired" {
+  return request.decision.status === "pending" && request.start <= now ? "expired" : request.decision.status;
+}
+
+/** What this person asked for and has no answer to yet, on any calendar. */
+export const waitingRequests = (store: Pick<MeetingRequestStore, "listForRequester">, requester: string, now: number): MeetingRequest[] =>
+  store.listForRequester(requester).filter((r) => effectiveStatus(r, now) === "pending");
 
 export interface NewMeetingRequest {
   calendarId: string;
@@ -60,6 +75,8 @@ export interface NewMeetingRequest {
   start: number;
   end: number;
   note: string | null;
+  answers?: readonly Answer[];
+  cancel?: CancelRule;
 }
 
 export interface MeetingRequestStore {
@@ -69,6 +86,8 @@ export interface MeetingRequestStore {
   listForCalendar(calendarId: string): MeetingRequest[];
   /** Every request a principal made, newest first. */
   listForRequester(requester: string): MeetingRequest[];
+  /** What the person tells the owner now, for a request that is still pending: it replaces all they told before. */
+  retell(id: string, told: Pick<MeetingRequest, "contact" | "note" | "answers" | "cancel">): MeetingRequest | undefined;
   /**
    * Record a decision on a request that is still pending. Returns the updated request, or undefined
    * when there is no such request or it was already decided: a decision is made once.
@@ -78,6 +97,8 @@ export interface MeetingRequestStore {
   bookingCancelled(bookingId: string): void;
   /** Remove every request on a calendar, whatever became of it. */
   forgetCalendar(calendarId: string): void;
+  /** Delete every request with this email (case-insensitive), whatever became of it. Returns how many. */
+  erase(email: string): number;
   count(): number;
 }
 
@@ -142,10 +163,16 @@ export function openMeetingRequestStore(
   const canonicalRequester = opts?.canonicalRequester ?? ((id) => id);
   // A request that fails its shape check is dropped rather than trusted, as in the registry. Its
   // requester is read as the one id that person has now, as the registry reads owners.
-  const shared = sharedRows(
+  const shared = sharedRows<MeetingRequest>(
     path,
     meetingRequestsFile,
-    (rows) => new Map(rows.map(([, row]) => row).filter(isMeetingRequest).map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester) }]))
+    (rows) =>
+      new Map(
+        rows
+          .map(([, row]) => row)
+          .filter(isMeetingRequest)
+          .map((r) => [r.id, { ...r, requester: canonicalRequester(r.requester), answers: StoredAnswers.parse(r.answers), cancel: StoredCancelRule.safeParse(r.cancel).data }])
+      )
   );
   const all = () => [...shared.now().values()];
   const save = (request: MeetingRequest): MeetingRequest => {
@@ -178,9 +205,17 @@ export function openMeetingRequestStore(
       return all().filter((r) => r.requester === requester).sort(newestFirst);
     },
 
+    retell(id, told) {
+      const request = shared.now().get(id);
+      return request?.decision.status === "pending" ? save({ ...request, ...told }) : undefined;
+    },
+
     decide(id, decision) {
       const request = shared.now().get(id);
-      return request?.decision.status === "pending" ? save({ ...request, decision }) : undefined;
+      if (request?.decision.status !== "pending") return undefined;
+      // An unconfirmed one may have booked without a row that says whose it is, so the owner needs them.
+      const answers = decision.status === "unconfirmed" ? request.answers : [];
+      return save({ ...request, answers, decision });
     },
 
     bookingCancelled(bookingId) {
@@ -190,6 +225,12 @@ export function openMeetingRequestStore(
 
     forgetCalendar(calendarId) {
       shared.change([], all().filter((r) => r.calendarId === calendarId).map((r) => r.id));
+    },
+
+    erase(email) {
+      const theirs = all().filter((r) => r.contact.email?.trim().toLowerCase() === email.trim().toLowerCase());
+      shared.change([], theirs.map((r) => r.id));
+      return theirs.length;
     },
 
     count() {

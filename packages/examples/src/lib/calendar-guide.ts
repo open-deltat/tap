@@ -1,7 +1,8 @@
-import { HORIZON_DAYS, ALLOWED_SLOT_MINUTES } from "./bookable-service";
+import { ALLOWED_SLOT_MINUTES } from "./bookable-service";
+import { MAX_QUESTIONS } from "./booking-questions";
+import { CEILINGS, DEFAULT_RULES, rulesInWords } from "./booking-rules";
 import { MAX_BUFFER_MINUTES, MAX_CAPACITY, MAX_CALENDARS_PER_OWNER } from "./my-calendars";
 import { DISPLAY_NAMES, DISPLAYS, NOT_YET } from "./calendar-displays";
-import { MAX_TOGETHER } from "./floor-plan";
 import { restaurantPlan, screenPlan } from "./example-plans";
 import type { ExampleId } from "../examples/config";
 import type { DaySchedule } from "../actions/schedule-window";
@@ -108,7 +109,7 @@ function restaurantGuide(): ExampleGuide {
         floor_plan: restaurantPlan(),
       }),
     ],
-    cannot_yet: `A party books up to ${MAX_TOGETHER} tables or stools together, never more than a quarter of the place, and picks them itself: which tables go well together cannot be set.`,
+    cannot_yet: `A party books up to ${CEILINGS.together} tables or stools together, by default never more than a quarter of the place (booking_rules.mostTogether), and picks them itself: which tables go well together cannot be set.`,
   };
 }
 
@@ -325,12 +326,25 @@ export function calendarGuide() {
       "The examples on delt.at also use calendars under calendars (a studio above its classes). The MCP cannot build that yet; each example below says what it builds instead.",
     ],
     turnover: `buffer_minutes keeps time free after each booking, for cleaning, resetting a table or charging (0 to ${MAX_BUFFER_MINUTES} minutes).`,
-    hours_and_time_zones: `weekly_hours are in the calendar's own time zone, an IANA name; use the business's own (the steps below use ${ZONE}). They are written for the next ${HORIZON_DAYS} days. Without weekly_hours a calendar is open Monday to Friday, 09:00 to 17:00. The slot length is ${ALLOWED_SLOT_MINUTES.join(", ")} minutes; the booking link offers slots of that length inside the opening hours.`,
+    hours_and_time_zones: `weekly_hours are in the calendar's own time zone, an IANA name; use the business's own (the steps below use ${ZONE}). Without weekly_hours a calendar is open Monday to Friday, 09:00 to 17:00. The slot length is ${ALLOWED_SLOT_MINUTES.join(", ")} minutes; the booking link offers slots of that length inside the opening hours.`,
     who_can_book: [
       "takes_meeting_requests false (the default): anyone can book a free slot directly on the booking link; they must be signed in unless the owner turns that off on the dashboard.",
       "takes_meeting_requests true: people ask (request_meeting, or on the booking link) and nothing is booked until the owner approves with approve_meeting_request.",
+      'takes_meeting_requests "when_soon": the owner approves only what starts within booking_rules.askWithinHours, and everything later is booked directly.',
       "A booking pass (create_booking_pass) lets one specific agent book directly inside a window, even on a calendar that takes requests.",
     ],
+    booking_rules: {
+      about: `Set with create_calendar or update_calendar, each calendar its own. Without any: ${rulesInWords({ rules: DEFAULT_RULES, hasPlan: false }).join(" ")} An email is optional and nothing else is asked.`,
+      when_to_set: [
+        "bookingsPerPerson when regulars would take everything. It counts accounts, so people have to sign in.",
+        "bookingsPerDay and bookingsPerWeek when the person can only do so many, however many hours are open.",
+        "noticeMinutes when nobody can turn up unprepared, and ahead for how far people may plan.",
+        "cancel when a late cancellation hurts. Whoever books sees it first, and a booking keeps the rule it was made under.",
+        `questions for what the person has to know from a guest, up to ${MAX_QUESTIONS}. Ask for as little as possible, and never for a password, a card number or an identity number.`,
+      ],
+      who_they_bind: "Everybody but the calendar's own owner. A booking pass goes past the approval, the notice and the limits, because handing it out is the owner's yes; its holder still answers the questions.",
+      an_email: "A typed address is not checked. Only the address of somebody who signed in is known to be theirs.",
+    },
     separation:
       "Every calendar belongs to the signed-in account that created it. Nobody else sees it in list_my_calendars, and nobody else can change it, read its meeting requests or mint passes for it. Other people reach it only through what the owner hands out: the booking link or calendar id (which show free times and let people book or ask, as takes_meeting_requests says) and booking passes. The booking link shows free times only, never other people's bookings.",
     company: {
@@ -349,7 +363,7 @@ export function calendarGuide() {
       not_yet: NOT_YET,
     },
     changing_and_undoing:
-      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. close_for_once closes a day, some hours or a table without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
+      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price, booking rules or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. close_for_once closes a day, some hours or a table without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
     limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };

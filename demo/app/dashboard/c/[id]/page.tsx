@@ -6,11 +6,14 @@ import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { myImports } from "@open-deltat/examples/actions/my-imports";
 import { mySellerState } from "@open-deltat/examples/actions/payments";
+import { whyNobodyCanBook } from "@open-deltat/examples/lib/booking-rules";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
+import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
+import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
-import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import { SITE } from "@/lib/seo";
 import { CalendarReady } from "@/components/dashboard/calendar-ready";
 import { CardPayments } from "@/components/dashboard/card-payments";
@@ -22,11 +25,12 @@ import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
 import { liveBookings } from "@/components/dashboard/live-booking";
 import { LiveSchedule } from "@/components/dashboard/live-schedule";
 import { ShareLinks } from "@/components/dashboard/share-links";
-import { BookingAccess } from "@/components/dashboard/booking-access";
-import { BookingMode } from "@/components/dashboard/booking-mode";
+import { BookingRulesForm } from "@/components/dashboard/booking-rules-form";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
+import { UnderNameChoice } from "@/components/names/under-name-choice";
 import { AmbientBackground } from "@/components/ambient-background";
+import { TakeOut } from "@/components/export/take-out";
 import { OldCalendar } from "@/components/import/old-calendar";
 import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calendar-admin";
 import { ExampleInSearch } from "@/components/example/example-in-search";
@@ -47,18 +51,22 @@ export default async function ManageCalendarPage({
   const time = Date.parse(String(at));
   const result = await getCalendar(id);
   if (!result.ok) notFound();
-  const { record, holds, closed } = result.value;
+  const { record, turnoverMinutes, holds, closed } = result.value;
+  const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, Date.now());
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
-  const showRequests = record.bookingMode === "request" || requests.length > 0;
+  const showRequests = record.bookingMode !== "instant" || requests.length > 0;
   // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
   const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) ? tab : null;
+  const [person, own] = [await getSessionPrincipal(), ownName()];
+  /** Where the owner's calendars are together, when they have such an address. */
+  const address = (own?.kind === "open" ? own.address : person && accountNames.mine(person.principalId)?.address)?.split("://")[1];
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -89,11 +97,11 @@ export default async function ManageCalendarPage({
               </Link>
             </Button>
           ) : justMade === undefined ? (
-            <ShareLinks path={`/b/${id}`} />
+            <ShareLinks path={own ? `${guestsComeTo() ?? ""}/b/${id}` : `/b/${id}`} />
           ) : (
             <CalendarReady
               name={record.name}
-              url={`${publicBaseUrl ?? SITE.url}/b/${id}`}
+              url={`${guestsComeTo() ?? SITE.url}/b/${id}`}
               asksFirst={record.bookingMode === "request"}
               next={
                 record.floor
@@ -107,8 +115,11 @@ export default async function ManageCalendarPage({
 
       {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
 
+      {/* Above the tabs, because the rules are under one of them and the hours under another. */}
+      {nobodyCanBook ? <p className="max-w-xl text-sm text-pretty text-destructive">{nobodyCanBook}</p> : null}
+
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" ? "requests" : "bookings")}>
+      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings")}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -180,14 +191,11 @@ export default async function ManageCalendarPage({
           />
         </TabsContent>
 
-        <TabsContent value="settings" className="flex flex-col gap-6 pt-2">
-          <div className="flex flex-col gap-2">
-            <h3 className="text-sm font-medium">How visitors book</h3>
-            <BookingMode id={id} initial={record.bookingMode} />
-          </div>
-          <div className="flex flex-col gap-2 border-t pt-6">
-            <h3 className="text-sm font-medium">Who can book</h3>
-            <BookingAccess id={id} initial={record.requireLoginToBook} paid={(record.priceCents ?? 0) > 0} />
+        {/* Kept like the plan, so that half-written questions are not lost. */}
+        <TabsContent value="settings" forceMount className="flex flex-col gap-6 pt-2 data-[state=inactive]:hidden">
+          <div className="flex flex-col gap-5">
+            <h2 className="text-lg font-semibold tracking-tight">Booking rules</h2>
+            <BookingRulesForm record={record} turnoverMinutes={turnoverMinutes} />
           </div>
           {record.example ? (
             <div id="search" className="flex scroll-mt-20 flex-col gap-3 border-t pt-6">
@@ -200,6 +208,12 @@ export default async function ManageCalendarPage({
               <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} open={!record.notOpenYet} />
             </div>
           )}
+          {address && !record.example ? (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Your short address</h3>
+              <UnderNameChoice id={id} initial={record.underName} inSearch={record.listing !== null} address={address} />
+            </div>
+          ) : null}
           {record.example ? (
             price === null ? null : (
               <div id="payments" className="flex scroll-mt-20 flex-col gap-2 border-t pt-6">
@@ -212,7 +226,7 @@ export default async function ManageCalendarPage({
           ) : seller === "unavailable" ? null : (
             <div className="flex flex-col gap-2 border-t pt-6">
               <h3 className="text-sm font-medium">Card payments (test mode, no real money)</h3>
-              <CardPayments calendarId={id} state={seller} price={price} asksFirst={record.bookingMode === "request"} />
+              <CardPayments calendarId={id} state={seller} price={price} mode={record.bookingMode} />
             </div>
           )}
           {cameFrom?.open ? (
@@ -230,14 +244,20 @@ export default async function ManageCalendarPage({
               <RemoveExample />
             </div>
           ) : (
-            <div className="flex flex-col gap-2 border-t pt-6">
-              <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
-              <p className="text-muted-foreground text-xs">
-                Removes the calendar and every booking on it. This cannot be undone.
-                {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
-              </p>
-              <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
-            </div>
+            <>
+              <div className="flex flex-col gap-2 border-t pt-6">
+                <h3 className="text-sm font-medium">Take this calendar with you</h3>
+                <TakeOut calendarId={id}>Download this calendar</TakeOut>
+              </div>
+              <div className="flex flex-col gap-2 border-t pt-6">
+                <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>
+                <p className="text-muted-foreground text-xs">
+                  Removes the calendar and every booking on it. This cannot be undone.
+                  {seller === "ready" ? " Whoever paid for a time still ahead gets the money back." : null}
+                </p>
+                <DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />
+              </div>
+            </>
           )}
         </TabsContent>
       </Tabs>

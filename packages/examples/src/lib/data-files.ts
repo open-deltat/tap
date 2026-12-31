@@ -34,9 +34,11 @@ const MOVED: Readonly<Record<string, { readonly usual: string; readonly file: St
 const FILES = {
   IDENTITY_LINKS_PATH: "./data/identity-links.json",
   LISTING_KEY_PATH: "./data/listing-key.json",
+  OFFLINE_NAMES_PATH: "./data/names-offline.json",
   SAVED_CARDS_PATH: "./data/saved-cards.json",
   SELLER_ACCOUNTS_PATH: "./data/seller-accounts.json",
   SIGN_IN_KEYS_PATH: "./data/sign-in-keys.json",
+  TAKEN_NAMES_PATH: "./data/names.json",
 } as const;
 
 /** Every setting that says where one of these is. */

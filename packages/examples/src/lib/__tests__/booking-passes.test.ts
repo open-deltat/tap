@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { openBookingPassStore } from "../booking-passes";
 import { MAX_LIVE_HOLDS_PER_PASS, PASS_NOT_VALID } from "../booking-pass-service";
-import { HOLD_TTL_MS, HORIZON_DAYS } from "../bookable-service";
+import { HOLD_TTL_MS } from "../bookable-service";
 import { putOnDisk, textOnDisk } from "./database-fixtures";
 import { BEN, MIN, NOW, OWNER, T, tmpPath } from "./meeting-fixtures";
 import { GUEST, STRANGER, setupPasses as setup } from "./pass-fixtures";
@@ -50,7 +50,7 @@ describe("minting a pass", () => {
       { from: T, to: T },
       { from: T, to: T - MIN },
       { from: NOW - 2 * DAY, to: NOW - DAY },
-      { from: T, to: NOW + (HORIZON_DAYS + 1) * DAY },
+      { from: T, to: NOW + 61 * DAY }, // the calendar can be booked 60 days ahead
       { uses: 0 },
       { uses: 11 },
       { uses: 1.5 },

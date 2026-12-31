@@ -20,6 +20,36 @@ Calendars are made by telling an assistant; the website has no form for it. Here
 
 Done trying? This removes the site and everything in it: `docker compose down`, then delete the `tap` folder (on Linux with `sudo`, because Docker owns the data files).
 
+## Take bookings without a domain
+
+**delt.at does not give out names yet.** Until it does, use a domain of your own, as described under "Put it on a server". What follows is how it will work.
+
+Your site can have a short name at delt.at, such as `club`. People then book at `https://club.delt.at`, and your computer needs no domain, no certificate and no open port. It can stand at home.
+
+```bash
+./setup.sh --address https://club.delt.at --name "Tennis Club" --email you@example.org
+```
+
+A site you already have gets a name, or another one, with `./name.sh club`. The command prints the address people open. While short addresses are being set up that is `https://delt.at/at/club`.
+
+**The name is lent to you, not yours.** We can take it back, and at once if it is used to harm people. If you need an address that is yours, use a domain of your own, as described below.
+
+How it works:
+
+- **Your server calls us** and stays on the line. We show the booking page and ask your server what is free. Holds and bookings are made and kept on your server only; we keep no copy.
+- **When your computer is off**, or has no internet, the page says that you cannot be reached, and nobody can book. It connects again by itself.
+- **Guests sign in at delt.at.** Your server learns the name they type, their email if they type one, and an id that we make for your server alone. The limits of your calendars apply to them as to everybody else.
+- **You open your own site** at `http://localhost:3000` on that computer. From another one: `ssh -L 3000:localhost:3000 you@your-server`, then the same address.
+- **The page lists the calendars you put in search**, and any other you choose under its settings. The rest open for whoever has their link, which the dashboard shows.
+
+What does not work through a name: calendars that take payment by card, and calendars where you confirm each request. The page tells guests to ask you directly. Guests get no email from it either.
+
+**Changing the name.** `./name.sh other-name` takes the new one first. Only when that worked is the old one given up: it stops working at once and leads nowhere. Nobody else gets it for 90 days, and in that time you can take it back. You can leave three names behind in 90 days. A server that has not called us for a year loses its name.
+
+**Your bookings are not touched** when a name changes or goes offline. They stay on your server, and you see and cancel them there. But a guest can no longer look at or cancel theirs at the old address. They have to ask you, so tell those who have a booking.
+
+The name belongs to a key in `data/site/listing-key.json`, which is in every backup. Without it nobody, not even you, can use the name again before the year is over. Run the site in one place only: a second copy with the same key is turned away while the first is connected.
+
 ## Put it on a server
 
 1. **A server.** Any Linux computer that is always on, with at least 2 GB of memory. Building the site needs that much, running it far less; with 1 GB the build is cut off. About 5 GB of the disk is in use after the setup, and updates and backups add to it. Install Git and [Docker Engine](https://docs.docker.com/engine/install/), which brings `docker compose`. One computer runs one site.
@@ -42,6 +72,8 @@ If the browser warns about the certificate, the name does not point at the serve
 ## Set up your calendars
 
 You make them by telling an assistant. Any assistant that speaks MCP can do it, in the cloud too: add `https://book.example.org/mcp` as a connector, sign in, and say what you have. "Two tennis courts, open every day from 8 to 22, one hour each, 24 euros" is enough. The dashboard then shows your calendars, and there you change their hours and see who booked.
+
+How many times one person can book, how far ahead, until when they can cancel and what they have to tell you: that is up to you, for each calendar. See [booking rules](/docs/booking-rules).
 
 Only owners make calendars. Everybody else who makes an account can book. For a second owner, or for somebody who forgot their password, make a link and send it to them yourself, because the site does not email such links:
 
@@ -119,6 +151,7 @@ The move to the database leaves the old files in `data/site/before-sqlite`. They
 ## When something is wrong
 
 - **What does it say?** `docker compose logs --tail 50 site`, and the same with `deltat` or `https`.
+- **Nobody can open your delt.at address.** The dashboard says whether the site is connected, and why not. So does `docker compose logs site | grep name:`.
 - **The disk is full.** The pages still open, and new bookings and accounts are refused. Nothing that was confirmed is lost. Make room (`docker system prune` removes old builds, and look in `backups`), and it goes on by itself.
 - **It does not start and names a file it cannot read.** It stops on purpose, because starting would overwrite that file with an empty one. Restore a backup. If you have just gone back to an older version, see [above](#going-back-to-an-older-version).
 - **It does not start and says that something in `NETWORK_SERVERS` is not an address.** Correct it in `.env`, then `docker compose up -d`.

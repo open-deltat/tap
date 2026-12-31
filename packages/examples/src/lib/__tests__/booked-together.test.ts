@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { commitHold, releaseHold } from "../bookable-service";
-import { mostHeldAt } from "../floor-plan";
+import { DEFAULT_RULES } from "../booking-rules";
+import { mostTogetherAt } from "../floor-plan";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, getOwnedCalendar } from "../owned-calendar-service";
 import { ANNA, BEN, MIN, T } from "./meeting-fixtures";
@@ -14,8 +15,8 @@ const THREE = ["seat1", "seat2", "seat3"];
 /** The cinema of the fixtures, with nobody taking cards. */
 function free() {
   const f = setupPurchases();
-  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail };
-  const mine = { ...deps, meetings: f.service, notify: async (n: (typeof f.notices)[number]) => void f.notices.push(n), now: () => f.clock.now };
+  const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments: f.payments, cancelling: f.cancelling, mail: f.mail, now: f.now };
+  const mine = { ...deps, meetings: f.service, notify: async (n: (typeof f.notices)[number]) => void f.notices.push(n) };
   const hold = (ids: readonly string[], account: string | null = ANNA, at = T) => f.holdSeats(f.payments, ids, account, at);
   const book = async (ids: readonly string[], account = ANNA) => {
     const held = await hold(ids, account);
@@ -36,12 +37,26 @@ describe("holding several at once", () => {
 
   test("nobody holds more than a quarter of a place, not with two holds either", async () => {
     const f = free();
-    expect(await f.hold(["seat1", "seat2", "seat3", "seat4"])).toMatchObject({ ok: false, error: expect.stringContaining("can hold 3") });
+    expect(await f.hold(["seat1", "seat2", "seat3", "seat4"])).toMatchObject({ ok: false, error: expect.stringContaining("can have 3 here") });
     expect((await f.hold(["seat1", "seat2"])).ok).toBe(true);
     expect((await f.hold(["seat3", "seat4"])).ok).toBe(false);
     expect((await f.hold(["seat3"])).ok).toBe(true);
     expect(f.state.placed).toHaveLength(3);
-    expect([1, 4, 11, 12, 20, 40, 300].map(mostHeldAt)).toEqual([2, 2, 2, 3, 5, 10, 10]);
+    const most = (tables: number, mostTogether: number | null = null) =>
+      mostTogetherAt({ rules: { ...DEFAULT_RULES, mostTogether }, floor: { items: Array.from({ length: tables }) } });
+    expect([1, 4, 11, 12, 20, 40, 300].map((tables) => most(tables))).toEqual([2, 2, 2, 3, 5, 10, 10]);
+    expect(most(300, 1)).toBe(1);
+    expect(most(12, 8)).toBe(8);
+  });
+
+  test("the owner says how many instead, and each plan has its own number", async () => {
+    const f = free();
+    f.registry.updateOwned("cinema", BEN, { rules: { ...DEFAULT_RULES, mostTogether: 1 } });
+    expect(await f.hold(["seat1", "seat2"])).toMatchObject({ ok: false, error: expect.stringContaining("have 1 here") });
+    expect((await f.hold(["seat1"])).ok).toBe(true);
+    f.registry.updateOwned("cinema", BEN, { rules: { ...DEFAULT_RULES, mostTogether: 5 } });
+    expect((await f.hold(["seat2", "seat3", "seat4", "seat5"])).ok).toBe(true);
+    expect((await f.hold(["seat6"], BEN)).ok).toBe(true);
   });
 
   test("nor has more than a quarter of it at one time once they are booked, and another time is another evening", async () => {
@@ -201,7 +216,7 @@ describe("paid together", () => {
     const { payments } = f.server();
     const held = await f.holdSeats(payments, ["seat11", "seat1"]);
     if (!held.ok) throw new Error(held.error);
-    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, details: f.details, payments, mail: f.mail };
+    const deps = { dt: f.dt, registry: f.registry, openHolds: f.openHolds, requests: f.requests, details: f.details, payments, mail: f.mail, now: f.now };
     expect(await commitHold(deps, "seat11", held.value.holdId, "Anna", null, ANNA)).toMatchObject({ ok: false, error: expect.stringContaining("paid by card") });
   });
 

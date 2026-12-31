@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../example-business";
 import { MAX_EXAMPLES, createExamples } from "../example-service";
 import { isHiddenFrom } from "../bookable-service";
@@ -9,6 +8,7 @@ import { exceptExamples, type OwnerNotice } from "../notify";
 import { listOwnerBookings } from "../owner-bookings";
 import { setOwnedCalendarListing } from "../owned-calendar-service";
 import { resourceIdsOf, type BookableRecord } from "../public-bookables";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, tmpPath } from "./meeting-fixtures";
 import { setupPasses } from "./pass-fixtures";
 import { setupPurchases } from "./purchase-fixtures";
@@ -58,8 +58,8 @@ describe("one example for each person", () => {
     }
     const asking = records.find((r) => r.bookingMode === "request");
     const window = { calendarId: asking?.id ?? "", start: clock.now, end: clock.now + DAY };
-    expect((await service.freeTimes({ ...window, viewer: BEN })).ok).toBe(false);
-    expect((await service.freeTimes({ ...window, viewer: ANNA })).ok).toBe(true);
+    expect((await service.freeTimes({ ...window, account: BEN })).ok).toBe(false);
+    expect((await service.freeTimes({ ...window, account: ANNA })).ok).toBe(true);
   });
 
   test("nobody else is let onto it with a booking pass", async () => {
@@ -155,6 +155,19 @@ describe("it stays out of everything real", () => {
   });
 });
 
+test("the class asks its guests something, shows what they answered, and lets them cancel until the day before", async () => {
+  const { opened, details } = setup();
+  const { records } = await opened();
+  const asking = records.filter((r) => r.rules.questions.length > 0);
+  expect(asking.map((r) => [r.name, r.rules.cancel])).toEqual([["Pasta class", { kind: "until", hours: 24 }]]);
+  const [question] = asking[0]?.rules.questions ?? [];
+  const rows = await details.forCalendars(asking.map((r) => r.id));
+  const answered = rows.filter((r) => (r.answers ?? []).length > 0);
+  expect(answered.length).toBeGreaterThan(7);
+  expect(answered.length).toBeLessThan(rows.length);
+  expect(new Set(answered.flatMap((r) => (r.answers ?? []).map((a) => a.question)))).toEqual(new Set([question?.label]));
+});
+
 describe("it goes without a trace", () => {
   test("removed at once with everything on it, and can be opened again", async () => {
     const { examples, opened, trace, details, state, paths } = setup();
@@ -165,7 +178,7 @@ describe("it goes without a trace", () => {
     expect(trace()).toEqual(before);
     expect(await details.forCalendars(ids)).toEqual([]);
     expect(ids.filter((id) => state.resources.has(id))).toEqual([]);
-    const left = Object.values(paths).map((path) => readFileSync(path, "utf-8")).join();
+    const left = Object.values(paths).map(textOnDisk).join();
     expect(ids.filter((id) => left.includes(id))).toEqual([]);
     expect((await examples.open(ANNA, BERLIN)).ok).toBe(true);
   });

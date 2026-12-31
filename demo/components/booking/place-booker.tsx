@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { CalendarCheck, Globe, Loader2, Minus, Plus, TriangleAlert } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
-import { largestParty, mostHeldAt, tablesFor, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { CEILINGS, askedOf } from "@open-deltat/examples/lib/booking-rules";
+import { largestParty, mostTogetherAt, tablesFor, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
@@ -18,7 +19,7 @@ import { formatPrice } from "./price";
 import { HoldForm } from "./hold-form";
 import { BookedNext, type Confirmed } from "./booked-next";
 import { useHold } from "./use-hold";
-import { dayKeyIn, noFreeTimesMessage, openingDay, pickerDateOf, slotsByDay, type DayKey } from "./open-days";
+import { dayKeyIn, noFreeTimesMessage, openDays, openingDay, pickerDateOf, type DayKey, type OpenDays } from "./open-days";
 import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
 /** How old the colours may get while somebody is looking. Holding asks deltat again either way. */
@@ -34,8 +35,10 @@ export function PlaceBooker({
   paidIds,
   prefill,
   signedIn,
+  isOwner,
   autoPayCard,
   mailOn,
+  under,
 }: {
   place: Place;
   /** The table or seat the link was for. */
@@ -44,8 +47,12 @@ export function PlaceBooker({
   paidIds: readonly string[];
   prefill: Prefill;
   signedIn: boolean;
+  /** The rules do not bind the owner on their own plan. */
+  isOwner: boolean;
   autoPayCard: string | null;
   mailOn: boolean;
+  /** The short name whose page this is on. */
+  under?: string;
 }) {
   const { floor, timezone: tz } = place;
   const params = useSearchParams();
@@ -53,7 +60,7 @@ export function PlaceBooker({
   const [askedAt] = useState(() => Number(params.get("at")) || null);
   const askedDay = params.get("day");
 
-  const [open, setOpen] = useState<{ byDay: ReadonlyMap<DayKey, Slot[]>; horizonDays: number } | null>(null);
+  const [open, setOpen] = useState<(OpenDays & { readonly readAt: number }) | null>(null);
   const [failed, setFailed] = useState(false);
   const [day, setDay] = useState<DayKey | null>(null);
   /** The time chosen by hand or by the link. Until then the first with something free is shown. */
@@ -66,12 +73,13 @@ export function PlaceBooker({
   const [picks, setPicks] = useState<readonly string[]>(() =>
     [...new Set([pickedId ?? "", ...(params.get("more") ?? "").split(",")])].filter((id) => itemById.has(id))
   );
-  const most = mostHeldAt(floor.items.length);
+  /** Nothing limits the owner but what one booking can hold. */
+  const most = isOwner ? CEILINGS.together : mostTogetherAt(place);
 
   const largest = Math.max(...floor.items.map((i) => i.people));
   /** Rows of single seats, where two people take two seats and not one that is large enough. */
   const seated = floor.items.filter((i) => i.people === 1).length > floor.items.length / 2;
-  const mostPeople = seated ? 1 : largestParty(floor.items, floor.items.length);
+  const mostPeople = seated ? 1 : largestParty(floor.items, most);
   const [people, setPeople] = useState(() => Math.min(Math.max(1, Math.floor(Number(params.get("people"))) || 1), mostPeople));
 
   const itemsOf = (ids: readonly string[]) => ids.flatMap((id) => itemById.get(id) ?? []);
@@ -92,8 +100,9 @@ export function PlaceBooker({
       .then((read) => {
         if (left) return;
         const now = Date.now();
-        const byDay = slotsByDay(place, read, now);
-        setOpen({ byDay, horizonDays: read.horizonDays });
+        const days = openDays(place, read, now);
+        const { byDay } = days;
+        setOpen({ ...days, readAt: now });
         // Read again whenever the server sends the place anew. Whoever is on a day by then stays there.
         const first = openingDay(byDay, dayKeyIn(now, tz), askedAt === null ? askedDay : dayKeyIn(askedAt, tz));
         setDay((current) => (current !== null && byDay.has(current) ? current : first));
@@ -122,6 +131,7 @@ export function PlaceBooker({
 
   const hold = useHold({
     pageId: place.id,
+    asked: askedOf(place.rules, isOwner),
     prefill,
     reload: load,
     onBooked: (done) => {
@@ -142,7 +152,7 @@ export function PlaceBooker({
   const free = useMemo(() => new Map(read?.day === day ? read.times.map((t) => [t.start, new Set(t.free)]) : []), [read, day]);
   const slots = (day && open?.byDay.get(day)) || [];
   /** Where these people sit then: one table, or several together where no single one is large enough. */
-  const roomAt = (slot: Slot) => tablesFor(people, floor.items.filter((i) => free.get(slot.start)?.has(i.id)), floor.items.length);
+  const roomAt = (slot: Slot) => tablesFor(people, floor.items.filter((i) => free.get(slot.start)?.has(i.id)), most);
   const known = read?.day === day;
   const slot = slots.find((s) => s.start === chosen) ?? slots.find((s) => roomAt(s) !== null) ?? slots.at(0) ?? null;
   const freeNow = slot ? free.get(slot.start) : undefined;
@@ -183,7 +193,7 @@ export function PlaceBooker({
     if (!slot || hold.pending) return;
     const off = picked.includes(item.id);
     if (!off && picked.length >= most) {
-      toast.info(`You can book ${most} here at once. For more, ask them directly.`);
+      toast.info(isOwner ? `At most ${most} can be booked in one go.` : `You can book ${most} here at once. For more, ask them directly.`);
       return;
     }
     // Another choice, so what was held for the old one is given back.
@@ -243,7 +253,7 @@ export function PlaceBooker({
       </Notice>
     );
   }
-  if (open && open.byDay.size === 0) return <Notice>{noFreeTimesMessage(open.horizonDays)}</Notice>;
+  if (open && open.byDay.size === 0) return <Notice>{noFreeTimesMessage(open, tz, locale, open.readAt)}</Notice>;
 
   const picking = known && slot !== null && picked.length > 0;
   const panelOpen = held !== null || signInFor !== null || booked !== null || picking;
@@ -254,11 +264,17 @@ export function PlaceBooker({
     <div className={cn("flex flex-col gap-4", panelOpen && "max-lg:pb-[70dvh]")}>
       <div className="flex flex-col gap-3">
         <Strip label="Day">
-          {[...(open?.byDay.keys() ?? [])].map((key) => (
-            <button key={key} type="button" aria-pressed={key === day} className={chip(key === day)} onClick={() => change(() => setDay(key))}>
-              {shortDay.format(pickerDateOf(key))}
-            </button>
-          ))}
+          {(open ? [...open.byDay.keys(), ...open.full].sort() : []).map((key) =>
+            open?.full.has(key) ? (
+              <span key={key} className={cn(CHIP, "flex items-center border-dashed border-dt-line-strong font-normal text-dt-ink-3")}>
+                {shortDay.format(pickerDateOf(key))} · full
+              </span>
+            ) : (
+              <button key={key} type="button" aria-pressed={key === day} className={chip(key === day)} onClick={() => change(() => setDay(key))}>
+                {shortDay.format(pickerDateOf(key))}
+              </button>
+            )
+          )}
         </Strip>
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
           <Strip label="Time">
@@ -330,6 +346,7 @@ export function PlaceBooker({
                 held={held}
                 title={`Holding ${namesOf(held.ids)}${seatsOf(held.ids)}`}
                 when={at(held.start)}
+                signedIn={signedIn}
                 paidByCard={held.ids.some((id) => paidIds.includes(id))}
                 autoPayCard={autoPayCard}
                 mailOn={mailOn}
@@ -340,7 +357,7 @@ export function PlaceBooker({
                 <p className="text-sm text-dt-ink-2">{SIGN_IN_TO_BOOK}</p>
                 <div className="flex gap-2">
                   <Button asChild className="h-11 flex-1 sm:h-9">
-                    <a href={signInHref(signInFor.ids[0], { at: signInFor.start, more: signInFor.ids.slice(1) })}>Sign in</a>
+                    <a href={signInHref(signInFor.ids[0], { at: signInFor.start, more: signInFor.ids.slice(1) }, under)}>Sign in</a>
                   </Button>
                   <Button variant="ghost" className="h-11 sm:h-9" onClick={hold.letGo}>
                     Back

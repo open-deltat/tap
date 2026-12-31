@@ -11,6 +11,7 @@ import {
   declineMeetingRequest,
   type RequestView,
 } from "@open-deltat/examples/actions/meeting-requests";
+import { Answers } from "@/components/answers";
 import { RequestStatus, spanLabel } from "@/components/booking/request-status";
 import { useLocale } from "@/lib/use-locale";
 
@@ -39,8 +40,10 @@ export function MeetingInbox({
   const approve = (id: string) =>
     start(async () => {
       const result = await approveMeetingRequest(id);
-      if (result.ok) toast.success("Approved and booked.");
-      else toast.error(result.error);
+      if (!result.ok) toast.error(result.error);
+      // Stays until it is closed: it is said only here, and only once.
+      else if (result.value.length > 0) toast.warning("Approved and booked.", { description: result.value.join(" "), duration: Infinity, closeButton: true });
+      else toast.success("Approved and booked.");
       await refresh();
     });
 
@@ -78,6 +81,7 @@ export function MeetingInbox({
                 {r.contact?.email ? ` · ${r.contact.email}${r.contact.emailVerified ? "" : " (unverified)"}` : ""}
               </span>
               {r.note ? <span className="text-xs">“{r.note}”</span> : null}
+              <Answers answers={r.answers} />
               {r.reason ? <span className="text-muted-foreground text-xs">Your reason: “{r.reason}”</span> : null}
             </div>
             <RequestStatus status={r.status} />

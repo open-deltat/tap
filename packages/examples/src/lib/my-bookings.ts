@@ -1,9 +1,11 @@
 import type { DeltaT } from "@open-deltat/client";
-import { bookedTogether, type BookingDetailsStore, type BookingSource } from "./booking-details";
+import { bookedTogether, type BookingDetails, type BookingDetailsStore, type BookingSource } from "./booking-details";
+import type { Answer } from "./booking-questions";
+import { cancelInWords, cancelUntil, type CancelRule } from "./booking-rules";
 import type { Cancelling } from "./cancelling";
 import { aboutCalendars, noGuestNotes, tellOwner, type GuestNotes } from "./guest-mail";
 import { nameTogether, resourceIdsOf, type BookableRegistry } from "./public-bookables";
-import type { Outcome } from "./bookable-service";
+import { ownsAll, type Outcome } from "./bookable-service";
 import { describeSpan, type MeetingService } from "./meeting-request-service";
 import type { Notifier } from "./notify";
 import type { Purchases } from "./purchase-service";
@@ -34,14 +36,22 @@ export interface MyBooking {
   readonly timezone: string;
   readonly start: number;
   readonly end: number;
-  /** It is running, so it can no longer be cancelled. */
   readonly started: boolean;
+  /** Whether they can cancel it themselves now, by the rule it was booked under. */
+  readonly canCancel: boolean;
+  readonly cancel: CancelRule;
+  /** What they answered to the owner's questions. */
+  readonly answers: readonly Answer[];
   readonly source: BookingSource;
   /** What was paid by card and comes back when it is cancelled, or null. */
   readonly paid: { readonly amountCents: number; readonly currency: string } | null;
   /** It is in the made-up business the account opened. */
   readonly example: boolean;
 }
+
+/** The rule the booking was made under. An owner cancels on their own calendar whenever they like, however they booked. */
+const cancelRuleOf = (registry: Pick<BookableRegistry, "ownerOf">, { cancel, account, calendarId }: BookingDetails): CancelRule =>
+  cancel === undefined || ownsAll(registry, [calendarId], account) ? { kind: "always" } : cancel;
 
 /** The account's bookings that have not ended, soonest first. */
 export async function listMyBookings(deps: MyBookingsDeps, account: string): Promise<Outcome<MyBooking[]>> {
@@ -70,6 +80,9 @@ export async function listMyBookings(deps: MyBookingsDeps, account: string): Pro
           start: b.start,
           end: b.end,
           started: b.start <= now,
+          canCancel: now < cancelUntil(cancelRuleOf(deps.registry, details), b.start),
+          cancel: cancelRuleOf(deps.registry, details),
+          answers: details.answers ?? [],
           source: details.source,
           paid: deps.payments.paidFor(b.id),
           example: record.example,
@@ -104,6 +117,10 @@ export async function cancelMyBooking(deps: MyBookingsDeps, account: string, boo
   const startsAt = booking?.start ?? deps.payments.paidFor(bookingId)?.start;
   if (startsAt !== undefined && startsAt <= deps.now()) {
     return { ok: false, error: "That booking has already started, so it cannot be cancelled here." };
+  }
+  const rule = cancelRuleOf(deps.registry, details);
+  if (startsAt !== undefined && deps.now() >= cancelUntil(rule, startsAt)) {
+    return { ok: false, error: `This can no longer be cancelled here, by the rule it was booked under. ${cancelInWords(rule)}` };
   }
   const about = aboutCalendars(deps.registry, together.map((b) => b.resourceId));
   const message =

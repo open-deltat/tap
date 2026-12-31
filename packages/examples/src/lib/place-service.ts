@@ -1,15 +1,20 @@
 import type { DeltaT } from "@open-deltat/client";
 import { z } from "zod";
-import { MAX_QUERY_WINDOW_MS, type Outcome } from "./bookable-service";
+import { ownsAll, type Outcome } from "./bookable-service";
+import { openingNow } from "./booking-limits";
+import { isOpenAt, openingOf } from "./booking-rules";
 import { calendarWrites } from "./calendar-writes";
 import { inUse, whileClosing } from "./closing";
 import { checkFloorPlan, matchItems, type FloorItem, type FloorPlan } from "./floor-plan";
+import { wholeDay } from "./offered-times";
 import { isPlace, placeDay, type PlaceTime } from "./place-times";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 
 // Turning a drawing into things people can book, and back. Each table or seat gets a deltat resource
 // under the calendar's own. Nobody's booking may disappear because its table was erased, so a table
 // leaves the plan only while nothing is held or booked on it.
+
+const DAY_MS = 86_400_000;
 
 /** Per account, over all its plans. */
 export const MAX_ITEMS_PER_OWNER = 1_000;
@@ -68,7 +73,8 @@ export async function setFloorPlan(
     }
     const adds = (plan?.items.length ?? 0) - (current?.items.length ?? 0);
     const refusal = () => {
-      if (plan && deps.registry.get(id)?.bookingMode === "request") {
+      const mode = deps.registry.get(id)?.bookingMode;
+      if (plan && (mode === "request" || mode === "soon")) {
         return fail("People book tables and seats directly, so a calendar that takes meeting requests cannot have a plan. Turn requests off first.");
       }
       const { owned, all } = deps.registry.floorItems(owner);
@@ -134,10 +140,18 @@ export async function setFloorPlan(
   });
 }
 
-/** What is free at a place on one day (YYYY-MM-DD, by the clock there). Public, as a calendar's free times are. */
-export async function readPlaceDay(deps: PlaceDeps, id: string, day: string): Promise<PlaceTime[]> {
+/**
+ * What `account` (null for someone signed out) can book at a place on one day, YYYY-MM-DD by the clock
+ * there. Public, as a calendar's free times are. The owner sees what is free whatever the rules say.
+ */
+export async function readPlaceDay(deps: PlaceDeps, id: string, day: string, account: string | null): Promise<PlaceTime[]> {
   const place = deps.registry.get(id);
   const now = (deps.now ?? Date.now)();
-  if (!isPlace(place) || place.notOpenYet || !z.iso.date().safeParse(day).success || Math.abs(Date.parse(day) - now) > MAX_QUERY_WINDOW_MS) return [];
-  return placeDay(deps.dt, place, day, now);
+  if (!isPlace(place) || place.notOpenYet || !z.iso.date().safeParse(day).success) return [];
+  const isOwner = ownsAll(deps.registry, [id], account);
+  const { until } = openingOf(place, isOwner, now);
+  // Before a day nobody can book is worked out: anyone may ask for the year 9999.
+  if (Date.parse(day) > until + DAY_MS || Date.parse(day) < now - 2 * DAY_MS) return [];
+  const opening = await openingNow(deps.dt, place, isOwner, now, wholeDay(place, day) ?? undefined);
+  return placeDay(deps.dt, place, day, now, isOpenAt(opening, place.timezone));
 }

@@ -1,11 +1,12 @@
 import { authConfig } from "./auth-config";
 import { dtPublic } from "./deltat";
 import { createNetworkCopies, serversFrom, type NetworkCopies } from "./network-copies";
-import { listingsDocument, openSigningKey } from "./network-publish";
+import { listingsDocument } from "./network-publish";
 import { ownSite, signsInByItself } from "./own-site";
 import { publicBaseUrl } from "./public-base-url";
 import { publicFetch } from "./public-fetch-live";
 import { publicRegistry } from "./public-registry";
+import { signingKey } from "./signing-key-live";
 
 // This server's part in the network: what it publishes (served by app/.well-known/tap.json), and the
 // servers whose listings its search shows (NETWORK_SERVERS, read by server.ts every few minutes).
@@ -24,7 +25,7 @@ export function publishedListings(): Promise<string> | null {
   if (!address) return null;
   if (!made.document || Date.now() - made.at > FRESH_MS) {
     made.at = Date.now();
-    made.document = openSigningKey(process.env.LISTING_KEY_PATH?.trim() || "./data/listing-key.json")
+    made.document = signingKey()
       .then((key) => listingsDocument({ dt: dtPublic, registry: publicRegistry, key, address, name: ownSite()?.name ?? "Δt", assistants: authConfig() !== null, operatorsOnly: signsInByItself(), now: Date.now }))
       .then((document) => JSON.stringify(document));
     // A failed one is not kept for a minute.
