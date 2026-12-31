@@ -5,13 +5,15 @@ import type { Booking } from "@open-deltat/client";
 import { findRootByName, startOfLocalDay } from "../../actions/seed-helpers";
 import { askedOrFirst, type AskedTime } from "../../lib/asked-time";
 import { dt } from "../../lib/deltat";
-import { getSessionId } from "../../lib/session";
+import { getSessionId, recordMine } from "../../lib/session";
 import { listBookings } from "../../lib/session-bookings";
+import { spendDemo } from "../../lib/spend-demo";
 import { aroundDay } from "../../lib/today";
 import { SECTIONS } from "./bowl";
 import { bookedCells, packCells } from "./seat-states";
 import { fillShow, seedStadium } from "./seed";
-import { NAME, sectionName, TIERS } from "./structure";
+import { sellSeats, type Sale } from "./sell";
+import { MAX_SEATS, NAME, sectionName, TIERS } from "./structure";
 
 // Everything the stadium needs, in one trip each: Next answers a page's server actions one after
 // another, so a page that asks five questions waits five times. Seats travel as packed numbers, not
@@ -56,11 +58,33 @@ export async function readStadium(asked: AskedTime | null): Promise<OpenStadium>
 }
 
 export async function readSeats(start: number): Promise<ShowSeats> {
-  const at = z.number().int().parse(start);
+  const { stands, show } = await findShow(z.number().int().parse(start));
+  return seatsAt(stands, show);
+}
+
+const SeatsToBook = z.object({
+  start: z.number().int(),
+  section: z.number().int().min(0).max(SECTIONS.length - 1),
+  cells: z.array(z.number().int().min(0)).min(1).max(MAX_SEATS),
+});
+
+export async function bookSeats(input: z.infer<typeof SeatsToBook>): Promise<Sale> {
+  const { start, section: index, cells } = SeatsToBook.parse(input);
+  await spendDemo(cells.length);
+  const section = SECTIONS[index];
+  const { stands, show } = await findShow(start);
+  const stand = stands[index];
+  if (!stand || !show || cells.some((cell) => cell >= section.capacity)) throw new Error("There is no such seat.");
+  const sale = await sellSeats(section, stand, show, cells);
+  if (sale.kind === "sold") await recordMine(sale.bookings);
+  return sale;
+}
+
+async function findShow(start: number): Promise<{ stands: (Stand | null)[]; show: Show | null }> {
   const rootId = await findRootByName(NAME);
   if (!rootId) throw new Error("The stadium is gone. Reload the page.");
   const [stands, programme] = await Promise.all([findStands(rootId), readProgramme(rootId)]);
-  return seatsAt(stands, programme.find((s) => s.start === at) ?? null);
+  return { stands, show: programme.find((s) => s.start === start) ?? null };
 }
 
 /** Every show there is, in order. */

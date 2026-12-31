@@ -30,6 +30,9 @@ export const TIERS: {
 export const sectionName = (ring: number, idx: number): string =>
   TIERS[ring].assigned ? `Box ${idx + 1}` : `Sec ${ring + 1}${String(idx + 1).padStart(2, "0")}`;
 
+/** The most seats in one booking. */
+export const MAX_SEATS = 8;
+
 /** Two events a day, inherited by every section. */
 export const EVENT_DAYS = daily([
   { h: 13, m: 0, dur: EVENT_DUR },

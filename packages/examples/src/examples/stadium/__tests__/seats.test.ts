@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { SECTIONS } from "../bowl";
 import { cellsFromLabel, cellsFromName, rowName, seatLabel, seatName, seatRuns } from "../seat-names";
-import { bookedCells, fillOf, packCells, SEAT, seatStates, unpackCells } from "../seat-states";
+import { bookedCells, fillOf, packCells, SEAT, seatStates, stillFree, unpackCells } from "../seat-states";
 
 const stand = SECTIONS[4];
 const box = SECTIONS[SECTIONS.length - 1];
@@ -62,6 +62,12 @@ describe("who has which seat", () => {
     // A2 was picked and then booked by somebody else: it is theirs.
     expect([...states.slice(stand.firstSeat, stand.firstSeat + 4)]).toEqual([SEAT.mine, SEAT.taken, SEAT.picked, SEAT.free]);
     expect(states[0]).toBe(SEAT.unknown);
+  });
+  test("a picked seat that somebody booked is no longer picked, the others are", () => {
+    const stands = SECTIONS.map((s) => (s === stand ? { mine: [0], taken: [1] } : null));
+    const picked = { section: stand, cells: new Set([1, 2]) };
+    expect(stillFree(picked, stands)).toEqual({ section: stand, cells: new Set([2]) });
+    expect(stillFree(picked, null)).toBe(picked);
   });
   test("how full a stand is", () => {
     expect([1400, 700, 210, 0].map((n) => fillOf(n, 1400))).toEqual(["plenty", "filling", "nearly full", "full"]);

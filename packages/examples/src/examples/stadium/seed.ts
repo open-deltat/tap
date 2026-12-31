@@ -1,11 +1,11 @@
 import { sqlstateOf } from "@open-deltat/client";
-import { encodeTime } from "ulid";
 import { dt } from "../../lib/deltat";
 import { addLocalDays, baseMs, ensureSchedule, findRootByName } from "../../actions/seed-helpers";
 import { SECTIONS } from "./bowl";
 import { crowdIn } from "./crowd";
 import type { Show, Stand } from "./read";
 import { seatLabel, seatRuns } from "./seat-names";
+import { seatBookingId } from "./sell";
 import { EVENT_DAYS, NAME, sectionName, TIERS } from "./structure";
 
 // The tiers and sections are in ./structure, which the hosted MCP's modelling guide reads too; this
@@ -45,7 +45,7 @@ export async function fillShow(stands: readonly (Stand | null)[], { start, end }
     if (!stand) return [];
     return seatRuns(section, crowdIn(section, start)).map(({ cell, text }) => ({
       // Always the same for the same seats, so two first visitors at once don't sell them twice.
-      id: `${encodeTime(start)}${String(section.index).padStart(8, "0")}${String(cell).padStart(8, "0")}`,
+      id: seatBookingId(section, start, cell),
       resourceId: stand.id,
       start,
       end,

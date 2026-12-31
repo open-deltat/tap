@@ -99,6 +99,17 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
     expect(seatsAt(farAhead).flat()).toEqual([]);
   });
 
+  test("of two visitors after one stadium seat or box, one gets it, and nobody gets a seat of the crowd", () => {
+    const { seat, boxes, crowd } = views.stadium.sales;
+    for (const [pair, places] of [[seat, 2], [boxes, 1]] as const) {
+      const [sold, ...more] = pair.filter((s) => s.kind === "sold");
+      expect(sold.bookings).toHaveLength(places);
+      expect(more).toEqual([]);
+    }
+    expect(seat.flatMap((s) => (s.kind === "taken" ? s.seats : []))).toEqual(["A6"]);
+    expect(crowd.map((s) => s.kind)).toEqual(crowd.map(() => "taken"));
+  });
+
   test("the others have their rooms, people and times", () => {
     expect(views.hotel.rooms.map(({ name, capacity }) => ({ name, capacity }))).toEqual([...ROOM_TYPES]);
     expect(Object.values(views.hotel.bookings).flat().length).toBeGreaterThan(0);

@@ -4,16 +4,9 @@ import { dt } from "../lib/deltat";
 import { DemoSeats, DemoSlots, readDemo, type DemoSlot } from "../lib/demo-limits";
 import { spendDemo } from "../lib/spend-demo";
 import { releaseHoldsThenBook, type BookHeldSeatsInput } from "../lib/booking-flow";
-import { getSessionId } from "../lib/session";
-import { trackBookings, untrack } from "../lib/session-bookings";
+import { getSessionId, recordMine } from "../lib/session";
+import { untrack } from "../lib/session-bookings";
 import type { Booking } from "@open-deltat/client";
-
-// Register the bookings the visitor just made so the sidebar can show them and the reaper can
-// auto-clear them after the TTL. Without a visitor cookie nobody sees them listed, and they still go.
-async function recordMine(bookings: Booking[]): Promise<void> {
-  const sid = await getSessionId().catch(() => null);
-  trackBookings(sid ?? "no-cookie", bookings, Date.now());
-}
 
 async function forgetMine(ids: string[]): Promise<void> {
   try {

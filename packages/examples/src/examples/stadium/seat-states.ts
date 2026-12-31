@@ -70,7 +70,16 @@ export interface Selection {
   cells: ReadonlySet<number>;
 }
 
-export const openSeats = (section: Section, seats: StandSeats) => section.capacity - seats.taken.length - seats.mine.length;
+/** What is picked without the seats that somebody booked since. */
+export function stillFree(selection: Selection | null, stands: readonly (StandSeats | null)[] | null): Selection | null {
+  const seats = selection && stands?.[selection.section.index];
+  if (!seats) return selection;
+  const gone = new Set([...seats.taken, ...seats.mine]);
+  const cells = new Set([...selection.cells].filter((cell) => !gone.has(cell)));
+  return cells.size === selection.cells.size ? selection : { section: selection.section, cells };
+}
+
+export const openSeats =(section: Section, seats: StandSeats) => section.capacity - seats.taken.length - seats.mine.length;
 
 /** `stands` follows the order of SECTIONS; null is a stand nothing is known about yet. */
 export function seatStates(stands: readonly (StandSeats | null)[], selection: Selection | null): Uint8Array {

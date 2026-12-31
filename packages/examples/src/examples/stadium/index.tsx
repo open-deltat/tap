@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import { Box, List, Locate, Maximize, Undo2 } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { formatTime } from "@open-deltat/shared/time";
-import { batchBookSlots } from "../../actions/bookings";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 import { Connected, type FirstView } from "../../components/connected";
 import { Island, StageTitle } from "../../components/stage";
@@ -13,17 +12,16 @@ import { PILL_ACTIVE, PILL_BASE, PILL_IDLE } from "../../lib/accent";
 import { formatError } from "../../lib/format-error";
 import { SEAT_TOTAL, SECTIONS, type Section } from "./bowl";
 import { CameraControls, FloatingPill } from "./controls";
-import type { OpenStadium, Show } from "./read";
+import { bookSeats, type OpenStadium, type Show } from "./read";
 import type { Pointed, StadiumScene, ViewState } from "./scene/stadium-scene";
-import { seatLabel, seatName } from "./seat-names";
-import { openSeats, type Selection } from "./seat-states";
+import { seatName } from "./seat-names";
+import { openSeats, stillFree, type Selection } from "./seat-states";
 import { SeatTray } from "./seat-tray";
 import { loadScene, StadiumView } from "./stadium-view";
 import { StandList } from "./stand-list";
-import { TIERS } from "./structure";
+import { MAX_SEATS, TIERS } from "./structure";
 import { useStadium } from "./use-stadium";
 
-const MAX_QTY = 8;
 /** What the camera buttons at the bottom take up, and some air above them. */
 const BOTTOM = 96;
 
@@ -36,7 +34,8 @@ export default function StadiumExample({ first }: { first: FirstView<OpenStadium
 function Stadium({ first }: { first: OpenStadium }) {
   const { stands } = first;
   const { shows, show, seats, choose, refresh } = useStadium(first);
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const [chosen, setSelection] = useState<Selection | null>(null);
+  const selection = useMemo(() => stillFree(chosen, seats), [chosen, seats]);
   const [result, setResult] = useState<BookingResult | null>(null);
   const [busy, startBooking] = useTransition();
   const [mode, setMode] = useState<"3d" | "list">("3d");
@@ -74,7 +73,7 @@ function Stadium({ first }: { first: OpenStadium }) {
       if (!state || state.taken.includes(cell) || state.mine.includes(cell)) return;
       const before = selection?.section === section ? selection.cells : new Set<number>();
       if (before.has(cell)) return setSelection({ section, cells: new Set([...before].filter((c) => c !== cell)) });
-      if (before.size >= MAX_QTY) return void toast.info(`${MAX_QTY} seats is the most in one booking.`);
+      if (before.size >= MAX_SEATS) return void toast.info(`${MAX_SEATS} seats is the most in one booking.`);
       setSelection({ section, cells: new Set([...before, cell]) });
     },
     [seats, selection],
@@ -82,8 +81,8 @@ function Stadium({ first }: { first: OpenStadium }) {
 
   const onTap = (hit: Pointed) => {
     // A box is booked whole, so flying to it already means it; a stand still needs a seat.
-    const chosen = selection?.section === hit.section && selection.cells.size > 0;
-    if (hit.section.isBox ? hit.near || !chosen : hit.near && hit.cell !== null) pick(hit.section, hit.cell ?? 0);
+    const isPicked = selection?.section === hit.section && selection.cells.size > 0;
+    if (hit.section.isBox ? hit.near || !isPicked : hit.near && hit.cell !== null) pick(hit.section, hit.cell ?? 0);
   };
 
   function describe({ section, cell, near }: Pointed): string | null {
@@ -111,18 +110,21 @@ function Stadium({ first }: { first: OpenStadium }) {
     if (!picked || !show || !stand) return;
     const { section, cells } = picked;
     const tier = TIERS[section.ring].name;
-    // One booking per seat, each named after its seat, so it is drawn where it was picked.
-    const rows = [...cells].map((cell) => ({ resourceId: stand.id, start: show.start, end: show.end, label: seatLabel(section, stand.name, seatName(section, cell)) }));
     startBooking(async () => {
       try {
-        const bookings = await batchBookSlots(rows);
-        setResult({
-          title: `${rows.length} ticket${rows.length > 1 ? "s" : ""} · ${stand.name}`,
-          subtitle: `${tier} · ${formatTime(show.start)} – ${formatTime(show.end)}`,
-          bookings,
-          resources: [{ id: stand.id, name: stand.name, capacity: section.capacity, bufferMinutes: 0 }],
-        });
-        setSelection(null);
+        const sale = await bookSeats({ start: show.start, section: section.index, cells: [...cells] });
+        if (sale.kind === "sold") {
+          setResult({
+            title: `${cells.size} ticket${cells.size > 1 ? "s" : ""} · ${stand.name}`,
+            subtitle: `${tier} · ${formatTime(show.start)} – ${formatTime(show.end)}`,
+            bookings: sale.bookings,
+            resources: [{ id: stand.id, name: stand.name, capacity: section.capacity, bufferMinutes: 0 }],
+          });
+          setSelection(null);
+        } else {
+          const what = section.isBox || sale.seats.length === 0 ? stand.name : sale.seats.join(", ");
+          toast.error(`Somebody was faster with ${what}. Nothing was booked.`);
+        }
         await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
