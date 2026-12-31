@@ -184,8 +184,8 @@ export function holdNeedsSignIn(
   return record !== undefined && needsAccount(record) && !signedIn;
 }
 
-/** A calendar brought over from elsewhere, whose old one still takes the bookings (lib/import). */
-export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is still moving over from another one. Book the way you did before.";
+/** Brought over from elsewhere, whose old one still takes the bookings (lib/import), or made for somebody who has not taken it over (handover-service.ts). */
+export const NOT_OPEN_YET = "Nobody can book here yet: this calendar is not open.";
 
 /** Until it opens, such a calendar exists only for its owner, and an example always does. Everybody else gets the answer for an id there is nothing by. */
 export const isHiddenFrom = (registry: Pick<BookableRegistry, "ownerOf">, record: Pick<BookableRecord, "id" | "notOpenYet" | "example">, account: string | null): boolean =>

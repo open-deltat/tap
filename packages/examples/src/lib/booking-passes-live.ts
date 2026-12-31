@@ -25,4 +25,5 @@ export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ?
   lookups: createRateLimiter({ limit: PASS_LOOKUPS_PER_HOUR, windowMs: 3_600_000 }),
   notify: ownerNotifier,
   mail: guestMail,
+  canonicalOwner: (owner) => canonicalPrincipalId(owner),
 }));

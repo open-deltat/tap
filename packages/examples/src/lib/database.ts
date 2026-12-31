@@ -128,7 +128,16 @@ function open(file: string): Database {
       changes.set(store, (changes.get(store) ?? 0) + 1);
       return removed;
     },
-    inOneGo: alone,
+    inOneGo(work) {
+      const before = new Map(changes);
+      try {
+        return alone(work);
+      } catch (err) {
+        // What `work` changed is taken back on the disk. Whoever remembers it reads again (shared-rows.ts).
+        for (const [store, n] of changes) if (before.get(store) !== n) changes.set(store, n + 1);
+        throw err;
+      }
+    },
     stamp: (store) => (sqlite.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version ?? 0) + (changes.get(store) ?? 0),
     tidy: () => void sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").all(),
     check() {

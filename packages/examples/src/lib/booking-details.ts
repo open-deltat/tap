@@ -107,8 +107,16 @@ export interface BookingDetailsStore {
   forAccount(account: string): Promise<BookingDetails[]>;
   /** The same at this very moment, for whoever counts them and writes in one step (`alone`). */
   accountRows(account: string): BookingDetails[];
+  /** How many rows these calendars and tables have, at this very moment. */
+  countOn(calendarIds: readonly string[]): number;
   /** Do `work` while no other process writes, so that what it counted still holds when it writes. */
   alone<T>(work: () => T): T;
+  /**
+   * What the owner of these calendars entered for guests is the next owner's from now on, without
+   * those that `isTheirs` says are the old one's own. Not a promise, because it is one step with the
+   * change of owner (BookableRegistry.handOver).
+   */
+  passOn(input: { readonly calendarIds: readonly string[]; readonly from: string; readonly to: string; readonly isTheirs: (bookingId: string) => boolean }): void;
   /**
    * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
    * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
@@ -349,6 +357,11 @@ export function openBookingDetailsStore(
       return accountRows(account);
     },
     accountRows,
+    countOn: (calendarIds) => rows.countWhere("calendarId", calendarIds),
+    passOn({ calendarIds, from, to, isTheirs }) {
+      const entered = rows.where("calendarId", calendarIds).filter((d) => d.account === from && !isTheirs(d.bookingId));
+      rows.change(entered.map((d) => [d.bookingId, { ...d, account: to }]));
+    },
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
       // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.

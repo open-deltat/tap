@@ -421,6 +421,24 @@ describe("bringing an old calendar over through MCP", () => {
   });
 });
 
+describe("giving a calendar away through MCP", () => {
+  test("the link is in the one answer that makes it, and the old owner's tools stop once it is taken", async () => {
+    const { deps, meetings } = endpoint();
+    const owner = await connect(deps, "owner");
+    const give = (action: string) => call(owner, "give_calendar_away", { calendar_id: "cal1", action });
+    const { link } = (await give("make_link")).body;
+    const code = new URL(String(link)).hash.slice(1);
+    expect(link).toBe(`${BOOKING_BASE}/claim#${code}`);
+    expect(JSON.stringify([await give("check"), await call(owner, "list_my_calendars", {})])).not.toContain(code);
+
+    expect(await call(await connect(deps, "stranger"), "give_calendar_away", { calendar_id: "cal1", action: "make_link" })).toMatchObject({ isError: true });
+    expect(await deps.handovers.take(code, STRANGER)).toMatchObject({ ok: true });
+    expect(meetings.registry.ownerOf("cal1")).toBe(STRANGER);
+    expect(await call(owner, "update_calendar", { calendar_id: "cal1", name: "Mine again" })).toMatchObject({ isError: true });
+    expect((await call(owner, "list_my_calendars", {})).body).toEqual({ calendars: [] });
+  });
+});
+
 describe("asking for and answering a meeting through MCP", () => {
   test("offers exactly the meeting and booking-pass tools, each described for a model to pick correctly", async () => {
     const client = await connect(endpoint().deps, "anna");
@@ -441,6 +459,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "find_meeting_times",
       "find_times_with_pass",
       "get_floor_plan",
+      "give_calendar_away",
       "hold_time",
       "hold_with_pass",
       "how_to_model_calendars",

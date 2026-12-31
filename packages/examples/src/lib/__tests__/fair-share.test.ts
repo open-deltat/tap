@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { commitHold, holdSlot } from "../bookable-service";
 import { DetailsFull, openBookingDetailsStore, type BookingDetails } from "../booking-details";
 import { DEFAULT_RULES, type BookingRules } from "../booking-rules";
-import { sharesOf } from "../fair-share";
+import { sharesOf, withinShares } from "../fair-share";
+import { createHandovers } from "../handover-service";
 import { openOpenHolds } from "../open-holds";
+import { CARLA, setupHandover } from "./handover-fixtures";
 import { ANNA, BEN, MIN, NOW, OWNER, annaContact, setupMeetings, tmpPath } from "./meeting-fixtures";
 
 // How much one person and one calendar can take of the site, at the limit and when many ask at once.
@@ -35,6 +37,16 @@ function setup(calendars: Record<string, Partial<BookingRules>>, { signIn = fals
     await f.details.put(...all.map(({ id }) => row(id, { account, calendarId })));
   };
   return { ...f, hold, book, seed };
+}
+/** Handing over the calendars of `f`, which nobody pays for. */
+function setupHandoverOn(f: ReturnType<typeof setup>) {
+  const handovers = createHandovers({ ...f, purchases: { forCalendar: () => [], forBooking: () => undefined }, noRoomFor: () => null, isImporting: () => false, revokePasses: async () => ({ ok: true, value: 0 }) });
+  const offer = async (calendarId: string, owner: string) => {
+    const made = await handovers.offer(owner, calendarId);
+    if (!made.ok) throw new Error(made.error);
+    return made.value;
+  };
+  return { handovers, offer };
 }
 const row = (bookingId: string, over: Partial<BookingDetails> = {}): BookingDetails => ({
   bookingId, calendarId: "a", account: null, name: "Anna", email: null, note: null, source: "web", createdAt: NOW, ...over,
@@ -115,6 +127,20 @@ describe("one account on the whole site", () => {
   });
 });
 
+test("a hold that was taken back with its step is not counted, and the next one works", async () => {
+  const f = setup({ a: {} });
+  const calendar = f.registry.get("a");
+  if (!calendar) throw new Error("no calendar");
+  const hold = { holdId: "h", calendarId: "a", start: NOW, end: NOW + HOUR, expiresAt: NOW + HOUR, account: ANNA, more: [], label: "h", heldAt: NOW, cancel: { kind: "always" }, isPaying: false } as const;
+  const broken = withinShares(f, calendar, ANNA, NOW, () => {
+    f.openHolds.open(hold);
+    throw new Error("the disk is full after all");
+  });
+  await expect(broken).rejects.toThrow("the disk is full");
+  expect(f.openHolds.by(ANNA)).toEqual([]);
+  expect((await f.book("a", 1, ANNA)).ok).toBe(true);
+});
+
 test("two processes on one database, as during a deploy, stop at the limit together", async () => {
   const folder = mkdtempSync(join(tmpdir(), "tap-share-"));
   const site = (calendarId: string) =>
@@ -150,6 +176,34 @@ describe("the share of one calendar and one owner", () => {
     expect((await f.book("b", 1, ANNA)).ok).toBe(true);
     await f.details.erase({ bookingId: "b1" });
     expect((await f.book("a", 1, ANNA)).ok).toBe(true);
+  });
+
+  test("a calendar cannot be taken over by an owner who would have more than the share with it", async () => {
+    const f = setupHandover();
+    const have = async (calendarId: string, count: number) => f.details.put(...Array.from({ length: count }, (_, i) => row(`${calendarId}-${i}`, { calendarId })));
+    for (const [id, count] of [["one", 10_000], ["two", 10_000], ["three", 4_990]] as const) {
+      f.registry.register({ id, name: id, slotMinutes: 60, timezone: "UTC", owner: CARLA });
+      await have(id, count);
+    }
+    await have("court", 11);
+    const { code } = await f.offer("court", BEN);
+    expect(await f.handovers.take(code, CARLA)).toMatchObject({ ok: false, error: expect.stringContaining("25,000 bookings on all their calendars") });
+    expect(f.registry.ownerOf("court")).toBe(BEN);
+    await f.details.erase({ bookingId: "court-0" });
+    expect(await f.handovers.take(code, CARLA)).toMatchObject({ ok: true });
+    // It counts for its new owner from now on, and no more for the one before.
+    expect([f.details.fullFor("court"), f.details.fullFor("cinema")]).toEqual(["owner", null]);
+  });
+
+  test("after a takeover the new owner books there without a limit, and the one before is a guest like any other", async () => {
+    const f = setup({ a: {} });
+    const { handovers, offer } = setupHandoverOn(f);
+    for (let i = 1; i <= 8; i += 1) expect((await f.book("a", i, OWNER)).ok).toBe(true);
+    const { code } = await offer("a", OWNER);
+    expect(await handovers.take(code, BEN)).toMatchObject({ ok: true });
+    for (let i = 11; i <= 18; i += 1) expect((await f.book("a", i, BEN)).ok).toBe(true);
+    for (let i = 21; i <= 25; i += 1) expect((await f.book("a", i, OWNER)).ok).toBe(true);
+    expect(await f.book("a", 26, OWNER)).toMatchObject({ ok: false, error: expect.stringContaining("you have 5") });
   });
 
   const small = (calendar: number, owner: number) => {

@@ -189,6 +189,8 @@ export interface PreviewInput {
 type Contact = () => Promise<RequestContact | null>;
 
 export interface ImportService {
+  /** Whether calendars of this owner are being brought over right now, here or in another process. */
+  isBusy(owner: string): boolean;
   /** What was understood, and nothing made. */
   preview(owner: string, input: PreviewInput): Promise<Outcome<Understanding>>;
   /** Make the calendars, closed. `contact` as in MyCalendarsService: where the owner hears about bookings made later. */
@@ -322,7 +324,9 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   const calendarsOf = (record: ImportRecord): BookableRecord[] => record.calendarIds.flatMap((id) => deps.registry.authorizeOwner(id, record.owner) ?? []);
-  const isWaiting = (record: ImportRecord): boolean => calendarsOf(record).some((c) => c.notOpenYet !== null);
+  /** Closed again to be given to somebody else (handover-service.ts), it has long been opened here. */
+  const waits = ({ notOpenYet }: BookableRecord): boolean => notOpenYet !== null && notOpenYet !== "prepared";
+  const isWaiting = (record: ImportRecord): boolean => calendarsOf(record).some(waits);
 
   function view(record: ImportRecord): ImportView {
     const calendars = calendarsOf(record);
@@ -376,7 +380,7 @@ export function createImportService(deps: ImportDeps): ImportService {
 
   /** Open every calendar of an import whose owner has said yes. */
   async function openAll(record: ImportRecord): Promise<Outcome<ImportRecord>> {
-    for (const { id } of calendarsOf(record)) {
+    for (const { id } of calendarsOf(record).filter(waits)) {
       const opened = await openOwnedCalendar(owned, { id, owner: record.owner });
       if (!opened.ok) return opened;
     }
@@ -914,7 +918,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   async function undo(owner: string, known: ImportRecord): Promise<Outcome<null>> {
     const record = mine(owner, known.id);
     if (!record) return ok(null);
-    if (calendarsOf(record).some((c) => c.notOpenYet === null)) return fail(OPEN);
+    if (!calendarsOf(record).every(waits)) return fail(OPEN);
     const goes: ImportRecord = { ...record, doing: "undoing" };
     deps.imports.put(goes);
     // What is left goes by itself, and for its owner it is gone from here on.
@@ -923,6 +927,7 @@ export function createImportService(deps: ImportDeps): ImportService {
   }
 
   return {
+    isBusy: deps.underway.isBusy,
     preview: (owner, input) => limited(owner, NOT_READ, () => preview(owner, input)),
     create: (owner, input, contact) => limited(owner, NOT_MADE, () => changing(owner, NOT_MADE, () => create(owner, input, contact))),
     look: (owner, importId, look) =>

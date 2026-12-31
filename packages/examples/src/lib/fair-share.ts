@@ -92,6 +92,11 @@ function personRefusal(deps: ShareDeps, calendar: BookableRecord, account: strin
  * whose bookings are counted: null for a visitor, whom nobody can count, and for the calendar's owner.
  */
 export async function withinShares<T>(deps: ShareDeps, calendar: BookableRecord, account: string | null, now: number, write: () => T): Promise<{ readonly ok: true; readonly value: T } | Refusal> {
+  // A store makes its table the first time it is asked, once there is a database. Made within the step
+  // below, it would go again when that fails.
+  deps.details.alone(() => {});
+  deps.openHolds.on([]);
+  deps.requests.listForRequester("");
   const attempt = (seen: Seen) =>
     deps.details.alone((): { ok: true; value: T } | Refusal => {
       const full = deps.details.fullFor(calendar.id);

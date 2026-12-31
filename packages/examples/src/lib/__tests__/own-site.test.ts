@@ -7,7 +7,7 @@ import { DELTAT_PAGES, notOnOwnSite } from "../own-site";
 
 const APP = join(import.meta.dir, "../../../../../demo/app");
 /** What a site somebody runs themselves serves. A new page has to be put here or in DELTAT_PAGES. */
-const EVERY_SITE = [".well-known", "actions", "api", "auth", "b", "calendar", "callback", "dashboard", "mcp", "robots", "search", "sign-in", "welcome"];
+const EVERY_SITE = [".well-known", "actions", "api", "auth", "b", "calendar", "callback", "claim", "dashboard", "mcp", "robots", "search", "sign-in", "welcome"];
 
 describe("a site somebody runs themselves", () => {
   test("every page of the app is either ours or everybody's", () => {

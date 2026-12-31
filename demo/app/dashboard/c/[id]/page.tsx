@@ -36,6 +36,10 @@ import { DeleteCalendarButton, RenameField } from "@/components/dashboard/calend
 import { ExampleInSearch } from "@/components/example/example-in-search";
 import { ExampleMark } from "@/components/example/example-mark";
 import { RemoveExample } from "@/components/example/remove-example";
+import { gaveAwayOn, offerOf } from "@open-deltat/examples/actions/handover";
+import { GaveAway } from "@/components/dashboard/gave-away";
+import { GiveAway } from "@/components/dashboard/give-away";
+import { NotLiveYet } from "@/components/dashboard/not-live-yet";
 
 export const metadata = { title: "Manage calendar" };
 
@@ -50,12 +54,18 @@ export default async function ManageCalendarPage({
   const { new: justMade, tab, at, table } = await searchParams;
   const time = Date.parse(String(at));
   const result = await getCalendar(id);
-  if (!result.ok) notFound();
+  if (!result.ok) {
+    const gone = await gaveAwayOn(id);
+    if (gone === null) notFound();
+    return <GaveAway at={gone} />;
+  }
   const { record, turnoverMinutes, holds, closed } = result.value;
   const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, Date.now());
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
+  const offer = (await offerOf(id)) ?? { kind: "none" };
+  const isPrepared = record.notOpenYet === "prepared";
   const cameFrom = imports.find((i) => i.calendars.some((c) => c.id === id));
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
@@ -64,6 +74,8 @@ export default async function ManageCalendarPage({
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
   const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) ? tab : null;
+  const usualTab = record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings";
+  const startsAt = isPrepared && offer.kind === "taken" ? "availability" : offer.kind === "refused" ? "settings" : usualTab;
   const [person, own] = [await getSessionPrincipal(), ownName()];
   /** Where the owner's calendars are together, when they have such an address. */
   const address = (own?.kind === "open" ? own.address : person && accountNames.mine(person.principalId)?.address)?.split("://")[1];
@@ -114,12 +126,13 @@ export default async function ManageCalendarPage({
       </div>
 
       {cameFrom && !cameFrom.open ? <OldCalendar from={cameFrom} /> : null}
+      {isPrepared ? <NotLiveYet id={id} offer={offer} deleteIt={<DeleteCalendarButton id={id} name={record.name} mailOn={guestMail.on} broughtOver={cameFrom !== undefined} />} /> : null}
 
       {/* Above the tabs, because the rules are under one of them and the hours under another. */}
       {nobodyCanBook ? <p className="max-w-xl text-sm text-pretty text-destructive">{nobodyCanBook}</p> : null}
 
       {/* Bookings first: it's what an operator looks at daily. Availability and settings behind tabs. */}
-      <Tabs key={opened} defaultValue={opened ?? (record.bookingMode === "request" || waiting > 0 ? "requests" : "bookings")}>
+      <Tabs key={opened} defaultValue={opened ?? startsAt}>
         <TabsList className="w-full max-sm:h-11 max-sm:justify-start max-sm:overflow-x-auto sm:w-auto max-sm:[&_button]:h-9 max-sm:[&_button]:px-2 max-sm:[&_svg]:hidden">
           {showRequests ? (
             <TabsTrigger value="requests">
@@ -248,6 +261,10 @@ export default async function ManageCalendarPage({
               <div className="flex flex-col gap-2 border-t pt-6">
                 <h3 className="text-sm font-medium">Take this calendar with you</h3>
                 <TakeOut calendarId={id}>Download this calendar</TakeOut>
+              </div>
+              <div className="flex flex-col gap-2 border-t pt-6">
+                <h3 className="text-sm font-medium">Give this calendar to somebody else</h3>
+                <GiveAway id={id} name={record.name} timezone={record.timezone} offer={offer} isClosed={record.notOpenYet !== null} />
               </div>
               <div className="flex flex-col gap-2 border-t pt-6">
                 <h3 className="text-destructive flex items-center gap-2 text-sm font-medium">Delete calendar</h3>

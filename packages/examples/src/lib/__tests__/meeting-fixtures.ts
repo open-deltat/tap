@@ -255,6 +255,7 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
     },
     dt,
     site: "https://tap.test",
+    ownerOf: registry.ownerOf,
     now: () => clock.now,
   });
   const now = () => clock.now;
