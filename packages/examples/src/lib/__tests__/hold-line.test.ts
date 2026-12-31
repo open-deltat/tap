@@ -43,8 +43,9 @@ function visitor({ dt }: { dt: Pick<DeltaT, "holds"> }) {
   const answers: HoldAnswer[] = [];
   const booked: Booking[] = [];
   const spent: number[] = [];
-  const line = openHoldLine({ dt, spend: (n) => void spent.push(n), send: (a) => void answers.push(a), onHeld: () => {}, onBooked: (b) => void booked.push(...b), now: () => NOW });
-  return { ...line, answers, booked, spent };
+  let now = NOW;
+  const line = openHoldLine({ dt, spend: (n) => void spent.push(n), send: (a) => void answers.push(a), onHeld: () => {}, onBooked: (b) => void booked.push(...b), now: () => now });
+  return { ...line, answers, booked, spent, wait: (ms: number) => void (now += ms) };
 }
 
 describe("what one page holds", () => {
@@ -52,22 +53,48 @@ describe("what one page holds", () => {
     const server = deltat();
     const me = visitor(server);
     await Promise.all([me.take({ type: "hold", places: ["d1"], ...slot, ask: 1 }), me.take({ type: "hold", places: ["d2"], ...slot, ask: 2 }), me.take({ type: "hold", places: ["d2"], ...slot, ask: 3 })]);
-    expect(server.log).toEqual(["hold d1", "release d1", "hold d2", "release d2", "hold d2"]);
+    expect(server.log).toEqual(["hold d1", "hold d2", "release d1"]);
     expect(me.answers).toEqual([1, 2, 3].map((ask) => ({ type: "held", forMs: HOLD_MS, ask })));
     expect([...server.held.values()]).toEqual(["d2"]);
   });
 
-  test("what somebody else holds is refused, and nothing stays held", async () => {
+  test("a second table is held on top of the first, for as long as the first still is", async () => {
+    const server = deltat();
+    const me = visitor(server);
+    await me.take({ type: "hold", places: ["d1"], ...slot, ask: 1 });
+    me.wait(60_000);
+    await me.take({ type: "hold", places: ["d1", "d2"], ...slot, ask: 2 });
+    expect(me.answers.at(-1)).toEqual({ type: "held", forMs: HOLD_MS - 60_000, ask: 2 });
+    expect(me.spent).toEqual([1, 1]);
+    await me.take({ type: "hold", places: ["d2"], ...slot, ask: 3 });
+    expect(me.answers.at(-1)).toEqual({ type: "held", forMs: HOLD_MS, ask: 3 });
+    expect(server.log).toEqual(["hold d1", "hold d2", "release d1"]);
+  });
+
+  test("another time moves all of it", async () => {
+    const server = deltat();
+    const me = visitor(server);
+    await me.take({ type: "hold", places: ["d1", "d2"], ...slot });
+    await me.take({ type: "hold", places: ["d1", "d2"], start: slot.end, end: slot.end + 3_600_000 });
+    expect(server.log).toEqual(["hold d1", "hold d2", "release d1", "release d2", "hold d1", "hold d2"]);
+    expect(server.held.size).toBe(2);
+  });
+
+  test("when somebody else has the second table the first stays held, and half of it is never booked", async () => {
     const server = deltat();
     await visitor(server).take({ type: "hold", places: ["d1"], ...slot });
     const me = visitor(server);
     await me.take({ type: "hold", places: ["d2"], ...slot, ask: 1 });
-    await me.take({ type: "hold", places: ["d1"], ...slot, ask: 2 });
+    await me.take({ type: "hold", places: ["d2", "d1"], ...slot, ask: 2 });
     expect(me.answers.at(-1)).toEqual({ type: "error", message: "conflict", ask: 2 });
-    expect([...server.held.values()]).toEqual(["d1"]);
+    expect([...server.held.values()]).toEqual(["d1", "d2"]);
     await me.take({ type: "confirm", ask: 3 });
     expect(me.answers.at(-1)?.type).toBe("error");
     expect(me.booked).toEqual([]);
+    // Without the one that is gone, it goes on.
+    await me.take({ type: "hold", places: ["d2"], ...slot, ask: 4 });
+    await me.take({ type: "confirm", ask: 5 });
+    expect(me.booked.map((b) => b.resourceId)).toEqual(["d2"]);
   });
 
   test("a hold becomes the booking without being given up in between", async () => {

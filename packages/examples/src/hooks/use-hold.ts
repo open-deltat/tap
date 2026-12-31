@@ -12,6 +12,7 @@ export interface Picked {
 export interface HeldFor {
   /** When it runs out, on the visitor's clock. */
   readonly until: number;
+  /** How long it was held for in the beginning. */
   readonly forMs: number;
 }
 
@@ -25,7 +26,8 @@ const keyOf = (picked: Picked | null) => (picked ? JSON.stringify([picked.places
 /**
  * Holds what is picked, in Δt, from the moment it is picked: nobody else can book it meanwhile.
  * Picking something else moves the hold, and picking nothing or leaving the page gives it back. Show
- * it as held right away. When that turns out wrong, `onLost` says so.
+ * it as held right away. When that turns out wrong, `onLost` says so. "taken" is about what was picked
+ * last: what was held before stays held if it is still picked afterwards.
  *
  * `page` names this page to the server, which leaves its own hold out of what it reads for it.
  */
@@ -42,18 +44,20 @@ export function useHold(picked: Picked | null, onLost: (why: LostHold) => void) 
     let asked = 0;
     /** The question that asked for what is held now. Answers to earlier ones are no news. */
     let heldAsk = 0;
-    let heldKey: string | null = null;
+    /** Undefined after something went wrong: the server may still hold a part, so whatever is picked next is said to it, also nothing. */
+    let heldKey: string | null | undefined = null;
     let runsOut: ReturnType<typeof setTimeout> | undefined;
+    let full = 0;
     let booking: { readonly ask: number; readonly resolve: (bookings: Booking[]) => void; readonly reject: (err: Error) => void } | null = null;
 
-    const forget = () => {
-      heldKey = null;
+    const forget = (isKnown: boolean) => {
+      heldKey = isKnown ? null : undefined;
       clearTimeout(runsOut);
       setHeld(null);
     };
     const lose = (why: LostHold) => {
-      const isHeld = heldKey !== null;
-      forget();
+      const isHeld = typeof heldKey === "string";
+      forget(false);
       if (isHeld) onLostRef.current(why);
     };
     const fail = (message: string) => {
@@ -64,18 +68,22 @@ export function useHold(picked: Picked | null, onLost: (why: LostHold) => void) 
     const hear = (event: MessageEvent) => {
       const answer = JSON.parse(String(event.data));
       if (answer.type === "confirmed" && booking?.ask === answer.ask) {
-        forget();
+        forget(true);
         booking?.resolve(answer.bookings);
         booking = null;
       }
       if (answer.type === "held" && answer.ask === heldAsk) {
-        setHeld({ until: Date.now() + answer.forMs, forMs: answer.forMs });
+        // Another table is added to a hold that already runs, so the bar goes on from where it was.
+        full = Math.max(full, answer.forMs);
+        setHeld({ until: Date.now() + answer.forMs, forMs: full });
         clearTimeout(runsOut);
         runsOut = setTimeout(() => lose("over"), answer.forMs);
       }
       if (answer.type === "error" && !(answer.ask < heldAsk)) {
         if (booking) {
-          forget();
+          // A part may still be held, and the page starts over.
+          send({ type: "release" });
+          forget(true);
           fail(answer.message);
         } else lose("taken");
       }
@@ -130,7 +138,7 @@ export function useHold(picked: Picked | null, onLost: (why: LostHold) => void) 
         const open = ws;
         ws = null;
         waiting = [];
-        forget();
+        forget(true);
         open?.close();
       },
     };

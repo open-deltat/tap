@@ -7,6 +7,7 @@ Institutional and precise, with one warm moment per page. White cards on a cool 
 ## What every page does
 
 - **If Δt can do it, the page does it, at once.** What is picked is held in Δt from that click (`useHold`) and says so on the thing itself and on the ticket, with the time that is left. What the page only suggests is not held.
+- **Several things fit in one booking**, where the owner allows it. Another click adds one, a click on a picked one takes it out, and all of them are booked or none.
 - **If we have the data, show it as a picture** that needs no reading. Whoever looks for a second knows what is free, taken, held by somebody else, theirs, or too small. An icon and a number instead of a word. The sentence is on hover and in the label ("6 seats, taken").
 - What cannot be had fades: a taken table, a time without room, a day on which so many do not fit. Never crossed out, never a page without a way on: the nearest times with room, else the nearest days.
 - Friday to Sunday stand apart from the week. How full a day is, is seen on the day.

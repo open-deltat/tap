@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AvailabilitySlot } from "../../lib/schemas";
 import type { Service, Table } from "./read";
-import { busynessOf, fitting, hasRoom, openNear, seatingsOf, stoolsFreeAt } from "./seatings";
+import { busynessOf, fitting, groupWith, groupWithLast, hasRoom, largestGroup, openNear, seatingsOf, stoolsFreeAt, type Group } from "./seatings";
 
 const HOUR = 3_600_000;
 const table = (id: string, maxGuests: number): Table => ({ id, name: id, section: "Room", maxGuests, capacity: 1, bufferMinutes: 30 });
@@ -43,7 +43,31 @@ describe("seatings", () => {
     expect(fitting(seatings[0], 4)).toEqual([]);
     expect(openNear(seatings, 4, 11 * HOUR, 0)[0]?.start).toBe(12 * HOUR);
     expect(openNear(seatings, 2, 11 * HOUR, 11 * HOUR)[0]?.start).toBe(11.5 * HOUR);
-    expect(openNear(seatings, 9, 11 * HOUR, 0)).toEqual([]);
+    // Nine need both tables, and eleven do not fit at all.
+    expect(openNear(seatings, 9, 11 * HOUR, 0)[0]?.start).toBe(12 * HOUR);
+    expect(openNear(seatings, 11, 11 * HOUR, 0)).toEqual([]);
+  });
+
+  describe("several tables together", () => {
+    const [two, four, six, eight] = [table("two", 2), table("four", 4), table("six", 6), table("eight", 8)];
+    const all = [two, four, six, eight];
+    const names = (group: Group | null) => group && [group.picked.map((t) => t.id), group.more.map((t) => t.id)];
+
+    test("the page adds what is still missing to what was picked", () => {
+      expect(names(groupWith(2, [], all))).toEqual([[], ["two"]]);
+      expect(names(groupWith(12, [], all))).toEqual([[], ["eight", "four"]]);
+      expect(names(groupWith(12, [six], all))).toEqual([["six"], ["eight"]]);
+      expect(names(groupWith(2, [two, four], all))).toEqual([["two", "four"], []]);
+      expect(names(groupWith(21, [], all))).toBeNull();
+    });
+
+    test("the owner's number is never passed, and with one table each a second pick replaces the first", () => {
+      expect(names(groupWith(9, [], all, 1))).toBeNull();
+      expect(names(groupWith(6, [two], all, 1))).toBeNull();
+      expect(names(groupWithLast(2, [two, four], all, 1))).toEqual([["four"], []]);
+      expect(names(groupWithLast(10, [two, four, six], all, 2))).toEqual([["four", "six"], []]);
+      expect([largestGroup(all, 1), largestGroup(all, 2), largestGroup(all, 12)]).toEqual([8, 14, 20]);
+    });
   });
 
   test("a full dining room still has room for as many as fit at the bar", () => {

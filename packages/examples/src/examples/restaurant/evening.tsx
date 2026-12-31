@@ -70,7 +70,7 @@ export function Evening({ seatings, guests, now, pickedStart, onPick }: { seatin
           const isOpen = hasRoom(s, guests);
           const isOver = s.start <= now;
           const isPicked = s.start === pickedStart;
-          const says = isOver ? "over" : !isOpen ? "full" : tables === 0 ? "free at the bar" : `${tables} ${tables === 1 ? "table" : "tables"} free`;
+          const says = isOver ? "over" : !isOpen ? "full" : tables === 0 ? (s.stools >= guests ? "free at the bar" : "free at several tables") : `${tables} ${tables === 1 ? "table" : "tables"} free`;
           return (
             <button
               key={s.start}

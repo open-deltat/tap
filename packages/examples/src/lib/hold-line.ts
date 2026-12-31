@@ -55,45 +55,58 @@ export function openHoldLine({
   onBooked: (bookings: Booking[]) => void;
   now?: () => number;
 }) {
-  type Held = { readonly ids: readonly string[]; readonly places: readonly string[]; readonly start: number; readonly end: number };
-  let held: Held | null = null;
+  type Held = { readonly id: string; readonly place: string; readonly start: number; readonly end: number; readonly expiresAt: number };
+  let held: readonly Held[] = [];
+  /** False after a refusal: then `held` is only a part of what was asked for, and that is never booked. */
+  let isAll = false;
   let isOpen = true;
   const pages = new Set<string>();
   // One after another: a table moved to another time overlaps itself until the first hold is gone.
   let last: Promise<void> = Promise.resolve();
 
-  async function release(): Promise<void> {
-    const ids = held?.ids ?? [];
-    held = null;
+  async function release(some: readonly Held[] = held): Promise<void> {
+    held = held.filter((h) => !some.includes(h));
     // One that ran out is gone already, which is what was wanted.
-    await Promise.allSettled(ids.map((id) => dt.holds.release(id)));
+    await Promise.allSettled(some.map(({ id }) => dt.holds.release(id)));
   }
 
+  /**
+   * A second table at the same time is held on top of the first, which is not given up for a moment, not
+   * even when somebody else has the second. What is held runs out when it would have anyway.
+   */
   async function hold({ places, start, end, page, ask }: Extract<HoldMessage, { type: "hold" }>): Promise<void> {
-    await release();
+    isAll = false;
+    await release(held.filter((h) => h.start !== start || h.end !== end || h.expiresAt <= now()));
     if (!isOpen) return;
     readDemo(DemoHold, { places, start, end });
-    spend(places.length);
-    const expiresAt = now() + HOLD_MS;
-    const placed = await dt.holds.placeMany(places.map((resourceId) => ({ resourceId, start, end, expiresAt })));
-    held = { ids: placed.map((h) => h.id), places, start, end };
+    const missing = [...places];
+    const dropped = held.filter(({ place }) => {
+      const at = missing.indexOf(place);
+      if (at >= 0) missing.splice(at, 1);
+      return at < 0;
+    });
+    if (missing.length > 0) {
+      spend(missing.length);
+      const expiresAt = now() + HOLD_MS;
+      const placed = await dt.holds.placeMany(missing.map((resourceId) => ({ resourceId, start, end, expiresAt })));
+      held = [...held, ...placed.map(({ id }, i) => ({ id, place: missing[i] ?? "", start, end, expiresAt }))];
+    }
+    isAll = true;
+    await release(dropped);
     if (page) {
       pages.add(page);
-      const ids = byPage.get(page) ?? new Set();
-      for (const id of held.ids) ids.add(id);
-      byPage.set(page, ids);
+      byPage.set(page, new Set([...(byPage.get(page) ?? []), ...held.map((h) => h.id)]));
     }
     onHeld();
-    send({ type: "held", forMs: HOLD_MS, ask });
+    send({ type: "held", forMs: Math.min(...held.map((h) => h.expiresAt)) - now(), ask });
   }
 
   async function confirm({ label, ask }: Extract<HoldMessage, { type: "confirm" }>): Promise<void> {
-    if (!held) throw new Error("Nothing is held for you any more. Pick it again.");
-    const { ids, places, start, end } = held;
+    if (!isAll || held.length === 0) throw new Error("Nothing is held for you any more. Pick it again.");
     spend(1);
-    const { bookingIds } = await dt.holds.commitMany(ids, { label });
-    held = null;
-    const bookings = bookingIds.map((id, i) => ({ id, resourceId: places[i] ?? "", start, end, label: label ?? null }));
+    const { bookingIds } = await dt.holds.commitMany(held.map((h) => h.id), { label });
+    const bookings = held.flatMap(({ place, start, end }, i) => (bookingIds[i] ? [{ id: bookingIds[i], resourceId: place, start, end, label: label ?? null }] : []));
+    held = [];
     onBooked(bookings);
     send({ type: "confirmed", bookings, ask });
   }

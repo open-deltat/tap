@@ -5,12 +5,13 @@ import type { ReactNode } from "react";
 import { cn } from "@open-deltat/shared/utils";
 import type { LiveChanges } from "../../hooks/use-live-changes";
 import type { Bar, Table } from "./read";
-import type { Seating } from "./seatings";
+import { groupWith, seatsAtTables, type Group, type Seating } from "./seatings";
 import { SECTIONS } from "./structure";
+import type { Choice } from "./ticket";
 
 /**
- * What a table can be. "next" is the one the button books while the visitor has picked none. "held":
- * somebody else is booking it right now. "small": free, but not for this many.
+ * What a table can be. "next": the button books it too, though the visitor has not picked it. "held":
+ * somebody else is booking it right now. "small": free, but not for this many, also not with others.
  */
 type State = "free" | "next" | "mine" | "held" | "taken" | "small";
 
@@ -28,24 +29,26 @@ interface FloorProps {
   bar: Bar | null;
   seating: Seating | null;
   guests: number;
-  /** What the button books: a table, or the bar. */
-  chosenId: string | null;
-  /** Whether it is held for the visitor, who picked it. */
-  isMine: boolean;
+  /** What the button books. */
+  choice: Choice | null;
   /** By table, and the bar. */
   changes: LiveChanges;
   onPick: (id: string) => void;
 }
 
-/** The restaurant from above. Free tables stand out, taken ones fade, and the visitor's own is dark. */
-export function Floor({ tables, bar, seating, guests, chosenId, isMine, changes, onPick }: FloorProps) {
-  const chosen = isMine ? "mine" : "next";
+/** The restaurant from above. Free tables stand out, taken ones fade, and the visitor's own are dark. */
+export function Floor({ tables, bar, seating, guests, choice, changes, onPick }: FloorProps) {
+  const { picked, more }: Group = choice?.kind === "tables" ? choice : { picked: [], more: [] };
+  const chosen = [...picked, ...more];
   const stateOf = (t: Table): State => {
-    if (t.id === chosenId) return chosen;
+    if (picked.includes(t)) return "mine";
+    if (more.includes(t)) return "next";
     if (seating?.held.includes(t)) return "held";
     if (!seating?.free.includes(t)) return "taken";
-    return t.maxGuests < guests ? "small" : "free";
+    return groupWith(guests, [t], seating.free) ? "free" : "small";
   };
+  /** They fill one table after the other. */
+  const sittingAt = (t: Table) => guests - seatsAtTables(chosen.slice(0, chosen.indexOf(t)));
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       {SECTIONS.map(({ name }) => (
@@ -54,7 +57,7 @@ export function Floor({ tables, bar, seating, guests, chosenId, isMine, changes,
             {tables
               .filter((t) => t.section === name)
               .map((t) => (
-                <TableButton key={t.id} table={t} state={stateOf(t)} guests={guests} changedBy={changes.by.get(t.id) ?? 0} changeId={changes.id} onPick={() => onPick(t.id)} />
+                <TableButton key={t.id} table={t} state={stateOf(t)} guests={sittingAt(t)} changedBy={changes.by.get(t.id) ?? 0} changeId={changes.id} onPick={() => onPick(t.id)} />
               ))}
           </div>
         </Room>
@@ -66,7 +69,7 @@ export function Floor({ tables, bar, seating, guests, chosenId, isMine, changes,
             free={seating.stools}
             held={seating.stoolsHeld}
             guests={guests}
-            state={bar.id === chosenId ? chosen : seating.stools >= guests ? "free" : seating.stools > 0 ? "small" : seating.stoolsHeld > 0 ? "held" : "taken"}
+            state={choice?.kind === "bar" ? (choice.isPicked ? "mine" : "next") : seating.stools >= guests ? "free" : seating.stools > 0 ? "small" : seating.stoolsHeld > 0 ? "held" : "taken"}
             changedBy={changes.by.get(bar.id) ?? 0}
             changeId={changes.id}
             onPick={() => onPick(bar.id)}

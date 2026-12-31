@@ -7,7 +7,8 @@ import { CalendarCheck, Globe, Loader2, Minus, Plus, TriangleAlert } from "lucid
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
 import { CEILINGS, askedOf } from "@open-deltat/examples/lib/booking-rules";
-import { largestParty, mostTogetherAt, tablesFor, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { mostTogetherAt, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
+import { largestParty, tablesFor } from "@open-deltat/examples/lib/party";
 import type { DrawnPlace, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
