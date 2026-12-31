@@ -110,7 +110,10 @@ export class Resources {
     await this.sql.unsafe(sql, values);
   }
 
-  /** Delete a resource by id. */
+  /**
+   * Delete a resource by id, together with its rules, holds and bookings: read who is booked first.
+   * Refused with SQLSTATE `23503` while it has children.
+   */
   async delete(id: string): Promise<void> {
     await this.sql`DELETE FROM resources WHERE id = ${id}`;
   }
