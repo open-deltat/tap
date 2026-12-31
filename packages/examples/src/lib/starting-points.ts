@@ -36,7 +36,7 @@ interface Offered {
 /** Those that are built in full come first. */
 const OFFERED: readonly [Offered, ...Offered[]] = [
   { id: "availability", title: "Appointments", note: (a) => `${a.slot_minutes} minutes each` },
-  { id: "team", title: "Team or rooms", note: () => "Each with own hours" },
+  { id: "team", title: "People or rooms", note: () => "Each with own hours" },
   { id: "restaurant", title: "Restaurant", note: () => "Guests pick a table" },
   { id: "gym", title: "Class", note: (a) => `${a.capacity} places` },
   { id: "cinema", title: "Numbered seats", note: () => "People pick a seat" },

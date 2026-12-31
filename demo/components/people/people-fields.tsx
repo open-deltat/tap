@@ -37,11 +37,12 @@ export function PeopleFields({
   };
   return (
     <div className="flex flex-col">
-      <ul className="divide-y divide-dt-line border-b border-dt-line">
+      <ul className="flex flex-col gap-3">
         {people.map((p) => {
           const isOpen = open === p.key;
+          const takeOff = people.length > 1 ? () => onChange(people.filter((other) => other.key !== p.key)) : null;
           return (
-            <li key={p.key} className="py-3 first:pt-1">
+            <li key={p.key} className="rounded-2xl border border-dt-line-strong bg-dt-surface px-4 pt-4 pb-2">
               <div className="flex items-center gap-1">
                 <input
                   id={`person-${p.key}`}
@@ -53,11 +54,12 @@ export function PeopleFields({
                   onChange={(e) => set(p.key, { name: e.target.value })}
                   className={cn(CONTROL, "flex-1 font-medium")}
                 />
-                {people.length > 1 ? (
+                {/* A line added by mistake goes at once. Whoever has a name is taken off further in. */}
+                {takeOff && p.name.trim() === "" ? (
                   <button
                     type="button"
-                    aria-label={`Take ${p.name || "this one"} off the list`}
-                    onClick={() => onChange(people.filter((other) => other.key !== p.key))}
+                    aria-label="Remove this empty line"
+                    onClick={takeOff}
                     className={cn("-mr-2 flex size-11 shrink-0 items-center justify-center rounded-full text-dt-ink-3 transition-colors hover:bg-dt-sunken hover:text-dt-ink sm:size-10", RING)}
                   >
                     <X className="size-4" />
@@ -97,17 +99,22 @@ export function PeopleFields({
                   </div>
                   {p.week ? <WeekHoursEditor week={p.week} onChange={(own) => set(p.key, { week: own })} /> : null}
                   <label className="flex items-center justify-between gap-4 text-sm text-dt-ink-2">
-                    Price for one booking
+                    Price
                     <span className="flex items-center gap-2">
                       <input inputMode="decimal" value={p.price} placeholder="Same" maxLength={9} onChange={(e) => set(p.key, { price: e.target.value })} className={cn(CONTROL, "w-24 text-right tabular-nums")} />
                       {currency}
                     </span>
                   </label>
                   <label className="flex items-center justify-between gap-4 text-sm text-dt-ink-2">
-                    Most guests in one booking
+                    Most guests at once
                     <input inputMode="numeric" value={p.people} maxLength={4} onChange={(e) => set(p.key, { people: e.target.value })} className={cn(CONTROL, "w-24 text-right tabular-nums")} />
                   </label>
                   {linkOf?.(p)}
+                  {takeOff ? (
+                    <button type="button" onClick={takeOff} className={cn("flex min-h-11 w-fit items-center rounded-lg text-left text-sm font-medium text-dt-ink-2 underline underline-offset-4 hover:text-dt-ink sm:min-h-9", RING)}>
+                      Take {p.name.trim() || "this one"} off the list
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
             </li>
@@ -116,7 +123,7 @@ export function PeopleFields({
       </ul>
       {people.length < MAX_LISTED ? (
         <button type="button" onClick={add} className={cn("mt-1 flex min-h-11 w-fit items-center gap-1.5 rounded-lg pr-2 text-sm font-medium text-dt-ink", RING)}>
-          <Plus className="size-4" /> Add {people.length === 0 ? "the first person or room" : "another"}
+          <Plus className="size-4" /> Add a person or room
         </button>
       ) : null}
     </div>

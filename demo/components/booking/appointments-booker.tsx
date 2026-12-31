@@ -237,9 +237,10 @@ export function AppointmentsBooker({
               <HoldForm
                 hold={hold}
                 held={held}
-                title="Holding your slot"
                 // Who had no preference learns here who they got.
-                when={[nameOf(held.ids[0]), whenOf(held.start)].filter(Boolean).join(", ")}
+                title={who === null && nameOf(held.ids[0]) ? "Free at that time. Held for you." : "Holding your slot"}
+                name={nameOf(held.ids[0])}
+                when={whenOf(held.start)}
                 signedIn={signedIn}
                 paidByCard={held.ids.some((id) => paidIds.includes(id))}
                 autoPayCard={autoPayCard}

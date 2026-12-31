@@ -61,7 +61,7 @@ function Business({ name, calendars, sights }: { name: string; calendars: readon
       <h3 className="text-[15px] text-dt-ink-2">{name}</h3>
       <CalendarList calendars={calendars.map(({ row }) => row)} />
       {sights.length > 0 ? (
-        <Folded title="Worth a look">
+        <Folded title="Things to try">
           {sights.map((sight) => (
             <RowLink key={sight.label} {...sight} />
           ))}
@@ -85,7 +85,7 @@ export function ExampleGroup({ calendars }: { calendars: readonly Shown[] }) {
         <h2 id="example" className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-dt-ink">
           Two example businesses
         </h2>
-        <p className="text-[13px] text-dt-ink-3">Only you see them. Removed on {until}.</p>
+        <p className="text-[13px] text-dt-ink-3">Only you see them. They disappear on {until}.</p>
       </div>
       {restaurant?.length ? (
         <div className="flex flex-col gap-3">

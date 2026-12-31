@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import { openWeek, weekOf } from "@open-deltat/examples/lib/own-hours";
@@ -36,8 +36,10 @@ const initialsOf = (name: string): string =>
     .join("");
 const BOX = {
   open: "border-dt-line-strong bg-dt-surface",
-  closed: "border-dashed border-dt-line-strong text-dt-ink-2",
+  closed: "border-dt-line-strong bg-[repeating-linear-gradient(135deg,var(--dt-line)_0_1px,transparent_1px_6px)] text-dt-ink-2",
   booked: "border-dt-accent/40 bg-dt-accent-soft text-dt-accent-ink",
+  /** Still on although it is closed then. */
+  stillOn: "border-2 border-dt-held bg-dt-accent-soft text-dt-accent-ink",
   held: "border-dt-held/50 bg-dt-held-soft text-dt-held-ink",
 };
 
@@ -80,21 +82,32 @@ export function PeopleBookings({
   const axis = { start: view.axisStart, end: view.axisEnd };
   /** Whether a name fits. What doesn't has its initials here and stands in full in the list below. */
   const isWide = (s: { start: number; end: number }) => (s.end - s.start) / (axis.end - axis.start) > 0.075;
+  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
   const rows = floor.items.map((item) => {
     const shut = closed.filter((c) => (c.resourceId === place.id || c.resourceId === item.id) && during(c, axis));
     const there = dayView(day, timezone, weekOf(place, item.id), [], []).open;
     const theirs = view.bookings.filter((b) => b.resourceId === item.id);
+    // Only where they would have been there, as closing a day off says nothing, and around who still comes.
+    const closedThen = without(
+      there.flatMap((s) => shut.filter((c) => during(c, s)).map((c) => ({ start: Math.max(c.start, s.start), end: Math.min(c.end, s.end) }))),
+      theirs
+    );
+    const widest = closedThen.filter(isWide).sort((a, b) => b.end - b.start - (a.end - a.start)).at(0);
     const boxes: Box[] = [
       ...without(there, shut).map((s) => ({ ...s, kind: "open" as const })),
-      // Only where they would have been there, as closing a day off says nothing, and around who still comes.
-      ...without(
-        there.flatMap((s) => shut.filter((c) => during(c, s)).map((c) => ({ start: Math.max(c.start, s.start), end: Math.min(c.end, s.end) }))),
-        theirs
-      ).map((s) => ({ ...s, kind: "closed" as const, text: isWide(s) ? "Closed" : undefined })),
-      ...theirs.filter((b) => b.drawn).map((b) => ({ start: b.start, end: b.end, kind: "booked" as const, text: isWide(b) ? whoBooked(b) : initialsOf(whoBooked(b)), title: whoBooked(b) })),
+      ...closedThen.map((s) => ({ ...s, kind: "closed" as const, text: s === widest ? "Closed" : undefined })),
+      ...theirs
+        .filter((b) => b.drawn)
+        .map((b) => ({
+          start: b.start,
+          end: b.end,
+          kind: shut.some((c) => during(c, b)) ? ("stillOn" as const) : ("booked" as const),
+          text: isWide(b) ? whoBooked(b) : initialsOf(whoBooked(b)),
+          title: whoBooked(b),
+        })),
       ...view.holds.filter((h) => h.resourceId === item.id && h.expiresAt > now).map((h) => ({ start: h.start, end: h.end, kind: "held" as const, text: "booking…" })),
     ];
-    return { item, boxes, isThere: there.length > 0, count: theirs.filter((b) => b.listed).length };
+    return { item, boxes, from: without(there, shut).at(0)?.start ?? null, isThere: there.length > 0, count: theirs.filter((b) => b.listed).length };
   });
 
   const onDay = view.bookings.filter((b) => b.listed && (chosen === null || b.resourceId === chosen.id)).sort((a, b) => a.start - b.start);
@@ -142,7 +155,7 @@ export function PeopleBookings({
               ))}
             </div>
           </div>
-          {rows.map(({ item, boxes, isThere, count }) => (
+          {rows.map(({ item, boxes, from, isThere, count }) => (
             <button
               key={item.id}
               type="button"
@@ -157,11 +170,16 @@ export function PeopleBookings({
             >
               <span
                 className={cn(
-                  "sticky left-0 z-10 flex w-28 shrink-0 items-center self-stretch bg-dt-surface px-4 text-sm leading-tight font-medium transition-colors group-hover:bg-dt-sunken sm:w-40",
-                  item.id === chosenId ? "bg-dt-sunken text-dt-ink shadow-[inset_3px_0_0_var(--dt-ink)]" : chosen ? "text-dt-ink-2" : "text-dt-ink"
+                  "sticky left-0 z-10 flex w-28 shrink-0 items-center gap-1 self-stretch bg-dt-surface pr-2 pl-4 text-sm leading-tight font-medium transition-colors group-hover:bg-dt-sunken sm:w-40",
+                  item.id === chosenId ? "text-dt-ink shadow-[inset_3px_0_0_var(--dt-ink)]" : chosen ? "text-dt-ink-2" : "text-dt-ink"
                 )}
               >
-                <span className="line-clamp-2 [overflow-wrap:anywhere]">{item.name}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="line-clamp-2 [overflow-wrap:anywhere]">{item.name}</span>
+                  {/* On a phone an afternoon is past the edge of the screen. */}
+                  {isThere ? <span className="block text-xs font-normal tabular-nums text-dt-ink-2 sm:hidden">{from === null ? "closed" : `from ${clock.format(from)}`}</span> : null}
+                </span>
+                <ChevronDown className="size-3.5 shrink-0 text-dt-ink-3" />
               </span>
               <span className="relative mr-4 h-9 flex-1 rounded-md bg-dt-taken/60">
                 {/* Beside the name also when a phone has scrolled the day on. */}
@@ -207,7 +225,7 @@ export function PeopleBookings({
           )}
           {stillComing > 0 ? (
             <p className="text-pretty text-dt-held-ink">
-              {stillComing === 1 ? "1 booking is" : `${stillComing} bookings are`} still on for the closed time. Cancel {stillComing === 1 ? "it" : "them"} here if nobody can take {stillComing === 1 ? "it" : "them"}.
+              {stillComing === 1 ? "1 booking is" : `${stillComing} bookings are`} still on for the closed time. Cancel {stillComing === 1 ? "it" : "them"} in the list, or open again.
             </p>
           ) : null}
         </div>

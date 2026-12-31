@@ -14,6 +14,7 @@ export function HoldForm({
   hold,
   held,
   title,
+  name = null,
   when,
   signedIn,
   paidByCard,
@@ -24,6 +25,8 @@ export function HoldForm({
   hold: Hold;
   held: Held;
   title: string;
+  /** The person or room that is held, where a calendar has several. */
+  name?: string | null;
   when: string;
   signedIn: boolean;
   /** The owner takes card payments here, so a held time is paid for, not just confirmed. */
@@ -62,7 +65,8 @@ export function HoldForm({
     >
       <div className="flex flex-col items-center gap-1 text-center">
         <p className="text-muted-foreground text-sm">{title}</p>
-        <p className="text-lg font-semibold text-balance [overflow-wrap:anywhere]">{when}</p>
+        {name ? <p className="text-lg font-semibold [overflow-wrap:anywhere]">{name}</p> : null}
+        <p className={name ? "font-medium text-balance" : "text-lg font-semibold text-balance"}>{when}</p>
         {costs ? <p className="font-medium tabular-nums">{priceLabel}</p> : null}
         <Badge variant={secondsLeft <= 60 ? "destructive" : "secondary"} className="mt-1 gap-1 tabular-nums">
           <Clock className="size-3" />

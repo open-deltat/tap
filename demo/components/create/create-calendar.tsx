@@ -220,6 +220,9 @@ export function CreateCalendar({
                 <p id="new-people-label" className="mb-1.5 text-sm text-dt-ink-2">
                   People or rooms
                 </p>
+                {settings.people.some((p) => point.args.people_or_rooms?.some((example) => example.name === p.name)) ? (
+                  <p className="-mt-1 mb-2 text-[13px] text-dt-ink-3">These are examples. Write your own.</p>
+                ) : null}
                 <PeopleFields people={settings.people} week={settings.week} currency={settings.currency} onChange={(people) => set({ people })} />
                 <Problem field="people_or_rooms" text={errorOf("people_or_rooms")} />
               </div>

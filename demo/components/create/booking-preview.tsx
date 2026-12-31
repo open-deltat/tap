@@ -73,7 +73,7 @@ export function BookingPreview({
     const on = nextDays.find((d) => (timesOf.get(one)?.get(weekdayOf(d))?.length ?? 0) > 0);
     const start = on && timesOf.get(one)?.get(weekdayOf(on))?.[0]?.start;
     if (!on || !start) return "nothing free";
-    return `Next: ${on === nextDays[0] ? "tomorrow" : shortDay.format(pickerDateOf(on))}, ${clock.format(start)}`;
+    return `${on === nextDays[0] ? "tomorrow" : shortDay.format(pickerDateOf(on))}, ${clock.format(start)}`;
   };
   // A table that costs nothing goes without saying, as on the page itself.
   const facts = [`${slotMinutes} min`, plan && !priceCents ? null : formatPrice(priceCents, currency), asksFirst ? "You confirm each one" : null];

@@ -32,7 +32,7 @@ describe("what a calendar can be started from", () => {
   test("each says what it is with the numbers of the example", () => {
     expect(startingPoints().map((p) => [p.title, p.note])).toEqual([
       ["Appointments", "30 minutes each"],
-      ["Team or rooms", "Each with own hours"],
+      ["People or rooms", "Each with own hours"],
       ["Restaurant", "Guests pick a table"],
       ["Class", "12 places"],
       ["Numbered seats", "People pick a seat"],

@@ -35,7 +35,7 @@ const exampleAbout = (record: BookableRecord): string => {
   if (isListed(record)) return record.floor.items.map((i) => i.name).join(", ");
   if (record.floor) return `${record.floor.items.length} tables and seats on a floor plan`;
   if (record.priceCents) return `${formatMoney(record.priceCents, record.currency)} each`;
-  return record.bookingMode === "request" ? "You approve each booking" : "Booked by itself";
+  return record.bookingMode === "request" ? "You approve each booking" : "Booked separately";
 };
 
 async function rowOf(record: BookableRecord): Promise<CalendarRow> {

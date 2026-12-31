@@ -62,7 +62,7 @@ export function PeopleEditor({ record, list, bookingBase }: { record: BookableRe
         </p>
       )}
       {/* What is typed while it is being saved would be lost to the answer. */}
-      <fieldset disabled={saving} className="min-w-0 rounded-3xl border border-dt-line bg-dt-surface px-4 py-3 sm:px-6 sm:py-4">
+      <fieldset disabled={saving} className="min-w-0">
         <PeopleFields
           people={people}
           week={record.week}

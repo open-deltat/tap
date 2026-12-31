@@ -384,7 +384,7 @@ export async function setOwnedBookingRules(
     if (!changed.ok) return changed;
     const next = { ...record, rules: changed.value };
     // One that is not open yet gets its hours when it opens, as far as the rules say then.
-    if (!record.notOpenYet && hasHours(week) &&daysToOpen(next, now) !== daysToOpen(record, now)) {
+    if (!record.notOpenYet && hasHours(week) && daysToOpen(next, now) !== daysToOpen(record, now)) {
       // Before the record, as a save does it: if this fails, people keep booking by the old rules.
       const written = await writeOpenHours(deps.dt, next, now).catch((err: unknown) => {
         console.error(`the open hours of ${input.id} could not be written:`, err instanceof Error ? err.message : "unknown error");
