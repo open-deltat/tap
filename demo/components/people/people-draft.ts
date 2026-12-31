@@ -22,7 +22,10 @@ type Args = NonNullable<CreateCalendarArgs["people_or_rooms"]>;
 
 export const newPerson = (): PersonDraft => ({ key: crypto.randomUUID(), name: "", week: null, price: "", people: "1" });
 
-const amountOf = (price: string): number | null => (price.trim() === "" ? null : Number(price.replace(",", ".")));
+/** A line added and then left alone. With hours or a price but no name it is somebody whose name is missing. */
+export const isUntouched = ({ name, week, price, people }: PersonDraft): boolean => name.trim() === "" && week === null && price.trim() === "" && people.trim() === "1";
+
+const amountOf =(price: string): number | null => (price.trim() === "" ? null : Number(price.replace(",", ".")));
 const centsOf = (price: string): number | null => {
   const amount = amountOf(price);
   return amount === null ? null : Math.round(amount * 100);

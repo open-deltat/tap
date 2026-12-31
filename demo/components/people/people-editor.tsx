@@ -11,7 +11,7 @@ import { isListed } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { AskFirst } from "@/components/dashboard/ask-first";
 import { CopyLink } from "@/components/dashboard/copy-link";
-import { changeOf, fromItems, newPerson, type PersonDraft } from "./people-draft";
+import { changeOf, fromItems, isUntouched, newPerson, type PersonDraft } from "./people-draft";
 import { PeopleFields } from "./people-fields";
 
 const NOT_REACHED = { ok: false, error: "We could not reach the server. Try again." } as const;
@@ -31,9 +31,8 @@ export function PeopleEditor({ record, list, bookingBase }: { record: BookableRe
     busy.current = true;
     setSaving(true);
     setRefusal(null);
-    // An empty line that was never filled in is nobody.
-    const named = people.filter((p) => onCalendar.has(p.key) || p.name.trim() !== "");
-    const result = await changePeople(record.id, changeOf(saved, named)).catch(() => NOT_REACHED);
+    const meant = people.filter((p) => onCalendar.has(p.key) || !isUntouched(p));
+    const result = await changePeople(record.id, changeOf(saved, meant)).catch(() => NOT_REACHED);
     busy.current = false;
     setSaving(false);
     if (!result.ok) return setRefusal(result.error);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ChevronDown, Plus, X } from "lucide-react";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
 import { MAX_LISTED } from "@open-deltat/examples/lib/people-list";
@@ -32,8 +33,9 @@ export function PeopleFields({
   const set = (key: string, changed: Partial<PersonDraft>) => onChange(people.map((p) => (p.key === key ? { ...p, ...changed } : p)));
   const add = () => {
     const person = newPerson();
-    onChange([...people, person]);
-    requestAnimationFrame(() => document.getElementById(`person-${person.key}`)?.focus());
+    // At once and not a frame later, or the first letters of a quick typist go nowhere.
+    flushSync(() => onChange([...people, person]));
+    document.getElementById(`person-${person.key}`)?.focus();
   };
   return (
     <div className="flex flex-col">

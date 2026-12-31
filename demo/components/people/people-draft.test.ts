@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { changeOf, fromArgs, fromItems, newPerson, toArgs, type PersonDraft } from "./people-draft";
+import { changeOf, fromArgs, fromItems, isUntouched, newPerson, toArgs, type PersonDraft } from "./people-draft";
 
 const MORNING = { 1: [{ start: "09:00", end: "12:00" }] };
 const saved = fromItems([
@@ -31,6 +31,11 @@ describe("what is sent when a list is saved", () => {
     const now = [...saved.filter((p) => p.key !== "a"), { ...newPerson(), name: "Cleo" }];
     expect(changeOf(saved, now)).toEqual({ remove: ["a"], change: [], add: [{ name: "Cleo", week: null, priceCents: null, people: 1 }] });
   });
+});
+
+test("a new line is left out only while nothing at all is in it", () => {
+  const line = newPerson();
+  expect([line, { ...line, name: " " }, { ...line, name: "Cleo" }, { ...line, week: MORNING }, { ...line, price: "20" }, { ...line, people: "8" }].map(isUntouched)).toEqual([true, true, false, false, false, false]);
 });
 
 test("the call an example makes comes back unchanged from the form", () => {
