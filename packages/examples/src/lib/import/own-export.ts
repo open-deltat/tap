@@ -3,7 +3,7 @@ import type { WeekHours } from "../../examples/builder/schedule";
 import type { Outcome } from "../bookable-service";
 import { MAX_CLOSED_TIMES } from "../closed-times";
 import { collapseDisplayText } from "../display-text";
-import { noteOf, placeName, type OwnCalendar, type OwnCalendars } from "../formats/settings-file";
+import { noteOf, partsOf, placeName, type OwnCalendar, type OwnCalendars } from "../formats/settings-file";
 import { MAX_CALENDARS_PER_OWNER } from "../my-calendars";
 import { saveAvailability, setOwnedCalendarListing } from "../owned-calendar-service";
 import type { BookableRegistry } from "../public-bookables";
@@ -19,11 +19,11 @@ import { MAX_BOOKINGS, byTime, entryLine, listed, mentionLine, unsureLines, type
 // the check that it goes through when its owner types it.
 
 const broken = (what: string): { ok: false; error: string } => ({ ok: false, error: `This export contradicts itself, so nothing was read: ${what}. Export your calendars again.` });
-const DAMAGED_PLACE = "a booking is on a table that is not on the plan";
+const DAMAGED_PLACE = "a booking is on something that is not on its calendar";
 
 /** What each calendar and table is called in the reading, each of its own also where two calendars share a name. */
 function labelsOf(calendars: readonly OwnCalendar[]): (calendar: OwnCalendar, table: string | null) => string {
-  const all = calendars.flatMap((c) => [null, ...(c.plan?.items ?? []).map((i) => i.name)].map((table) => sameName(placeName(c, table))));
+  const all = calendars.flatMap((c) => [null, ...partsOf(c).map((i) => i.name)].map((table) => sameName(placeName(c, table))));
   const times = Map.groupBy(all, (label) => label);
   return (calendar, table) => {
     const label = placeName(calendar, table);
@@ -44,7 +44,7 @@ export function readOwn({ calendars }: OwnCalendars, now: number): Read<OwnReadi
   const over: Mention[] = [];
   for (const calendar of calendars) {
     if (!isZone(calendar.timezone)) return broken("a time zone does not exist");
-    const tables = new Set(calendar.plan?.items.map((i) => i.name));
+    const tables = new Set(partsOf(calendar).map((i) => i.name));
     const closed = Map.groupBy(calendar.closed, (c) => c.table ?? null);
     if (calendar.closed.some((c) => !isSpan(spanOf(c)) || (c.table !== undefined && !tables.has(c.table)))) return broken("a time is closed that cannot be");
     if ([...closed.values()].some((times) => times.length > MAX_CLOSED_TIMES)) return broken(`something is closed more than ${MAX_CLOSED_TIMES} times`);
@@ -95,11 +95,11 @@ export async function understandOwn({ calendars, entries, leftOut, unsure }: Own
   const on = Map.groupBy(entries.flatMap((entry) => (entry.labels.room ?? []).map((room) => ({ entry, room }))), (e) => e.room);
   const planned = await Promise.all(
     calendars.map(async (calendar) => {
-      // A calendar with a plan is booked by its tables. A booking on all of it is there only where one was made before the plan.
-      const places = [null, ...(calendar.plan?.items ?? []).map((i) => i.name)].map((table) => ({ table, label: label(calendar, table) }));
+      // A calendar with a plan or a list is booked by what is on it. A booking on all of it is there only where one was made before.
+      const places = [null, ...partsOf(calendar).map((i) => i.name)].map((table) => ({ table, label: label(calendar, table) }));
       const parts = places
         .map((p) => ({ label: p.label, name: p.table ?? calendar.name, isTable: p.table !== null, entries: (on.get(p.label) ?? []).map((e) => e.entry) }))
-        .filter((p) => p.isTable || calendar.plan === null || p.entries.length > 0);
+        .filter((p) => p.isTable || partsOf(calendar).length === 0 || p.entries.length > 0);
       const placed = await Promise.all(
         parts.map((p) => placeEntries(p.entries, { capacity: Math.max(1, Math.min(calendar.capacity, MAX_BOOKINGS)), turnover: Math.max(0, calendar.bufferMinutes) * MINUTE, taken: [], placesOf: placesOf("room") }))
       );
@@ -115,7 +115,7 @@ export async function understandOwn({ calendars, entries, leftOut, unsure }: Own
   const zoneOf = (entry: SourceEntry): string => zoneOn.get(entry.labels.room?.[0] ?? "") ?? first.timezone;
   const inOrder = entries.toSorted((a, b) => a.start - b.start);
   const [soonest, last] = [inOrder[0], inOrder.at(-1)];
-  const several = calendars.length > 1 || first.plan !== null;
+  const several = calendars.length > 1 || partsOf(first).length > 0;
   const lines = unsureLines(unsure, first.timezone);
   const summary: OwnSummary = {
     kind: "ours",
@@ -130,6 +130,7 @@ export async function understandOwn({ calendars, entries, leftOut, unsure }: Own
       capacity: c.capacity,
       bufferMinutes: c.bufferMinutes,
       tables: c.plan?.items.length ?? 0,
+      people: c.people?.map((p) => p.name) ?? [],
       bookings: new Set(parts.flatMap((p) => p.entries)).size,
       closed: c.closed.filter((t) => Date.parse(t.end) > about.now).length,
       price: c.price,
@@ -170,6 +171,8 @@ export async function understandOwn({ calendars, entries, leftOut, unsure }: Own
             takesMeetingRequests: c.takesMeetingRequests,
             display: c.display,
             ...(c.plan && { floor: c.plan }),
+            // Everybody's own hours are checked against how long one booking takes.
+            ...(c.people && { people: c.people, slotMinutes: c.slotMinutes }),
           },
           parts,
           own: c,

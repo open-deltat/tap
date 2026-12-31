@@ -82,7 +82,7 @@ export type AskKind = Ask["kind"];
 // Answers
 
 /** What booking here is like for somebody who comes through delt.at. */
-export const THROUGH = ["here", "card", "requests"] as const;
+export const THROUGH = ["here", "card", "requests", "people"] as const;
 
 const Week = z
   .partialRecord(z.enum(["0", "1", "2", "3", "4", "5", "6"]), z.array(z.object({ start: z.string().max(5), end: z.string().max(5) })).max(42))

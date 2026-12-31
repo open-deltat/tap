@@ -104,6 +104,22 @@ describe.skipIf(!enabled)("giving a calendar away on a live deltat", () => {
     expect(time?.free).toContain(table);
   });
 
+  test("a prepared practice is closed for everybody on it, also with own hours, and opens for its new owner as it was", async () => {
+    const s = site();
+    const early = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((dow) => [dow, [{ start: "07:00", end: "09:00" }]]));
+    const id = await s.create({ people: [{ name: "Ada", week: early }, { name: "Ben" }] });
+    const [ada, ben] = (s.registry.get(id)?.floor?.items ?? []).map((i) => i.id) as [string, string];
+    const { code, closed } = must(await s.handovers.offer(GIVER, id));
+    expect(closed).toBe(true);
+    for (const one of [id, ada, ben]) expect(await s.dt.availability.get({ resourceId: one, start: s.at(0).start, end: s.at(0).start + DAY })).toEqual([]);
+    expect([(await s.book(ada, 7)).ok, (await s.book(ben, 10)).ok]).toEqual([false, false]);
+
+    must(await s.handovers.take(code, TAKER));
+    must(await openOwnedCalendar(s, { id, owner: TAKER }));
+    expect([(await s.book(ada, 7)).ok, (await s.book(ben, 7)).ok, (await s.book(ada, 10)).ok, (await s.book(ben, 10)).ok]).toEqual([true, false, false, true]);
+    expect(must(await getOwnedCalendar(s, { id, owner: TAKER })).bookings).toHaveLength(2);
+  });
+
   test("a guest keeps the booking, and only the new owner can cancel it", async () => {
     const s = site();
     const id = await s.create();

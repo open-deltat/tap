@@ -19,10 +19,11 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { CEILINGS, type CancelRule, type Filled } from "../lib/booking-rules";
+import type { Held } from "../lib/anyone-free";
+import { CEILINGS, type Filled } from "../lib/booking-rules";
 import { holdBudget, type HoldCaller } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
-import { readPlaceDay } from "../lib/place-service";
+import { NOBODY_FREE, readListTimes, readPlaceDay, type ListOpenTime } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
 import { slotReadStart } from "../lib/slots";
 import { getPublicBookable } from "./public-bookables";
@@ -77,12 +78,17 @@ export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]>
   return (await getPublicBookable(id)) ? readPlaceDay(deps, id, day, await accountHere()) : [];
 }
 
+/** The free time of everybody on a list of people or rooms, as getPublicOpenTime for one calendar. A calendar on another server never comes with a list (guest-desk.ts). */
+export async function getListTimes(id: string): Promise<ListOpenTime> {
+  return (await getPublicBookable(id)) ? readListTimes(deps, id, await accountHere()) : NOBODY_FREE;
+}
+
 /** Hold one time for whoever is signed in, or for a visitor where the owner allows it (guest-booking.ts). */
 export async function holdPublicSlot(
   picked: readonly string[],
   start: number,
   end: number
-): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
+): Promise<Outcome<Held & { mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Pick again." };
   const guest = await caller();

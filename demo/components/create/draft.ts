@@ -2,6 +2,7 @@ import type { CreateCalendarArgs } from "@open-deltat/examples/lib/calendars-mcp
 import type { StartId, StartingPoint } from "@open-deltat/examples/lib/starting-points";
 import { fromWeek, toWeek } from "@open-deltat/examples/lib/weekly-hours";
 import type { WeekHours } from "@open-deltat/examples/builder/schedule";
+import { fromArgs, toArgs, type PersonDraft } from "@/components/people/people-draft";
 
 // What the create form holds, and the create_calendar call it becomes. Numbers stay as they were
 // typed; whether one will do is for the service to say, which checks every calendar the same way.
@@ -14,6 +15,8 @@ export interface Settings {
   readonly price: string;
   readonly currency: string;
   readonly asksFirst: boolean;
+  /** The people or rooms on it, or null where it is booked as a whole or has a plan. */
+  readonly people: readonly PersonDraft[] | null;
 }
 
 /**
@@ -39,6 +42,7 @@ const asExample = ({ args }: StartingPoint): Settings => ({
   price: args.price ? String(args.price.amount) : "",
   currency: args.price?.currency ?? "EUR",
   asksFirst: args.takes_meeting_requests === true,
+  people: args.people_or_rooms ? fromArgs(args.people_or_rooms) : null,
 });
 
 export const settingsOf = (draft: Draft, point: StartingPoint): Settings => ({ ...asExample(point), ...draft.changed[point.id] });
@@ -59,7 +63,7 @@ export function priceCentsOf({ price }: Settings): number | null {
 
 /** `zone` is the visitor's own, for whoever picked none. */
 export function argsOf(draft: Draft, point: StartingPoint, zone: string): CreateCalendarArgs {
-  const { slotMinutes, week, places, freeAfter, price, currency, asksFirst } = settingsOf(draft, point);
+  const { slotMinutes, week, places, freeAfter, price, currency, asksFirst, people } = settingsOf(draft, point);
   const amount = amountOf(price);
   return {
     ...point.args,
@@ -71,6 +75,7 @@ export function argsOf(draft: Draft, point: StartingPoint, zone: string): Create
     buffer_minutes: Number(freeAfter),
     price: amount === null ? undefined : { amount, currency },
     takes_meeting_requests: asksFirst,
+    people_or_rooms: people ? toArgs(people) : undefined,
   };
 }
 

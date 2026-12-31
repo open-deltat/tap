@@ -288,7 +288,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       if (!found) return fail("No such request on a calendar you own.");
       const { request, record } = found;
       // Asked for before the owner drew a plan. Booking the calendar itself would close every table.
-      if (record.floor) return fail("This calendar has a floor plan now, so people book a table or seat. Decline the request and send its booking link instead.");
+      if (record.floor) return fail("People pick a table, seat, person or room on this calendar now. Decline the request and send its booking link instead.");
       const status = effectiveStatus(request, now());
       if (status !== "pending") return fail(`That request is already ${status}.`);
       if (approving.has(requestId)) return fail("That request is already being approved.");

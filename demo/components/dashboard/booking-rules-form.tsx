@@ -9,6 +9,7 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { MAX_QUESTIONS, MAX_QUESTION_LENGTH, type FieldErrors, type QuestionKind } from "@open-deltat/examples/lib/booking-questions";
 import { CEILINGS, DEFAULT_RULES, changeRules, personLimit } from "@open-deltat/examples/lib/booking-rules";
+import { isListed } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Field, TextArea, type Described } from "@/components/form-fields";
 import { Select } from "@/components/search/fields";
@@ -254,11 +255,13 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
               <div className="grid gap-4 sm:grid-cols-2">
                 {limit("bookingsPerDay", "Bookings on one day")}
                 {limit("bookingsPerWeek", "Bookings in one week")}
-                {limit("mostTogether", "Tables or seats one person can have at the same time", {
-                  note: "Left empty: a quarter of the plan, at least 2 and at most 10.",
-                  empty: "A quarter of the plan",
-                  className: "sm:col-span-2",
-                })}
+                {isListed(record)
+                  ? limit("mostTogether", "People or rooms one person can have at the same time", { note: "Left empty: one.", empty: "One", className: "sm:col-span-2" })
+                  : limit("mostTogether", "Tables or seats one person can have at the same time", {
+                      note: "Left empty: a quarter of the plan, at least 2 and at most 10.",
+                      empty: "A quarter of the plan",
+                      className: "sm:col-span-2",
+                    })}
               </div>
             </Group>
           ) : null}

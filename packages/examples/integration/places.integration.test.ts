@@ -666,7 +666,7 @@ describe.skipIf(!enabled)("another person's place", () => {
       renameOwnedCalendar(s.places, { id: a, owner: OWNER, name: "Table" }),
     ]);
     expect(new Set(tries.map(refusal))).toEqual(new Set(["You do not own this calendar."]));
-    expect(refusal(s.passes.create({ owner: OWNER, calendarId: id, ...window }))).toContain("a booking pass cannot book one table");
+    expect(refusal(s.passes.create({ owner: OWNER, calendarId: id, ...window }))).toContain("a booking pass cannot do that yet");
     expect((await s.meetings.request({ calendarId: a, requester: ANNA, contact: { name: "Anna", email: null, emailVerified: false }, start: Date.now() + DAY, end: Date.now() + DAY + HOUR })).ok).toBe(false);
     expect(await s.under(id)).toEqual(s.planned(id));
     expect(s.registry.list().map((r) => r.id)).toEqual([id]);
@@ -1032,7 +1032,7 @@ describe.skipIf(!enabled)("limits", () => {
     const made = await Promise.all(Array.from({ length: 4 }, () => s.create()));
     const saved = await Promise.all(made.map(({ id }) => s.draw(id, seats(300))));
     expect(saved.filter((r) => r.ok)).toHaveLength(3);
-    expect(new Set(saved.flatMap((r) => refusal(r) ?? []))).toEqual(new Set([`One account can have ${MAX_ITEMS_PER_OWNER} tables and seats in all.`]));
+    expect(new Set(saved.flatMap((r) => refusal(r) ?? []))).toEqual(new Set([`One account can have ${MAX_ITEMS_PER_OWNER} tables or seats in all.`]));
     for (const { id } of made) expect(await s.under(id)).toEqual(s.planned(id));
 
     const empty = the(made.find(({ id }) => s.planned(id).length === 0), "a calendar without a plan").id;

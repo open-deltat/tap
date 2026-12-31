@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Clock, Loader2, Save, Tag } from "lucide-react";
@@ -19,12 +20,15 @@ export function AvailabilityEditor({
   initialSlotMinutes,
   initialPriceCents,
   currency,
+  ownHours,
 }: {
   id: string;
   initialWeek: WeekHours;
   initialSlotMinutes: number;
   initialPriceCents: number | null;
   currency: string;
+  /** Names of the people or rooms on it that have hours of their own, which these don't change. */
+  ownHours: readonly string[];
 }) {
   const [week, setWeek] = useState<WeekHours>(initialWeek);
   const [slotMinutes, setSlotMinutes] = useState(initialSlotMinutes);
@@ -94,6 +98,15 @@ export function AvailabilityEditor({
           Weekly hours
           <InfoHint>The days and times this calendar is open. Bookers can only take slots inside these windows.</InfoHint>
         </Label>
+        {ownHours.length > 0 ? (
+          <p className="text-sm text-pretty text-dt-ink-2">
+            {new Intl.ListFormat("en-GB").format(ownHours)} {ownHours.length === 1 ? "has" : "have"} hours of their own, under{" "}
+            <Link href={`/dashboard/c/${id}?tab=people`} className="font-medium text-dt-ink underline underline-offset-4">
+              People or rooms
+            </Link>
+            .
+          </p>
+        ) : null}
         <WeekHoursEditor week={week} onChange={setWeek} />
       </div>
 

@@ -4,6 +4,7 @@ import { CEILINGS, DEFAULT_RULES, rulesInWords } from "./booking-rules";
 import { MAX_BUFFER_MINUTES, MAX_CAPACITY, MAX_CALENDARS_PER_OWNER } from "./my-calendars";
 import { DISPLAY_NAMES, DISPLAYS, NOT_YET } from "./calendar-displays";
 import { restaurantPlan, screenPlan } from "./example-plans";
+import { MAX_LISTED } from "./people-list";
 import { LIMITS } from "./site-limits";
 import type { ExampleId } from "../examples/config";
 import type { DaySchedule } from "../actions/schedule-window";
@@ -33,6 +34,7 @@ type WeeklyHours = Partial<Record<Day, { from: string; to: string }[]>>;
 
 /** An example zone for the calls; the guide tells the agent to use the business's own. */
 const ZONE = "Europe/Berlin";
+const MORNING = [{ from: "08:00", to: "12:00" }];
 
 export interface GuideStep {
   readonly tool: string;
@@ -321,10 +323,11 @@ export function calendarGuide() {
     what_a_calendar_is:
       "A calendar is one thing that can be booked: a person, a room, a table, a machine, or a group of identical ones. Each calendar has its own opening hours, time zone, slot length and booking link, and one booking takes one place on it.",
     choosing: [
-      "Make separate calendars when people choose which one they want (a named practitioner, a specific room), or when the things are not interchangeable.",
+      `Use one calendar with people_or_rooms when several people or rooms belong together and people choose between them, or take anyone who is free: a practice, a salon, a garage's lifts, courts, meeting rooms. Each is booked by itself and can have hours of their own, also outside the calendar's (up to ${MAX_LISTED}).`,
+      "Make separate calendars when each should have a booking page, booking rules or meeting requests of its own, or when the lengths of their bookings differ.",
       `Use one calendar with capacity when the places are identical and people only need one of them: a class of 12 is capacity 12, five identical e-bikes are capacity 5 (up to ${MAX_CAPACITY}).`,
       "Use one calendar with a floor_plan when people pick their own table, seat or spot: a restaurant is one calendar, a cinema is one per screen. People book one table or seat, or several together, and all of them share the calendar's hours, slot length and turnover.",
-      "The examples on delt.at also use calendars under calendars (a studio above its classes). The MCP cannot build that yet; each example below says what it builds instead.",
+      "A calendar has one level under it: its tables or seats, or its people or rooms. Some examples on delt.at go deeper, or have something with places under a calendar (a studio above its classes). The MCP cannot build that yet; each example below says what it builds instead.",
     ],
     turnover: `buffer_minutes keeps time free after each booking, for cleaning, resetting a table or charging (0 to ${MAX_BUFFER_MINUTES} minutes).`,
     hours_and_time_zones: `weekly_hours are in the calendar's own time zone, an IANA name; use the business's own (the steps below use ${ZONE}). Without weekly_hours a calendar is open Monday to Friday, 09:00 to 17:00. The slot length is ${ALLOWED_SLOT_MINUTES.join(", ")} minutes; the booking link offers slots of that length inside the opening hours.`,
@@ -350,9 +353,21 @@ export function calendarGuide() {
       "Every calendar belongs to the signed-in account that created it. Nobody else sees it in list_my_calendars, and nobody else can change it, read its meeting requests or mint passes for it. Other people reach it only through what the owner hands out: the booking link or calendar id (which show free times and let people book or ask, as takes_meeting_requests says) and booking passes. The booking link shows free times only, never other people's bookings.",
     company: {
       pattern:
-        "A team in one account: one calendar per person (Anna, Ben, Chris) and one per shared room (Meeting room, Studio). They are separate calendars side by side; the MCP cannot put them under one company calendar yet.",
+        "A team on one page: one calendar with people_or_rooms, everybody with their own days, as the step below makes it. Who has no preference gets anyone on it, so rooms booked by themselves go on another calendar. When a person approves each meeting themselves, or needs a booking pass, give them a calendar of their own beside it.",
+      steps: [
+        create({
+          name: "Practice",
+          slot_minutes: 30,
+          weekly_hours: { monday: MORNING, tuesday: MORNING, wednesday: MORNING, thursday: MORNING, friday: MORNING },
+          people_or_rooms: [
+            { name: "Anna", weekly_hours: { monday: MORNING, wednesday: MORNING } },
+            { name: "Ben", weekly_hours: { tuesday: [{ from: "13:00", to: "18:00" }], saturday: MORNING } },
+            { name: "Chris" },
+          ],
+        }),
+      ],
       reaching_each:
-        "Each calendar has its own booking link, its own meeting requests and its own booking passes. Hand a client Anna's link to ask Anna, or mint a pass on the Meeting room to let one agent book the room. A person and a room cannot be booked together in one step yet.",
+        "The booking link shows everybody, and each one also has a link of their own. Separate calendars each have their own booking link, meeting requests and booking passes. A person and a room cannot be booked together in one step yet.",
       requests_or_direct:
         "Give a person's calendar takes_meeting_requests true when that person wants to approve each meeting. Leave it false when anyone with the booking link, or with a booking pass, may book a free time directly, as for a shared room.",
       who_manages:
@@ -364,7 +379,7 @@ export function calendarGuide() {
       not_yet: NOT_YET,
     },
     changing_and_undoing:
-      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price, booking rules or whether it takes requests, and set_floor_plan its tables or seats; bookings already made stay. close_for_once closes a day, some hours or a table without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
+      "update_calendar changes a calendar's name, hours, slot length, places, turnover, price, booking rules or whether it takes requests, set_floor_plan its tables or seats, and change_people_or_rooms its people or rooms; bookings already made stay. close_for_once closes a day, some hours, a table or a person without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
     limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place. One calendar keeps up to ${LIMITS.recordsPerCalendar.toLocaleString("en")} bookings, and all calendars of one account ${LIMITS.recordsPerOwner.toLocaleString("en")}. One account can have ${LIMITS.bookingsPerAccount} bookings ahead on other people's calendars.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };

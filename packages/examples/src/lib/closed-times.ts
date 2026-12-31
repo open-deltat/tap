@@ -3,7 +3,9 @@ import { z } from "zod";
 import { expandRecurrence } from "@open-deltat/client/recurrence";
 import type { Outcome } from "./bookable-service";
 import { calendarWrites } from "./calendar-writes";
-import { wholeDay } from "./offered-times";
+import { writeOpenHours } from "./open-hours";
+import { dayAt, withOwnHours } from "./own-hours";
+import { isList } from "./people-list";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import type { Slot } from "./slots";
 
@@ -27,7 +29,7 @@ export const MAX_CLOSED_TIMES = 200;
 export const CloseInput = z
   .strictObject({
     /** Tables or seats by id, or null for everything. */
-    items: z.array(z.string()).min(1, "Pick at least one table or seat.").nullable(),
+    items: z.array(z.string()).min(1, "Pick at least one.").nullable(),
     /** The first day, by the clock there, and the last one, the same when it is one day. */
     fromDay: z.iso.date("A day is written YYYY-MM-DD."),
     toDay: z.iso.date("A day is written YYYY-MM-DD."),
@@ -54,9 +56,10 @@ export interface ClosedTimesDeps {
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 const NOT_YOURS = "You do not own this calendar.";
 
-function spanOf(record: BookableRecord, { fromDay, toDay, hours }: CloseInput): Slot | null {
+/** What is closed of `id`, the calendar or one on it: a whole day is as long as the day of whoever is there (dayAt). */
+function spanOf(record: BookableRecord, id: string, { fromDay, toDay, hours }: CloseInput): Slot | null {
   if (!hours) {
-    const [first, last] = [wholeDay(record, fromDay), wholeDay(record, toDay)];
+    const [first, last] = [dayAt(record, id, fromDay), dayAt(record, id, toDay)];
     return first && last && { start: first.start, end: last.end };
   }
   // Clocks that change can cut a time in two. What lies between is closed as well.
@@ -91,31 +94,38 @@ export async function closeForOnce(
     if (!record) return fail(NOT_YOURS);
     const onPlan = new Set(record.floor?.items.map((i) => i.id));
     const items = parsed.data.items && [...new Set(parsed.data.items)];
-    if (items?.some((id) => !onPlan.has(id))) return fail("One of these tables or seats is not on the plan any more. Load it again.");
-    const span = spanOf(record, parsed.data);
-    if (!span) return fail("The clocks change over that time. Pick other hours.");
-    if (span.end <= now) return fail("That time is over already.");
+    if (items?.some((id) => !onPlan.has(id))) return fail(`${isList(record.floor) ? "One of them is not on this calendar" : "One of these tables or seats is not on the plan"} any more. Load it again.`);
+    const targets = (items ?? [input.id]).flatMap((id) => {
+      const span = spanOf(record, id, parsed.data);
+      return span ? [{ id, span }] : [];
+    });
+    if (targets.length === 0) return fail("The clocks change over that time. Pick other hours.");
+    if (targets.every(({ span }) => span.end <= now)) return fail("That time is over already.");
 
-    const targets = items ?? [input.id];
-    const rules = new Map(await Promise.all(targets.map(async (id) => [id, (await dt.rules.get(id)).filter((r) => r.blocking)] as const)));
+    const rules = new Map(await Promise.all(targets.map(async ({ id }) => [id, (await dt.rules.get(id)).filter((r) => r.blocking)] as const)));
     // Asked twice, it is closed once.
-    const open = targets.filter((id) => !rules.get(id)?.some((r) => r.start <= span.start && r.end >= span.end));
+    const open = targets.filter(({ id, span }) => !rules.get(id)?.some((r) => r.start <= span.start && r.end >= span.end));
     const over = [...rules.values()].flat().filter((r) => r.end <= now);
     await Promise.all(over.map((r) => dt.rules.delete(r.id)));
-    if (open.some((id) => (rules.get(id) ?? []).filter((r) => r.end > now).length >= MAX_CLOSED_TIMES)) {
+    if (open.some(({ id }) => (rules.get(id) ?? []).filter((r) => r.end > now).length >= MAX_CLOSED_TIMES)) {
       return fail(`That is closed ${MAX_CLOSED_TIMES} times already. Close longer times instead, or change the weekly hours.`);
     }
-    await dt.rules.create(open.map((resourceId) => ({ resourceId, ...span, blocking: true })));
+    await dt.rules.create(open.map(({ id, span }) => ({ resourceId: id, ...span, blocking: true })));
 
-    const within = items ?? resourceIdsOf(record);
+    const spans = new Map(items ? targets.map(({ id, span }) => [id, span]) : resourceIdsOf(record).flatMap((id) => targets.map(({ span }) => [id, span])));
+    const isIn = (b: Slot & { readonly resourceId: string }) => {
+      const span = spans.get(b.resourceId);
+      return span !== undefined && b.start < span.end && b.end > span.start;
+    };
+    const [within, around] = [[...spans.keys()], { start: Math.min(...targets.map((t) => t.span.start)), end: Math.max(...targets.map((t) => t.span.end)) }];
     // A guest who is about to confirm or is paying still gets the time. Holds first: one that is booked
     // in between is then counted twice, not missed.
-    const held = Object.values(await dt.holds.getMany(within, span)).flat().filter((h) => h.expiresAt > now);
-    const booked = Object.values(await dt.bookings.getMany(within, span)).flat().filter((b) => b.end > now);
+    const held = Object.values(await dt.holds.getMany(within, around)).flat().filter((h) => h.expiresAt > now && isIn(h));
+    const booked = Object.values(await dt.bookings.getMany(within, around)).flat().filter((b) => b.end > now && isIn(b));
     return {
       ok: true,
       value: {
-        closed: (await closedTimes(dt, record, now)).filter((c) => targets.includes(c.resourceId) && c.start <= span.start && c.end >= span.end),
+        closed: (await closedTimes(dt, record, now)).filter((c) => targets.some(({ id, span }) => id === c.resourceId && c.start <= span.start && c.end >= span.end)),
         stillBooked: held.length + booked.length,
       },
     };
@@ -124,11 +134,19 @@ export async function closeForOnce(
 
 /** Open again what was closed for once. The weekly hours decide then, as before. */
 export async function openAgain(deps: ClosedTimesDeps, input: { id: string; owner: string; closedId: string }): Promise<Outcome<null>> {
-  const record = deps.registry.authorizeOwner(input.id, input.owner);
-  if (!record) return fail(NOT_YOURS);
-  // deltat deletes a rule by its bare id, so it has to be one of this calendar's, and one that closes.
-  const mine = await closedTimes(deps.dt, record, (deps.now ?? Date.now)());
-  if (!mine.some((c) => c.id === input.closedId)) return fail("That is open already.");
-  await deps.dt.rules.delete(input.closedId);
-  return { ok: true, value: null };
+  if (!deps.registry.authorizeOwner(input.id, input.owner)) return fail(NOT_YOURS);
+  return calendarWrites(input.id, async (): Promise<Outcome<null>> => {
+    const record = deps.registry.authorizeOwner(input.id, input.owner);
+    if (!record) return fail(NOT_YOURS);
+    const now = (deps.now ?? Date.now)();
+    // deltat deletes a rule by its bare id, so it has to be one of this calendar's, and one that closes.
+    const mine = await closedTimes(deps.dt, record, now);
+    const closed = mine.find((c) => c.id === input.closedId);
+    if (!closed) return fail("That is open already.");
+    await deps.dt.rules.delete(closed.id);
+    // Hours that were written while all was closed leave that time out (open-hours.ts).
+    if (closed.resourceId !== record.id || record.notOpenYet || !withOwnHours(record.floor)) return { ok: true, value: null };
+    const written = await writeOpenHours(deps.dt, record, now).catch(() => null);
+    return written?.ok ? written : fail("It is open again, but not everybody's own hours could be written just now. Save one of them again.");
+  });
 }

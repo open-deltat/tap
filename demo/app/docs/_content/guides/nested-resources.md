@@ -94,4 +94,4 @@ await db.bookings.create([
 
 Each of these is [a test against a real Δt](https://github.com/open-deltat/tap/tree/main/packages/client/integration/setups), one file per kind of business.
 
-The calendars people create on this site have two levels, a calendar and its tables or seats. Deeper trees are for apps built with the SDK.
+The calendars people create on this site have two levels: a calendar and its tables or seats, or a calendar and its people or rooms, each with hours of its own if they differ. [Create one](/new) for a practice, a salon or a garage in a minute. Deeper trees are for apps built with the SDK.

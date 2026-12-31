@@ -4,6 +4,7 @@ import { Answer, MAX_LONG_ANSWER, MAX_QUESTIONS, MAX_QUESTION_LENGTH } from "../
 import { BookingRules } from "../booking-rules";
 import { FloorPlanInputSchema, MAX_FLOOR_ITEMS, MAX_ITEM_NAME_LENGTH } from "../floor-plan";
 import { formatMoney } from "../money";
+import { Listed, MAX_LISTED, MAX_LISTED_NAME_LENGTH } from "../people-list";
 
 // The file in an export that says everything about its calendars, so that nothing has to be guessed when
 // they are brought into another account or onto another server. The export (lib/export) writes it and the
@@ -14,14 +15,18 @@ import { formatMoney } from "../money";
 
 export const SETTINGS_FILE = "settings-for-deltat.json";
 const FORMAT = "deltat-calendars";
-/** Goes up with every change to the schema, also when something is only added: an older site would otherwise lose it without a word. */
-const VERSION = 1;
+/**
+ * Goes up with every change to the schema, also when something is only added: an older site would otherwise lose it without a word.
+ * 1: until there were lists of people or rooms. Still read.
+ */
+const VERSION = 2;
 
 const Moment = z.iso.datetime();
 const Money = z.strictObject({ cents: z.number().int().min(0), currency: z.string().max(3) });
 /** Long enough for whatever an old calendar had in a title. */
 const Words = z.string().max(20_000);
-const TableName = z.string().min(1).max(MAX_ITEM_NAME_LENGTH);
+/** Of a table or seat on a plan, or of a person or room on a list. */
+const TableName = z.string().min(1).max(Math.max(MAX_ITEM_NAME_LENGTH, MAX_LISTED_NAME_LENGTH));
 const Hours = z.array(z.strictObject({ start: z.string().max(5), end: z.string().max(5) })).max(50);
 const FEW = 1_000;
 
@@ -71,17 +76,22 @@ const OwnCalendar = z.strictObject({
   /** How search finds it, or null. */
   listing: z.strictObject({ kind: z.string().max(100), place: z.string().max(500), lat: z.number(), lon: z.number(), website: z.string().max(500).optional() }).nullable(),
   plan: Plan.nullable(),
+  /** A list of people or rooms instead of a plan, each with its own hours where it has some. */
+  people: z.array(Listed).min(1).max(MAX_LISTED).nullable().default(null),
   /** Closed for once, all of it or one table. */
   closed: z.array(z.strictObject({ start: Moment, end: Moment, table: TableName.optional() })).max(100_000),
   bookings: z.array(OwnBooking),
 });
 export type OwnCalendar = Readonly<z.output<typeof OwnCalendar>>;
 
+/** What people pick from on it, on its plan or its list. */
+export const partsOf = ({ plan, people }: Pick<OwnCalendar, "plan" | "people">): readonly { readonly name: string }[] => plan?.items ?? people ?? [];
+
 const Head = z.object({ format: z.literal(FORMAT), version: z.number() });
 /** The bookings are looked at one by one afterwards, because there can be a great many. */
 const File = z.strictObject({
   format: z.literal(FORMAT),
-  version: z.literal(VERSION),
+  version: z.number().int().min(1).max(VERSION),
   exportedAt: Moment,
   calendars: z.array(OwnCalendar.extend({ bookings: z.array(z.unknown()) })).max(FEW),
 });

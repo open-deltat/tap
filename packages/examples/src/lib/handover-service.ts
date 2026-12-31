@@ -6,6 +6,7 @@ import { inUse, whileClosing } from "./closing";
 import { CLAIM_DAYS, isOffered, ownerHash, type HandedOver } from "./handover";
 import { hashManageKey, mintManageKey } from "./manage-key";
 import { NOT_YOURS } from "./my-calendars";
+import { clearOpenHours } from "./open-hours";
 import { MAX_ITEMS_PER_OWNER } from "./place-service";
 import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import type { PurchaseStore } from "./purchases";
@@ -76,7 +77,7 @@ const HELD = "Somebody is booking a time on it right now. Try again in a few min
 const OWN_LINK = "This calendar is yours already, so nothing changed. Send the link to whoever is to have it.";
 const PAYING = "Somebody is paying for a time there at this moment. Press again in a minute.";
 const COPYING = "Bookings are being copied into this calendar at this moment. Press again in a minute.";
-const TOO_MANY_TABLES = `One account can have ${MAX_ITEMS_PER_OWNER} tables and seats in all, and with this calendar it would be more.`;
+const TOO_MANY_TABLES = `One account can have ${MAX_ITEMS_PER_OWNER} tables, seats, people and rooms in all, and with this calendar it would be more.`;
 const TOO_MANY_BOOKINGS = `One owner can have ${LIMITS.recordsPerOwner.toLocaleString("en")} bookings on all their calendars, and with this calendar it would be more. Delete one you no longer need, or try again in a few days.`;
 
 export function createHandovers(deps: HandoverDeps): Handovers {
@@ -99,9 +100,9 @@ export function createHandovers(deps: HandoverDeps): Handovers {
   };
 
   /** The calendar's own entry already keeps everybody out. This only keeps deltat's answer the same. */
-  const shut = (calendarId: string) =>
-    dt.rules.replaceOpenHours(calendarId, []).catch((err: unknown) => {
-      console.error(`the hours of ${calendarId} are still in deltat, though nobody can book on it:`, err instanceof Error ? err.message : "unknown error");
+  const shut = (record: BookableRecord) =>
+    clearOpenHours(dt, record).catch((err: unknown) => {
+      console.error(`the hours of ${record.id} are still in deltat, though nobody can book on it:`, err instanceof Error ? err.message : "unknown error");
     });
 
   /** Whoever has just taken it, asking again because the answer got lost. */
@@ -127,7 +128,7 @@ export function createHandovers(deps: HandoverDeps): Handovers {
             current.owner === owner ? { handover: { state: "offered", hash: hashManageKey(code), until }, ...(closed && { notOpenYet: "prepared" }) } : null
           );
           if (!offered) return fail(NOT_YOURS);
-          if (closed) await shut(calendarId);
+          if (closed) await shut(record);
           return ok({ code, until, closed: offered.notOpenYet !== null });
         });
       });
@@ -204,7 +205,7 @@ export function createHandovers(deps: HandoverDeps): Handovers {
         const refused = registry.handOver(calendarId, ({ handover }) =>
           isOffered(handover, now()) && handover.hash === hashManageKey(code) ? { handover: { state: "refused", at: now() }, notOpenYet: "prepared" } : null
         );
-        if (refused) await shut(calendarId);
+        if (refused) await shut(refused);
         return refused !== null;
       });
     },
