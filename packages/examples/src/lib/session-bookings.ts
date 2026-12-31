@@ -5,9 +5,7 @@ import type { Booking } from "@open-deltat/client";
 // a module-level reaper cancels expired ones so the shared examples self-clean even if the
 // visitor closes the tab. Seeded example bookings are never registered, so they persist.
 //
-// In-memory + grouped by session id. This lives in the long-running custom server process; all
-// booking server actions share this module instance, so a registry + reaper here catches every
-// visitor booking without touching server.ts.
+// In-memory + grouped by session id, in the long-running custom server process.
 
 export const BOOKING_TTL_MS = 30_000;
 const SWEEP_MS = 2_000;
@@ -18,7 +16,9 @@ export interface TrackedBooking {
   expiresAt: number;
 }
 
-const bySession = new Map<string, TrackedBooking[]>();
+// On globalThis, so that a visitor also finds and resets what they booked over the live connection (server.ts).
+const shared = globalThis as typeof globalThis & { __deltatDemoBookings?: Map<string, TrackedBooking[]> };
+const bySession = (shared.__deltatDemoBookings ??= new Map<string, TrackedBooking[]>());
 
 let reaperStarted = false;
 function ensureReaper(): void {

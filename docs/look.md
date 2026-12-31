@@ -4,6 +4,14 @@ The model is the example restaurant: `packages/examples/src/examples/restaurant/
 
 Institutional and precise, with one warm moment per page. White cards on a cool light grey, navy text, big tight headings, one strong green.
 
+## What every page does
+
+- **If Δt can do it, the page does it, at once.** What is picked is held in Δt from that click (`useHold`) and says so on the thing itself and on the ticket, with the time that is left. What the page only suggests is not held.
+- **If we have the data, show it as a picture** that needs no reading. Whoever looks for a second knows what is free, taken, held by somebody else, theirs, or too small. An icon and a number instead of a word. The sentence is on hover and in the label ("6 seats, taken").
+- What cannot be had fades: a taken table, a time without room, a day on which so many do not fit. Never crossed out, never a page without a way on: the nearest times with room, else the nearest days.
+- Friday to Sunday stand apart from the week. How full a day is, is seen on the day.
+- "Live" stays on while somebody uses the page.
+
 ## Colour
 
 Only the `dt-*` tokens in `demo/app/globals.css`, which carry light and dark. No other hex value, except on the dark band.
@@ -14,12 +22,13 @@ Only the `dt-*` tokens in `demo/app/globals.css`, which carry light and dark. No
 | text, second text, small print | `ink`, `ink-2`, `ink-3` |
 | the one main button of a screen | `action` with `on-action` (`ACCENT_CTA`) |
 | free, live | `accent`, as text `accent-ink` |
-| what the visitor picked | `ink` with `on-ink` |
-| somebody else has or takes it | taken is grey, the moment it is taken is `held` (amber) |
+| what the visitor picked, and holds | `ink` with `on-ink` |
+| somebody else is booking it | `held` (amber) |
+| taken | grey, and faded to about a third |
 
-- Colour is never the only sign: a word says it too ("Taken", "Full").
+- Colour is never the only sign: the shape says it too (a dashed line, a clock, a filled chair).
 - Green covers little. A second button is white with a line, a third is text.
-- The dark band (navy to deep green, slanted foot) is for the top of a page with something live in it. One per page, never on forms, docs or lists.
+- The dark band (`band.webp`, navy to deep green, slanted foot) is for the top of a page with something live in it. One per page, never on forms, docs or lists.
 
 ## Type, shape, space
 

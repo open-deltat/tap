@@ -150,7 +150,7 @@ function Booker({
     };
     ws.onopen = () => {
       holdSentAt.current = performance.now();
-      ws.send(JSON.stringify({ type: "hold", resourceId: seatId, start: slot.start, end: slot.end }));
+      ws.send(JSON.stringify({ type: "hold", places: [seatId], start: slot.start, end: slot.end }));
     };
     ws.onerror = revert;
     // The server rejects a hold with a {type:"error"} MESSAGE (not a transport error), so onerror

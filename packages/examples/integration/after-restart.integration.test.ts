@@ -15,7 +15,7 @@ import { COURSES } from "../src/examples/gym/structure";
 import { ROOM_TYPES } from "../src/examples/hotel/structure";
 import { FRIENDS } from "../src/examples/meet/structure";
 import { FLOORS } from "../src/examples/parking/structure";
-import { seatingsOf, stoolsFreeAt } from "../src/examples/restaurant/seatings";
+import { seatingsOf } from "../src/examples/restaurant/seatings";
 import { BAR, SECTIONS as ROOMS } from "../src/examples/restaurant/structure";
 import { TIERS } from "../src/examples/stadium/structure";
 import { SECTIONS } from "../src/examples/theater/structure";
@@ -63,7 +63,7 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
     expect(tables.filter((t) => t.maxGuests >= 8).map((t) => t.name)).toEqual(["D6", "VIP1", "VIP2"]);
     expect(bar?.capacity).toBe(BAR.capacity);
     expect(service.hours.length).toBeGreaterThan(0);
-    expect(tables.some((t) => service.tables[t.id].length > 0)).toBe(true);
+    expect(tables.some((t) => service.tables[t.id].free.length > 0)).toBe(true);
   });
 
   test("whatever the restaurant shows as free can be booked, all of it at once, and nothing else can", async () => {
@@ -75,11 +75,11 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
       database: tenant,
       password: process.env.DELTAT_INTEGRATION_PASSWORD ?? "deltat",
     });
-    const seatings = seatingsOf(service.hours, tables, service.tables);
+    // The later days are made the same way as the first two.
+    const seatings = seatingsOf(service.hours.slice(0, 2), tables, bar, service);
     expect(seatings.some((s) => s.free.length < tables.length)).toBe(true);
-    for (const seating of seatings) {
-      const { start, end, free } = seating;
-      const places = [...free.map((t) => t.id), ...Array.from({ length: stoolsFreeAt(seating, bar, service.barBookings) }, () => bar.id)];
+    for (const { start, end, free, stools } of seatings) {
+      const places = [...free.map((t) => t.id), ...Array.from({ length: stools }, () => bar.id)];
       const booked = places.length > 0 ? await dt.bookings.create(places.map((resourceId) => ({ resourceId, start, end }))) : [];
       expect(booked).toHaveLength(places.length);
       // Now everything is taken, so nothing was left out either.

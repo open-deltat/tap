@@ -1,42 +1,63 @@
 import { describe, expect, test } from "bun:test";
-import type { Table } from "./read";
-import { fitting, openNear, seatingsOf, stoolsFreeAt } from "./seatings";
+import type { AvailabilitySlot } from "../../lib/schemas";
+import type { Service, Table } from "./read";
+import { busynessOf, fitting, hasRoom, openNear, seatingsOf, stoolsFreeAt } from "./seatings";
 
 const HOUR = 3_600_000;
 const table = (id: string, maxGuests: number): Table => ({ id, name: id, section: "Room", maxGuests, capacity: 1, bufferMinutes: 30 });
 const TABLES = [table("eight", 8), table("two", 2)];
+const BAR = { id: "bar", name: "Bar", capacity: 3, bufferMinutes: 30 };
 const open = { start: 11 * HOUR, end: 14 * HOUR };
+const from = (start: number, end: number, places = 1) => ({ start: start * HOUR, end: end * HOUR, places });
+
+const free = (times: Record<string, AvailabilitySlot[]>): Service["tables"] => Object.fromEntries(Object.entries(times).map(([id, spans]) => [id, { free: spans, unlessHeld: [] }]));
+const nobody = { booked: [], held: [] };
 
 describe("seatings", () => {
   test("begin every half hour, and the last one ends when the restaurant closes", () => {
-    const seatings = seatingsOf([open], TABLES, { eight: [open], two: [open] });
+    const seatings = seatingsOf([open], TABLES, null, { tables: free({ eight: [open], two: [open] }), bar: nobody });
     expect(seatings.map((s) => s.start / HOUR)).toEqual([11, 11.5, 12, 12.5]);
     expect(seatings.at(-1)?.end).toBe(open.end);
-    expect(seatingsOf([{ start: 0, end: HOUR }], TABLES, {})).toEqual([]);
+    expect(seatingsOf([{ start: 0, end: HOUR }], TABLES, null, { tables: {}, bar: nobody })).toEqual([]);
   });
 
   test("a table counts only if it is free for all of the seating, and the smallest comes first", () => {
-    const seatings = seatingsOf([open], TABLES, { eight: [open], two: [{ start: 12 * HOUR, end: open.end }] });
+    const seatings = seatingsOf([open], TABLES, null, { tables: free({ eight: [open], two: [{ start: 12 * HOUR, end: open.end }] }), bar: nobody });
     expect(seatings.map((s) => s.free.map((t) => t.id))).toEqual([["eight"], ["eight"], ["two", "eight"], ["two", "eight"]]);
     expect(seatings.map((s) => s.taken)).toEqual([0.5, 0.5, 0, 0]);
+    expect(busynessOf(seatings)).toBe(0.25);
+    expect(busynessOf([])).toBe(0);
   });
 
-  test("the closest time offered has a big enough table and has not begun", () => {
-    const seatings = seatingsOf([open], TABLES, { eight: [{ start: 12 * HOUR, end: open.end }], two: [open] });
+  test("what somebody else is booking right now is neither free nor taken", () => {
+    const [seating] = seatingsOf([open], TABLES, BAR, {
+      tables: { eight: { free: [], unlessHeld: [open] }, two: { free: [], unlessHeld: [] } },
+      bar: { booked: [from(11, 12.5)], held: [from(11, 12.5)] },
+    });
+    expect([seating.free, seating.held.map((t) => t.id)]).toEqual([[], ["eight"]]);
+    expect([seating.stools, seating.stoolsHeld]).toEqual([1, 1]);
+  });
+
+  test("the closest time offered has room and has not begun", () => {
+    const seatings = seatingsOf([open], TABLES, null, { tables: free({ eight: [{ start: 12 * HOUR, end: open.end }], two: [open] }), bar: nobody });
     expect(fitting(seatings[0], 4)).toEqual([]);
     expect(openNear(seatings, 4, 11 * HOUR, 0)[0]?.start).toBe(12 * HOUR);
     expect(openNear(seatings, 2, 11 * HOUR, 11 * HOUR)[0]?.start).toBe(11.5 * HOUR);
     expect(openNear(seatings, 9, 11 * HOUR, 0)).toEqual([]);
   });
 
+  test("a full dining room still has room for as many as fit at the bar", () => {
+    const [seating] = seatingsOf([open], TABLES, BAR, { tables: free({ eight: [], two: [] }), bar: nobody });
+    expect([hasRoom(seating, 3), hasRoom(seating, 4)]).toEqual([true, false]);
+  });
+
   test("two guests who come one after the other need one seat at the bar, and each seat is reset", () => {
-    const bar = { id: "bar", name: "Bar", capacity: 3, bufferMinutes: 30 };
-    const from = (start: number, end: number) => ({ start: start * HOUR, end: end * HOUR });
     const evening = from(18, 19.5);
-    expect(stoolsFreeAt(evening, bar, [])).toBe(3);
-    expect(stoolsFreeAt(evening, bar, [from(17, 18), from(18.5, 20)])).toBe(2);
-    expect(stoolsFreeAt(evening, bar, [from(17, 18), from(18.25, 20)])).toBe(1);
-    expect(stoolsFreeAt(evening, bar, [from(19.5, 21)])).toBe(2);
-    expect(stoolsFreeAt(evening, bar, [from(16, 17.5), from(20, 21)])).toBe(3);
+    expect(stoolsFreeAt(evening, BAR, [])).toBe(3);
+    expect(stoolsFreeAt(evening, BAR, [from(17, 18), from(18.5, 20)])).toBe(2);
+    expect(stoolsFreeAt(evening, BAR, [from(17, 18), from(18.25, 20)])).toBe(1);
+    expect(stoolsFreeAt(evening, BAR, [from(19.5, 21)])).toBe(2);
+    expect(stoolsFreeAt(evening, BAR, [from(16, 17.5), from(20, 21)])).toBe(3);
+    expect(stoolsFreeAt(evening, BAR, [from(18, 19.5, 2)])).toBe(1);
   });
 });

@@ -7,8 +7,10 @@ import next from "next";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import { dt, dtPublic } from "@open-deltat/examples/lib/deltat";
-import { DEMO_LIMITS, DemoSlot, demoBudget, readDemo } from "@open-deltat/examples/lib/demo-limits";
+import { demoBudget } from "@open-deltat/examples/lib/demo-limits";
+import { HoldMessage, openHoldLine } from "@open-deltat/examples/lib/hold-line";
 import { trackBookings } from "@open-deltat/examples/lib/session-bookings";
+import { VISITOR_COOKIE } from "@open-deltat/examples/lib/visitor";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
 import { isOwnersOnly } from "@open-deltat/examples/lib/public-bookables";
 import { forwardChanges } from "@open-deltat/examples/lib/live-changes";
@@ -52,15 +54,16 @@ const port = parseInt(process.env.PORT || "3000", 10);
 
 // Stream guard (server-authoritative, a browser timer can't be trusted). Each /ws stream is closed
 // after STREAM_MAX_AGE_MS so nobody can squat a live connection; the client is warned
-// STREAM_WARN_MS before so it can offer a one-tap "keep watching". Per-IP / total caps bound a
-// flood. 0 disables a limit. (deltat has its own per-connection guard for direct-pgwire attackers;
-// this is the per-browser-session control deltat can't do, since porsager multiplexes all browser
-// sockets onto one deltat connection.)
+// STREAM_WARN_MS before, and opens another one while somebody is using the page. A connection that
+// holds something counts from its last hold. Per-IP / total caps bound a flood. 0 disables a limit.
+// (deltat has its own per-connection guard for direct-pgwire attackers; this is the
+// per-browser-session control deltat can't do, since porsager multiplexes all browser sockets onto
+// one deltat connection.)
 const STREAM_MAX_AGE_MS = parseInt(process.env.STREAM_MAX_AGE_MS || "300000", 10); // 5 min
 const STREAM_WARN_MS = parseInt(process.env.STREAM_WARN_MS || "60000", 10); // warn 60s before
 const MAX_WS_PER_IP = parseInt(process.env.MAX_WS_PER_IP || "20", 10);
 const MAX_WS_TOTAL = parseInt(process.env.MAX_WS_TOTAL || "800", 10);
-const POLICY_CLOSE = 4002; // app-defined close code: "closed by server stream policy" (don't auto-reconnect)
+const POLICY_CLOSE = 4002; // app-defined close code: "closed by server stream policy" (don't reconnect unless somebody is there)
 // X-Forwarded-For is only trustworthy behind a proxy that overwrites it. The shipped compose
 // publishes port 3000 directly, so default to OFF and key the per-IP cap on the real socket address,
 // otherwise a single host forges a fresh XFF per upgrade and walks past MAX_WS_PER_IP.
@@ -68,6 +71,7 @@ const TRUST_PROXY = trustsProxy();
 if (!TRUST_PROXY) console.log("TRUST_PROXY is not set, so no internet address is blocked for being too fast. Accounts are.");
 
 const wsIp = new WeakMap<WebSocket, string>();
+const wsVisitor = new WeakMap<WebSocket, string>();
 const perIp = new Map<string, number>();
 let wsTotal = 0;
 
@@ -78,108 +82,48 @@ const app = next({ dev });
 const handle = app.getRequestHandler();
 
 // The WebSocket wire protocol, validated at the boundary so untrusted JSON never reaches deltat as
-// an unchecked `any`. The first message opens a live subscription (and on a demo optionally a hold);
-// later messages confirm it. deltat enforces the semantic limits on the values (span/timestamp ranges).
-const InitMessage = z.discriminatedUnion("type", [
+// an unchecked `any`. A connection either watches a calendar or, on a demo, holds and books places
+// (hold-line.ts). Its first message says which.
+const FirstMessage = z.union([
   z.object({ type: z.literal("subscribe"), resourceId: z.string().min(1).max(64), database: z.string().max(64).optional() }),
-  z.object({
-    type: z.literal("hold"),
-    resourceId: z.string().min(1).max(64),
-    database: z.string().max(64).optional(),
-    start: z.number().int(),
-    end: z.number().int(),
-  }),
+  HoldMessage,
 ]);
-const ConfirmMessage = z.object({ type: z.literal("confirm"), label: z.string().max(DEMO_LIMITS.labelLength).optional() });
-
-type InitMessage = z.infer<typeof InitMessage>;
-type ConfirmMessage = z.infer<typeof ConfirmMessage>;
 
 interface WsState {
   unlisten: (() => Promise<void>) | null;
-  holdId: string | null;
-  resourceId: string | null;
-  start: number | null;
-  end: number | null;
+  holds: ReturnType<typeof openHoldLine> | null;
 }
 
-const spend = (ws: WebSocket) => demoBudget(wsIp.get(ws) ?? "unknown", 1);
-
-async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
-  if (!mayAccess(msg.resourceId, msg.database)) {
+async function watch(ws: WebSocket, state: WsState, { resourceId, database }: { resourceId: string; database?: string }) {
+  if (!mayAccess(resourceId, database)) {
     throw new Error("Unknown bookable");
   }
-  // A socket can't tell who it is, so on a real person's calendar it takes nothing off sale. The booking
-  // page and the assistants' tools know the account, and they are the ways in.
-  if (msg.type === "hold" && msg.database === "public") {
-    throw new Error("This connection only shows changes. Book on the calendar's own page.");
-  }
-  if (msg.type === "hold") {
-    readDemo(DemoSlot, msg);
-    spend(ws);
-  }
-  state.resourceId = msg.resourceId;
-  const client = clientFor(msg.database);
-
+  const client = clientFor(database);
   state.unlisten = await forwardChanges(
-    (resourceId, onEvent) => client.events.listen(resourceId, onEvent),
-    msg.resourceId,
+    (id, onEvent) => client.events.listen(id, onEvent),
+    resourceId,
     (frame) => {
       if (ws.readyState === ws.OPEN) ws.send(frame);
     }
   );
-
-  if (msg.type === "hold") {
-    state.start = msg.start;
-    state.end = msg.end;
-    const hold = await dt.holds.place({
-      resourceId: msg.resourceId,
-      start: msg.start,
-      end: msg.end,
-      expiresAt: Date.now() + 300_000,
-    });
-    state.holdId = hold.id;
-  }
 }
 
-async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage) {
-  if (!state.holdId || !state.resourceId || state.start == null || state.end == null) {
-    ws.send(JSON.stringify({ type: "error", message: "No active hold to confirm" }));
-    return;
-  }
-
-  try {
-    spend(ws);
-    const holdId = state.holdId;
-    state.holdId = null;
-
-    // Release the hold BEFORE booking: deltat treats an active hold as a conflict, so
-    // booking the same span while the hold is still live rejects the booking against the
-    // client's own hold (same root cause as the seat-batch path).
-    try { await dt.holds.release(holdId); } catch {}
-
-    const [booking] = await dt.bookings.create([{
-      resourceId: state.resourceId,
-      start: state.start,
-      end: state.end,
-      label: msg.label || undefined,
-    }]);
-
-    // Self-clean like every other demo booking: the WS path has no visitor cookie, so register it
-    // under a shared "ws" key and let the module reaper cancel it after the short TTL.
-    trackBookings("ws", [booking], Date.now());
-
-    ws.send(JSON.stringify({ type: "confirmed", booking }));
-  } catch (err) {
-    ws.send(JSON.stringify({ type: "error", message: String(err) }));
-  }
+function openHolds(ws: WebSocket, onHeld: () => void) {
+  if (ownSite()) throw new Error("Unknown bookable");
+  return openHoldLine({
+    dt,
+    spend: (count) => demoBudget(wsIp.get(ws) ?? "unknown", count),
+    send: (answer) => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(answer));
+    },
+    onHeld,
+    // Self-clean like every other demo booking.
+    onBooked: (bookings) => trackBookings(wsVisitor.get(ws) ?? "no-cookie", bookings, Date.now()),
+  });
 }
 
 async function handleClose(state: WsState) {
-  if (state.holdId) {
-    try { await dt.holds.release(state.holdId); } catch {}
-    state.holdId = null;
-  }
+  await state.holds?.close();
   if (state.unlisten) {
     try { await state.unlisten(); } catch {}
     state.unlisten = null;
@@ -232,6 +176,8 @@ server.on("upgrade", (req, socket, head) => {
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
     wsIp.set(ws, ip);
+    const visitor = req.headers.cookie?.split("; ").find((c) => c.startsWith(`${VISITOR_COOKIE}=`));
+    if (visitor) wsVisitor.set(ws, visitor.slice(VISITOR_COOKIE.length + 1));
     perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
     wsTotal += 1;
     wss.emit("connection", ws);
@@ -239,56 +185,64 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 wss.on("connection", (ws) => {
-  const state: WsState = { unlisten: null, holdId: null, resourceId: null, start: null, end: null };
+  const state: WsState = { unlisten: null, holds: null };
   let initialized = false;
   let initStarted = false;
+
+  // Server-authoritative stream lifetime: warn, then close by policy. The client is told via a
+  // `__expiring` frame, and on close it gets the POLICY_CLOSE code so it pauses instead of
+  // reconnect-storming when nobody is there.
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  const startLifetime = () => {
+    timers.forEach(clearTimeout);
+    if (STREAM_MAX_AGE_MS <= 0) return;
+    timers = [
+      setTimeout(() => {
+        if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: "__expiring", seconds: Math.round(STREAM_WARN_MS / 1000) }));
+      }, Math.max(0, STREAM_MAX_AGE_MS - STREAM_WARN_MS)),
+      setTimeout(() => {
+        if (ws.readyState !== ws.OPEN) return;
+        ws.send(JSON.stringify({ type: "__closing" }));
+        ws.close(POLICY_CLOSE, "stream age limit");
+      }, STREAM_MAX_AGE_MS),
+    ];
+  };
+  startLifetime();
 
   ws.on("message", async (raw) => {
     try {
       const json: unknown = JSON.parse(String(raw));
+      if (state.holds) return await state.holds.take(HoldMessage.parse(json));
 
       if (!initialized) {
         // One init per socket. initStarted gates re-entry while the awaited init is in flight, so a
-        // second frame can't open a second subscription/hold; initialized flips only after init
+        // second frame can't open a second subscription; initialized flips only after init
         // succeeds, so a failed init still hits the `if (!initialized) ws.close()` path below.
         if (initStarted) return;
         initStarted = true;
-        await handleInit(ws, state, InitMessage.parse(json));
+        const first = FirstMessage.parse(json);
+        if (first.type !== "subscribe") {
+          // A socket can't tell who it is, so on a real person's calendar it takes nothing off sale. The booking
+          // page and the assistants' tools know the account, and they are the ways in.
+          if (first.type === "hold" && first.database === "public") throw new Error("This connection only shows changes. Book on the calendar's own page.");
+          state.holds = openHolds(ws, startLifetime);
+          initialized = true;
+          return await state.holds.take(first);
+        }
+        await watch(ws, state, first);
         initialized = true;
         // If the socket closed while init was awaiting, ws.on("close") already ran against an
-        // unpopulated state and released nothing; clean up the now-assigned hold/listener here so
-        // neither leaks until expiry.
+        // unpopulated state; clean up the now-assigned listener here so it doesn't leak.
         if (ws.readyState !== ws.OPEN) await handleClose(state);
         return;
       }
 
-      await handleConfirm(ws, state, ConfirmMessage.parse(json));
+      throw new Error("This connection only shows changes.");
     } catch (err) {
       ws.send(JSON.stringify({ type: "error", message: String(err) }));
       if (!initialized) ws.close();
     }
   });
-
-  // Server-authoritative stream lifetime: warn, then close by policy. The client is told via a
-  // `__expiring` frame so it can offer "keep watching" (a fresh subscribe), and on close it gets the
-  // POLICY_CLOSE code so it pauses instead of reconnect-storming.
-  const warnTimer =
-    STREAM_MAX_AGE_MS > 0
-      ? setTimeout(() => {
-          if (ws.readyState === ws.OPEN) {
-            ws.send(JSON.stringify({ type: "__expiring", seconds: Math.round(STREAM_WARN_MS / 1000) }));
-          }
-        }, Math.max(0, STREAM_MAX_AGE_MS - STREAM_WARN_MS))
-      : null;
-  const closeTimer =
-    STREAM_MAX_AGE_MS > 0
-      ? setTimeout(() => {
-          if (ws.readyState === ws.OPEN) {
-            ws.send(JSON.stringify({ type: "__closing" }));
-            ws.close(POLICY_CLOSE, "stream age limit");
-          }
-        }, STREAM_MAX_AGE_MS)
-      : null;
 
   const ping = setInterval(() => {
     if (ws.readyState === ws.OPEN) ws.ping();
@@ -298,8 +252,7 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     handleClose(state);
     clearInterval(ping);
-    if (warnTimer) clearTimeout(warnTimer);
-    if (closeTimer) clearTimeout(closeTimer);
+    timers.forEach(clearTimeout);
     const ip = wsIp.get(ws);
     if (ip) {
       const n = (perIp.get(ip) ?? 1) - 1;
