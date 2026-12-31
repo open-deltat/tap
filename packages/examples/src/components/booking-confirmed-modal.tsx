@@ -15,7 +15,7 @@ export interface BookingResult {
   /** The rows deltat actually persisted. */
   bookings: Booking[];
   /** Resources referenced by the bookings, for resolving names + capacity/buffer. */
-  resources?: Resource[];
+  resources?: Pick<Resource, "id" | "name" | "capacity" | "bufferMinutes">[];
 }
 
 /**
