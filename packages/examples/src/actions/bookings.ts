@@ -1,21 +1,18 @@
 "use server";
 
 import { dt } from "../lib/deltat";
-import { BookSlotInput } from "../lib/schemas";
+import { DemoSeats, DemoSlots, readDemo, type DemoSlot } from "../lib/demo-limits";
+import { spendDemo } from "../lib/spend-demo";
 import { releaseHoldsThenBook, type BookHeldSeatsInput } from "../lib/booking-flow";
 import { getSessionId } from "../lib/session";
 import { trackBookings, untrack } from "../lib/session-bookings";
 import type { Booking } from "@open-deltat/client";
 
 // Register the bookings the visitor just made so the sidebar can show them and the reaper can
-// auto-clear them after the TTL. Best-effort: never let tracking failure break a booking.
+// auto-clear them after the TTL. Without a visitor cookie nobody sees them listed, and they still go.
 async function recordMine(bookings: Booking[]): Promise<void> {
-  try {
-    const sid = await getSessionId();
-    if (sid) trackBookings(sid, bookings, Date.now());
-  } catch {
-    /* no session cookie (e.g. a script), nothing to track */
-  }
+  const sid = await getSessionId().catch(() => null);
+  trackBookings(sid ?? "no-cookie", bookings, Date.now());
 }
 
 async function forgetMine(ids: string[]): Promise<void> {
@@ -32,38 +29,28 @@ async function forgetMine(ids: string[]): Promise<void> {
  * atomic batch does not conflict with the client's own holds (see lib/booking-flow.ts).
  */
 export async function bookHeldSeats(input: BookHeldSeatsInput): Promise<Booking[]> {
-  const created = await releaseHoldsThenBook(dt, input);
+  const seats = readDemo(DemoSeats, input);
+  await spendDemo(seats.seatIds.length);
+  const created = await releaseHoldsThenBook(dt, seats);
   await recordMine(created);
   return created;
 }
 
-export async function bookSlot(input: {
-  resourceId: string;
-  start: number;
-  end: number;
-  label?: string;
-}): Promise<Booking> {
-  const parsed = BookSlotInput.parse(input);
-  const [booking] = await dt.bookings.create([{
-    resourceId: parsed.resourceId,
-    start: parsed.start,
-    end: parsed.end,
-    label: parsed.label || undefined,
-  }]);
-  await recordMine([booking]);
+export async function bookSlot(input: DemoSlot): Promise<Booking> {
+  const [booking] = await batchBookSlots([input]);
   return booking;
 }
 
-export async function batchBookSlots(
-  slots: { resourceId: string; start: number; end: number; label?: string }[]
-): Promise<Booking[]> {
-  if (slots.length === 0) return [];
+export async function batchBookSlots(input: DemoSlot[]): Promise<Booking[]> {
+  const slots = readDemo(DemoSlots, input);
+  await spendDemo(slots.length);
   const created = await dt.bookings.create(slots);
   await recordMine(created);
   return created;
 }
 
 export async function cancelBooking(id: string): Promise<void> {
+  await spendDemo(1);
   await dt.bookings.cancel(id);
   await forgetMine([id]);
 }
@@ -74,6 +61,7 @@ export async function cancelBookingWithMirror(
   start: number,
   end: number
 ): Promise<void> {
+  await spendDemo(1);
   await dt.bookings.cancel(bookingId);
   const ids = [bookingId];
   const calBookings = await dt.bookings.get(calendarResourceId);

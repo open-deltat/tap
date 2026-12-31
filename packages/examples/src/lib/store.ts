@@ -54,8 +54,3 @@ export function set(id: string, m: ResourceMeta): void {
   meta.set(id, m);
   flush();
 }
-
-export function remove(id: string): void {
-  meta.delete(id);
-  flush();
-}

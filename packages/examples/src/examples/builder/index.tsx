@@ -17,15 +17,13 @@ import { formatError } from "../../lib/format-error";
 import {
   DEFAULT_WEEK,
   DOW_LABEL,
-  weekToRanges,
   rulesToWeek,
-  builderDateRange,
   shortHour,
   weekProblem,
   type WeekHours,
 } from "./schedule";
-import { ensureBuilderCalendar } from "./seed";
-import { setWeeklyAvailability, getRulesForResource } from "../../actions/rules";
+import { ensureBuilderCalendar, saveBuilderWeek } from "./seed";
+import { getRulesForResource } from "../../actions/rules";
 import { getResources } from "../../actions/resources";
 import { getAvailability } from "../../actions/availability";
 import { getMultiResourceBookings, batchBookSlots } from "../../actions/bookings";
@@ -119,8 +117,7 @@ export default function BuilderExample() {
     }
     startSaving(async () => {
       try {
-        const { fromDate, toDate } = builderDateRange();
-        const n = await setWeeklyAvailability({ resourceId, ranges: weekToRanges(week), fromDate, toDate });
+        const n = await saveBuilderWeek(week);
         toast.success(`Saved ${n} rules for the next 4 weeks`);
         await loadStrip(resourceId);
       } catch (err) {
