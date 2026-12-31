@@ -4,6 +4,7 @@ import { meetings } from "./meetings";
 import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
 import { exports } from "./export/exports-live";
+import { accountNames } from "./names-live";
 import { imports } from "./import/imports-live";
 import { searchAs } from "./calendar-search-live";
 import { directBookings } from "./direct-booking-live";
@@ -41,6 +42,7 @@ function buildDeps(): McpEndpointDeps | null {
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
     direct: directBookings,
     bookingBase: publicBaseUrl,
+    names: accountNames,
     contactFor: async (token, principal) => {
       if (!principal.sub) return null;
       const contact = await fetchVerifiedContact(token, { userinfoUrl: config.userinfoUrl, expectedSub: principal.sub });

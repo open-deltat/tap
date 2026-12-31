@@ -1,5 +1,6 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
+import type { AccountNames } from "./account-names";
 import { addressOf } from "./address-block";
 import type { MeetingService } from "./meeting-request-service";
 import type { BookingPassService } from "./booking-pass-service";
@@ -40,6 +41,8 @@ export interface McpEndpointDeps {
   direct: DirectBookings;
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null;
+  /** The short names of accounts, where this site gives them out. */
+  names?: AccountNames;
   /** The caller's name and email for a request, from the identity provider, with the caller's own token. */
   contactFor: (token: string, principal: VerifiedPrincipal) => Promise<RequestContact | null>;
   limiter: RateLimiter;
@@ -87,7 +90,8 @@ export async function handleMcpRequest(req: Request, deps: McpEndpointDeps): Pro
     deps.direct,
     deps.imports,
     deps.exports,
-    deps.bookingBase
+    deps.bookingBase,
+    deps.names
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);

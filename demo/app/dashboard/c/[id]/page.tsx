@@ -9,9 +9,11 @@ import { mySellerState } from "@open-deltat/examples/actions/payments";
 import { whyNobodyCanBook } from "@open-deltat/examples/lib/booking-rules";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
+import { getSessionPrincipal } from "@open-deltat/examples/lib/auth-session";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
+import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import { isPlace } from "@open-deltat/examples/lib/place-times";
-import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import { SITE } from "@/lib/seo";
 import { CalendarReady } from "@/components/dashboard/calendar-ready";
 import { CardPayments } from "@/components/dashboard/card-payments";
@@ -26,6 +28,7 @@ import { ShareLinks } from "@/components/dashboard/share-links";
 import { BookingRulesForm } from "@/components/dashboard/booking-rules-form";
 import { MeetingInbox } from "@/components/dashboard/meeting-inbox";
 import { SearchListing } from "@/components/dashboard/search-listing";
+import { UnderNameChoice } from "@/components/names/under-name-choice";
 import { AmbientBackground } from "@/components/ambient-background";
 import { TakeOut } from "@/components/export/take-out";
 import { OldCalendar } from "@/components/import/old-calendar";
@@ -61,6 +64,9 @@ export default async function ManageCalendarPage({
   const drawable = record.bookingMode === "instant";
   const mcp = liveProtectedResourceMetadata();
   const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) ? tab : null;
+  const [person, own] = [await getSessionPrincipal(), ownName()];
+  /** Where the owner's calendars are together, when they have such an address. */
+  const address = (own?.kind === "open" ? own.address : person && accountNames.mine(person.principalId)?.address)?.split("://")[1];
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -91,11 +97,11 @@ export default async function ManageCalendarPage({
               </Link>
             </Button>
           ) : justMade === undefined ? (
-            <ShareLinks path={`/b/${id}`} />
+            <ShareLinks path={own ? `${guestsComeTo() ?? ""}/b/${id}` : `/b/${id}`} />
           ) : (
             <CalendarReady
               name={record.name}
-              url={`${publicBaseUrl ?? SITE.url}/b/${id}`}
+              url={`${guestsComeTo() ?? SITE.url}/b/${id}`}
               asksFirst={record.bookingMode === "request"}
               next={
                 record.floor
@@ -202,6 +208,12 @@ export default async function ManageCalendarPage({
               <SearchListing key={JSON.stringify(record.listing)} id={id} listing={record.listing} open={!record.notOpenYet} />
             </div>
           )}
+          {address && !record.example ? (
+            <div className="flex flex-col gap-2 border-t pt-6">
+              <h3 className="text-sm font-medium">Your short address</h3>
+              <UnderNameChoice id={id} initial={record.underName} inSearch={record.listing !== null} address={address} />
+            </div>
+          ) : null}
           {record.example ? (
             price === null ? null : (
               <div id="payments" className="flex scroll-mt-20 flex-col gap-2 border-t pt-6">

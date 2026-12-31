@@ -362,7 +362,9 @@ export function bookerEmail(raw: string | null | undefined): Outcome<string | nu
 }
 
 /** One answer for a hold that ran out, was never placed or is someone else's, so it reveals nothing. */
-const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again.", isLost: true } as const;
+export const HOLD_GONE = { ok: false, error: "That hold is not open any more. Pick the time again.", isLost: true } as const;
+/** deltat did not say whether it booked. */
+export const MAYBE_BOOKED = "We could not confirm that booking, and it may have gone through. Ask the owner before you book again.";
 
 /**
  * Everything that must be true before a hold may become a booking, for free or paid: the calendar
@@ -487,13 +489,14 @@ async function commitNow(
     owner: tellOwner(deps.registry.ownerOf(id), { account: hold.account, name, email: mail }),
   });
   try {
-    const guestUntold = hold.account !== null && hold.account === about.calendarOwner && !message.willSend;
-    const who = { account: hold.account, name, email: mail, note: null, answers: told.answers, cancel, source: "web", createdAt: nowOf(deps), guestUntold } as const;
+    const byOwner = hold.account !== null && hold.account === about.calendarOwner;
+    const guestUntold = !message.willSend && (byOwner || deps.mail.ownersOnly === true);
+    const who = { account: hold.account, name, email: mail, note: null, answers: told.answers, cancel, source: "web", createdAt: nowOf(deps), guestUntold, holdId } as const;
     const outcome = await bookHeld(deps, { resourceId: id, holdId, start, end, label, more }, who);
     if (outcome.kind === "not_written") return NOT_BOOKED_UNSAVED;
     if (outcome.kind === "unknown") {
       // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
-      return { ok: false, error: "We could not confirm that booking, and it may have gone through. Ask the owner before you book again." };
+      return { ok: false, error: MAYBE_BOOKED };
     }
     // Only now, so that a limit per person counts it as held until it is booked.
     deps.openHolds.close(holdId);

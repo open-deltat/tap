@@ -84,7 +84,7 @@ export interface CalendarView {
   closed: ClosedTime[];
 }
 
-const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
+export const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
 
 /** The currency a price is kept in, when the price and the currency are ones a calendar can have. */
 export function checkPrice(cents: number | null, currency = "EUR"): Outcome<{ currency: string }> {

@@ -42,6 +42,7 @@ export function AppointmentsBooker({
   paidByCard,
   autoPayCard,
   mailOn,
+  under,
 }: {
   record: BookableRecord;
   prefill: Prefill;
@@ -58,6 +59,8 @@ export function AppointmentsBooker({
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
   autoPayCard: string | null;
   mailOn: boolean;
+  /** The short name whose page this is on. */
+  under?: string;
 }) {
   const [open, setOpen] = useState<(OpenDays & { readonly readAt: number }) | null>(null);
   const [day, setDay] = useState<DayKey | null>(null);
@@ -211,7 +214,7 @@ export function AppointmentsBooker({
               </div>
               <div className="flex gap-2">
                 <Button asChild>
-                  <a href={signInHref(record.id, { day })}>Sign in</a>
+                  <a href={signInHref(record.id, { day }, under)}>Sign in</a>
                 </Button>
                 <Button variant="ghost" onClick={hold.letGo}>
                   Back
@@ -227,7 +230,7 @@ export function AppointmentsBooker({
                 when={whenOf(asking.start)}
                 contact={contact}
                 cancel={record.rules.cancel}
-                signInHref={signedIn || !signInOn ? null : signInHref(record.id, { day })}
+                signInHref={signedIn || !signInOn ? null : signInHref(record.id, { day }, under)}
                 onClose={() => setAsking(null)}
               />
             </div>

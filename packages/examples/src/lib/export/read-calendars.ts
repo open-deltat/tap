@@ -25,9 +25,10 @@ const iso = (at: number): string => new Date(at).toISOString();
 
 function calendarOf(record: BookableRecord, resource: Resource, closed: readonly ClosedTime[], bookings: readonly OwnBooking[]): OwnCalendar {
   const { id, name, timezone, week, slotMinutes, priceCents, currency, requireLoginToBook, bookingMode, rules, display, listing, floor, ...left } = record;
-  // When it was made here, and whether it is open here, say nothing about the next place. An example, and
-  // one whose rules could not be read, never get this far (export-service.ts).
-  nothingElse<Exclude<keyof typeof left, "createdAt" | "partOf" | "notOpenYet" | "example" | "rulesUnread">>();
+  // When it was made here, whether it is open here and whether it stands under its owner's short name here
+  // say nothing about the next place. An example, and one whose rules could not be read, never get this
+  // far (export-service.ts).
+  nothingElse<Exclude<keyof typeof left, "createdAt" | "partOf" | "notOpenYet" | "underName" | "example" | "rulesUnread">>();
   const nameOn = new Map(floor?.items.map((i) => [i.id, i.name]));
   return {
     id,
@@ -65,7 +66,7 @@ interface Part extends Slot {
 async function bookingsOf(record: BookableRecord, found: readonly Booking[], rows: readonly BookingDetails[], paidFor: ReadDeps["payments"]["paidFor"], turn: () => Promise<void>): Promise<OwnBooking[]> {
   // Whose account it is was never shown to the owner. How and when it was booked, and whether the guest had a message, is about this site.
   // So is until when guests can cancel by themselves: they do that with an account or a link of this site.
-  nothingElse<Exclude<keyof BookingDetails, "bookingId" | "calendarId" | "name" | "email" | "note" | "answers" | "oldEntry" | "account" | "source" | "createdAt" | "guestUntold" | "cancel">>();
+  nothingElse<Exclude<keyof BookingDetails, "bookingId" | "calendarId" | "name" | "email" | "note" | "answers" | "oldEntry" | "account" | "source" | "createdAt" | "guestUntold" | "cancel" | "holdId">>();
   const rowOf = new Map(rows.map((d) => [d.bookingId, d]));
   const parts = [
     ...rows.flatMap(({ bookingId: id, calendarId: on, oldEntry, ...row }): Part[] => (oldEntry ? [{ id, exportedId: keyIn(id), on, of: keyIn(id), start: oldEntry.start, end: oldEntry.end, who: whoBooked({ label: null }, { ...row, bookingId: id, calendarId: on }), oldEntry }] : [])),

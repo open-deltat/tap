@@ -145,6 +145,8 @@ export interface GuestNotes {
   reach(about: Pick<GuestNote, "calendarOwner" | "pageId" | "example">, account: string | null): MailReach;
   /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
+  /** No guest is written to about these bookings, now or when the owner cancels one. */
+  readonly ownersOnly?: true;
 }
 
 export interface OwnerSettings {
@@ -185,6 +187,12 @@ export const noGuestNotes = {
   reach: () => ({ kind: "only", email: null }),
   begin: () => ({ willSend: false, done: () => {} }),
 } satisfies GuestNotes;
+/** The owner still hears of it. A guest who came through delt.at would get a link to an address they cannot open. */
+export const ownersOnly = (mail: GuestNotes): GuestNotes => ({
+  ...noGuestNotes,
+  ownersOnly: true,
+  begin: (note) => mail.begin({ ...note, guest: null }),
+});
 export const noGuestMail: GuestMail = {
   ...noGuestNotes,
   owners: { get: () => ({ ...NEW_ACCOUNT, confirmed: false, guestsWaitUntil: null }), choose: () => {} },

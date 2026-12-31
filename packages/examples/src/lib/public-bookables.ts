@@ -52,6 +52,8 @@ export interface BookableRecord {
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
   readonly listing: Listing | null;
+  /** Its owner put it on the page of their short name, where anybody can see it (under-name.ts). One in search is there anyway. */
+  readonly underName: boolean;
   /** The tables or seats people pick from, as they stand in the room. null: the calendar itself is what they book. */
   readonly floor: FloorPlan | null;
   /**
@@ -105,7 +107,7 @@ export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: reado
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "rulesUnread" | "display" | "listing" | "floor" | "partOf" | "notOpenYet" | "example"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "rulesUnread" | "display" | "listing" | "underName" | "floor" | "partOf" | "notOpenYet" | "example"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -136,6 +138,7 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  readonly underName?: unknown;
   /** Read by readNotOpenYet, which never takes something odd for "open". */
   readonly notOpenYet?: unknown;
   /** Unchecked on load. Whatever is there makes it an example, which keeps it private. */
@@ -200,6 +203,7 @@ export interface BookableRegistry {
       display?: Display;
       /** null takes the calendar out of search and deletes its place. */
       listing?: Listing | null;
+      underName?: boolean;
       /** null goes back to booking the calendar itself. */
       floor?: FloorPlan | null;
       /** null opens it. */
@@ -299,6 +303,7 @@ function toPublic({
   unreadRules,
   display,
   listing,
+  underName,
   floor,
   notOpenYet,
   example: madeUp,
@@ -318,6 +323,7 @@ function toPublic({
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     // Whatever reads listings, here or on another server, reads them through this.
     listing: isListing(listing) && !example ? listing : null,
+    underName: underName === true,
     floor: floor ?? null,
     partOf: null,
     notOpenYet: readNotOpenYet(notOpenYet),
@@ -485,6 +491,7 @@ export function openBookableRegistry(
         ...(patch.rules !== undefined && { rules: patch.rules, unreadRules: undefined }),
         ...(patch.display !== undefined && { display: patch.display }),
         ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
+        ...(patch.underName !== undefined && { underName: patch.underName }),
         ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
         ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
         ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),

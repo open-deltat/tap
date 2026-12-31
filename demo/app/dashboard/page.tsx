@@ -8,9 +8,13 @@ import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat
 import { EXAMPLE_PLAN } from "@open-deltat/examples/lib/example-business";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
 import { formatMoney } from "@open-deltat/examples/lib/money";
-import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
+import { nameAddress } from "@open-deltat/examples/lib/name-address";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
+import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { SITE } from "@/lib/seo";
+import { AccountName } from "@/components/names/account-name";
+import { OwnName } from "@/components/names/own-name";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
@@ -39,7 +43,7 @@ async function rowOf(record: BookableRecord): Promise<CalendarRow> {
     name: record.name,
     // All of an example is in one time zone, so its rows say what else sets them apart.
     about: !record.example ? record.timezone.replaceAll("_", " ") : record.floor ? `${record.floor.items.length} tables and seats on a floor plan` : priceOf(record),
-    link: record.example ? null : `${publicBaseUrl ?? SITE.url}/b/${record.id}`,
+    link: record.example ? null : `${guestsComeTo() ?? SITE.url}/b/${record.id}`,
     waiting: inbox?.ok ? inbox.value.filter((r) => r.status === "pending").length : null,
     open: record.notOpenYet === null,
   };
@@ -67,6 +71,8 @@ export default async function DashboardPage({
   const example = mine.filter(({ record }) => record.example).reverse();
 
   const mail = await myOwnerMail();
+  const name = mayCreate ? ownName() : null;
+  const [before = "", after = ""] = (nameAddress("NAME").split("://")[1] ?? "").split("NAME");
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
 
@@ -88,6 +94,8 @@ export default async function DashboardPage({
         </p>
       ) : null}
 
+      {name ? <OwnName state={name} /> : null}
+
       {calendars.length > 0 ? (
         <>
           {mayCreate ? (
@@ -96,6 +104,7 @@ export default async function DashboardPage({
             </Button>
           ) : null}
           <CalendarList calendars={calendars} />
+          {person && accountNames.on() ? <AccountName mine={accountNames.mine(person.principalId)} before={before} after={after} /> : null}
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}

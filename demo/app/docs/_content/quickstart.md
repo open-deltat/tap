@@ -15,6 +15,7 @@ The first time your agent connects, it asks you to sign in. Every calendar it cr
 | `list_my_calendars` | See your calendars, with their ids, booking links and rules |
 | `how_to_model_calendars` | Learn how to set up a business as calendars, from the examples on this site, before creating them |
 | `list_calendar_in_search`, `remove_calendar_from_search` | Let search find one of your calendars by what it is and where, or take it out again; calendars start out of search |
+| `set_my_short_name`, `show_under_short_name`, `my_short_name` | Give your calendars one short address, and choose which of them it shows |
 | `search_bookable` | Find listed calendars near a place, with their price and the times free right now |
 | `find_free_times`, `hold_time`, `book_held_time` | Book a time, a table or several seats in one go, on a calendar that books directly |
 | `my_bookings`, `cancel_my_booking` | See what you have booked, and cancel it as long as the owner's rule allows |
@@ -22,6 +23,12 @@ The first time your agent connects, it asks you to sign in. Every calendar it cr
 | `list_meeting_requests`, `approve_meeting_request` | Answer the requests on your own calendars |
 | `create_booking_pass` | Let one person's agent book directly on your calendar, once, within a window |
 | `find_times_with_pass`, `hold_with_pass`, `book_with_pass` | Book with a pass someone gave you |
+
+### One short address for your calendars
+
+Your account can have one short name, such as `studio`. Its page, `https://delt.at/at/studio`, shows the calendars you have in search and any other you choose; with one calendar it opens that one directly. A calendar that is on neither list stays known only to people with its link. Take a name on your dashboard, or ask your agent to.
+
+The name is lent to you, not yours. We can take it back, and at once if it is used to harm people. You can change it: the old name stops working at once, and nobody else gets it for 90 days. Your calendars, their own links and all bookings stay as they are, also when a name goes offline.
 
 ## Or run your own Δt
 

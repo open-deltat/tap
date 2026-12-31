@@ -74,6 +74,8 @@ export interface BookingDetails {
    * when it is cancelled: nothing shows that whoever has the address knows of it.
    */
   readonly guestUntold?: boolean;
+  /** The hold it was made from, so that whoever asks a second time learns that it was booked the first time. */
+  readonly holdId?: string;
   readonly oldEntry?: OldEntry;
 }
 
