@@ -406,13 +406,13 @@ export function PlaceBooker({
               <div aria-live="polite">
                 <p className="text-sm text-dt-ink-2">{at(slot.start)}</p>
                 <p className="text-lg font-semibold tracking-tight text-dt-ink">
-                  {together ? `Room for ${people} at ${together.length} tables` : room ? `${freeCount} free` : "Nothing free for you then"}
+                  {together ? `Room for ${people} if you take ${together.length}` : room ? `${freeCount} free` : "Nothing free for you then"}
                 </p>
               </div>
               {lostText}
               {together ? (
                 <div className="flex flex-col gap-3">
-                  <p className="text-sm text-dt-ink-2">No single table for {people} is free then. Take these, or pick others on the plan.</p>
+                  <p className="text-sm text-dt-ink-2">No single one for {people} is free then. Take these, or pick others on the plan.</p>
                   <Button variant="outline" className="h-auto min-h-11 whitespace-normal sm:min-h-9" onClick={() => change(() => pickAll(together.map((i) => i.id)))}>
                     Take {together.map((i) => i.name).join(", ")}
                   </Button>

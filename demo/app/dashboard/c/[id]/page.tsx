@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Armchair, ArrowLeft, ArrowUpRight, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag, Users } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CalendarClock, Globe, Inbox, LayoutGrid, ListChecks, Settings2, Tag, Users } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
@@ -20,6 +20,7 @@ import { CardPayments } from "@/components/dashboard/card-payments";
 import { PeopleBookings } from "@/components/dashboard/people-bookings";
 import { PlaceBookings } from "@/components/dashboard/place-bookings";
 import { FloorEditor } from "@/components/floor/floor-editor";
+import { NoPlan } from "@/components/floor/no-plan";
 import { PeopleEditor } from "@/components/people/people-editor";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -61,8 +62,9 @@ export default async function ManageCalendarPage({
     if (gone === null) notFound();
     return <GaveAway at={gone} />;
   }
-  const { record, turnoverMinutes, holds, closed } = result.value;
-  const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, Date.now());
+  const { record, turnoverMinutes, places, holds, closed } = result.value;
+  const now = Date.now();
+  const nobodyCanBook = whyNobodyCanBook({ ...record, turnoverMinutes }, now);
   const bookings = liveBookings(result.value);
   const price = record.priceCents === null ? null : formatMoney(record.priceCents, record.currency);
   const [inbox, seller, imports] = await Promise.all([calendarMeetingRequests(id), mySellerState(), myImports()]);
@@ -73,11 +75,11 @@ export default async function ManageCalendarPage({
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode !== "instant" || requests.length > 0;
   // Tables and people are booked directly, so a calendar whose owner approves each meeting has neither.
-  // One that has some has only their tab: a calendar is either drawn or a list.
+  // A calendar is either drawn or a list, and one that cannot have a plan says why under its tab.
   const drawable = record.bookingMode === "instant" && !isListed(record);
   const listable = record.bookingMode === "instant" && !isDrawn(record);
   const mcp = liveProtectedResourceMetadata();
-  const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) || (tab === "people" && listable) ? tab : null;
+  const opened = tab === "settings" || tab === "availability" || tab === "floor" || (tab === "people" && listable) ? tab : null;
   const shown = {
     initialBookings: bookings,
     initialHolds: holds,
@@ -154,11 +156,9 @@ export default async function ManageCalendarPage({
           <TabsTrigger value="bookings">
             <ListChecks /> Bookings
           </TabsTrigger>
-          {drawable ? (
-            <TabsTrigger value="floor">
-              <Armchair /> Floor plan
-            </TabsTrigger>
-          ) : null}
+          <TabsTrigger value="floor">
+            <LayoutGrid /> Floor plan
+          </TabsTrigger>
           {listable ? (
             <TabsTrigger value="people">
               <Users /> People or rooms
@@ -198,11 +198,21 @@ export default async function ManageCalendarPage({
         </TabsContent>
 
         {/* Kept while another tab is open, so that a half-drawn room is not lost by looking something up. */}
-        {drawable ? (
-          <TabsContent value="floor" forceMount className="pt-2 data-[state=inactive]:hidden">
-            <FloorEditor calendarId={id} floor={isDrawn(record) ? record.floor : null} priceLabel={price ?? "Free"} currency={record.currency} mcpUrl={mcp?.resource ?? null} />
-          </TabsContent>
-        ) : null}
+        <TabsContent value="floor" forceMount className="pt-2 data-[state=inactive]:hidden">
+          {drawable ? (
+            <FloorEditor
+              calendarId={id}
+              floor={isDrawn(record) ? record.floor : null}
+              places={isDrawn(record) ? (record.floor.placesBefore ?? 1) : places}
+              booked={bookings.filter((b) => b.listed && b.resourceId === id && b.end > now).length}
+              priceLabel={price ?? "Free"}
+              currency={record.currency}
+              mcpUrl={mcp?.resource ?? null}
+            />
+          ) : (
+            <NoPlan id={id} because={isListed(record) ? "list" : "approval"} />
+          )}
+        </TabsContent>
         {listable ? (
           <TabsContent value="people" forceMount className="pt-2 data-[state=inactive]:hidden">
             <PeopleEditor record={record} list={isListed(record) ? record.floor : null} bookingBase={guestsComeTo() ?? SITE.url} />
