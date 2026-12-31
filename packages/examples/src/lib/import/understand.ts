@@ -4,6 +4,7 @@ import { MAX_ITEM_NAME_LENGTH, MAX_ITEM_PEOPLE, type FloorPlanInput } from "../f
 import type { OwnCalendar } from "../formats/settings-file";
 import { MAX_CALENDARS_PER_OWNER, type CreateCalendarInput } from "../my-calendars";
 import { MAX_BOOKABLE_NAME_LENGTH } from "../public-bookables";
+import { LIMITS } from "../site-limits";
 import { notPlaced } from "./audit";
 import { entryIdOf, keyOf, placesOf } from "./copy-bookings";
 import { firstWeeks, type FirstWeeks, type Taken } from "./first-weeks";
@@ -18,7 +19,7 @@ import type { FreeLine, UnsureLine } from "./unsure";
 // and the assistant show the same Understanding, send back what is wrong as Choices, and get a new one.
 
 /** Enough for eight courts booked solid for two months, and a tenth of what the store takes from all imports together. */
-export const MAX_BOOKINGS = 5_000;
+export const MAX_BOOKINGS = LIMITS.importedBookings;
 
 const Zone = z.string().max(64);
 /** A zone an owner can choose. */

@@ -8,12 +8,23 @@ FROM oven/bun:1.5.0
 
 WORKDIR /app
 
-# Copy the whole workspace so `workspace:*` deps resolve, then install.
-# (.dockerignore keeps node_modules/.next/.git/data out of the build context.)
+# The libraries go in before the code, so that an update of the code alone shares them with the image
+# before it. They are a gigabyte, and the server keeps the images of a whole day. Every workspace
+# member's package.json has to be here, or its libraries are missing and the build below fails.
+COPY package.json bun.lock ./
+COPY calendar/package.json calendar/
+COPY demo/package.json demo/
+COPY packages/cli/package.json packages/cli/
+COPY packages/client/package.json packages/client/
+COPY packages/examples/package.json packages/examples/
+COPY packages/mcp/package.json packages/mcp/
+COPY packages/shared/package.json packages/shared/
 # Not --frozen-lockfile: the committed lock drifts across bun versions, and a deploy build
 # should reconcile it rather than hard-fail (bun's own advice when the lock has changes).
-COPY . .
 RUN bun install
+
+# (.dockerignore keeps node_modules/.next/.git/data out of the build context.)
+COPY . .
 
 # @open-deltat/client and @open-deltat/mcp publish from dist/ (tsc output, gitignored), so neither is
 # in the clone and `bun install` only symlinks them. Build both before the app imports them: sign-in

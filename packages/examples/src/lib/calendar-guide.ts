@@ -5,6 +5,7 @@ import { MAX_BUFFER_MINUTES, MAX_CAPACITY, MAX_CALENDARS_PER_OWNER } from "./my-
 import { DISPLAY_NAMES, DISPLAYS, NOT_YET } from "./calendar-displays";
 import { restaurantPlan, screenPlan } from "./example-plans";
 import { MAX_LISTED } from "./people-list";
+import { LIMITS } from "./site-limits";
 import type { ExampleId } from "../examples/config";
 import type { DaySchedule } from "../actions/schedule-window";
 import type { WeekHours } from "../examples/builder/schedule";
@@ -339,7 +340,7 @@ export function calendarGuide() {
     booking_rules: {
       about: `Set with create_calendar or update_calendar, each calendar its own. Without any: ${rulesInWords({ rules: DEFAULT_RULES, hasPlan: false }).join(" ")} An email is optional and nothing else is asked.`,
       when_to_set: [
-        "bookingsPerPerson when regulars would take everything. It counts accounts, so people have to sign in.",
+        'bookingsPerPerson when that number is wrong for this calendar: lower when regulars would take everything, higher or "none" for a club whose members book every week. It counts accounts, so with a number of your own people have to sign in.',
         "bookingsPerDay and bookingsPerWeek when the person can only do so many, however many hours are open.",
         "noticeMinutes when nobody can turn up unprepared, and ahead for how far people may plan.",
         "cancel when a late cancellation hurts. Whoever books sees it first, and a booking keeps the rule it was made under.",
@@ -379,7 +380,7 @@ export function calendarGuide() {
     },
     changing_and_undoing:
       "update_calendar changes a calendar's name, hours, slot length, places, turnover, price, booking rules or whether it takes requests, set_floor_plan its tables or seats, and change_people_or_rooms its people or rooms; bookings already made stay. close_for_once closes a day, some hours, a table or a person without touching either, and open_again undoes it. delete_calendar removes a calendar made by mistake; it is refused while the calendar has future bookings.",
-    limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place.`,
+    limits: `One account can own up to ${MAX_CALENDARS_PER_OWNER} calendars; delete_calendar frees a place. One calendar keeps up to ${LIMITS.recordsPerCalendar.toLocaleString("en")} bookings, and all calendars of one account ${LIMITS.recordsPerOwner.toLocaleString("en")}. One account can have ${LIMITS.bookingsPerAccount} bookings ahead on other people's calendars.`,
     examples: (Object.keys(GUIDES) as ExampleId[]).map((id) => GUIDES[id]()),
   };
 }

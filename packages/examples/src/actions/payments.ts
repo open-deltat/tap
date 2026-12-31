@@ -5,6 +5,8 @@ import { getSessionPrincipal } from "../lib/auth-session";
 import { SIGN_IN_REQUIRED, type Outcome } from "../lib/bookable-service";
 import type { AutoPayState } from "../lib/auto-pay";
 import type { Filled } from "../lib/booking-rules";
+import { callerIp } from "../lib/caller";
+import { holdBudget } from "../lib/hold-budget";
 import { autoPay, payments } from "../lib/payments-live";
 import { siteOrigin } from "../lib/public-base-url";
 import { publicRegistry } from "../lib/public-registry";
@@ -34,6 +36,8 @@ export async function startPayment(
 ): Promise<Outcome<{ url: string }>> {
   const person = await getSessionPrincipal();
   if (!person) return SIGN_IN_REQUIRED;
+  const blocked = holdBudget.blocked({ account: person.principalId, address: await callerIp() });
+  if (blocked !== null) return { ok: false, error: blocked };
   const returnUrl = `${await origin()}/b/${encodeURIComponent(calendarId)}/payment/${encodeURIComponent(holdId)}`;
   return payments.start({ calendarId, holdId, bookedBy: name, email: email ?? null, answers, account: person.principalId, returnUrl, agreed });
 }

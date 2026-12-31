@@ -20,6 +20,8 @@ const T = 2_083_226_400_000;
 /** One file of each store, as the last version without a database wrote it. */
 const OLD = {
   ACCOUNTS_PATH: { version: 1, accounts: [{ id: "a1", email: "ada@example.org", name: "Ada", owner: true, passwordHash: "$argon2id$not-a-hash", createdAt: 1, passwordAt: 5 }] },
+  // Never was a file, and becomes one when somebody goes back.
+  BLOCKS_PATH: { version: 1, blocks: [{ key: `account ${ANNA}`, kind: "account", id: ANNA, count: 2, until: T, note: null }] },
   BOOKING_DETAILS_PATH: {
     version: 1,
     rows: [

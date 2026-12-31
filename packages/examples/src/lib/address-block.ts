@@ -1,5 +1,8 @@
 import { isIPv4, isIPv6 } from "node:net";
 
+/** Whether whoever runs the site says that its proxy writes the visitor's own address into the request. */
+export const trustsProxy = (): boolean => ["1", "true"].includes(process.env.TRUST_PROXY ?? "");
+
 /** What to count the sender of a request by, as far as its headers say (see `callerIp`, caller.ts). */
 export const addressOf = (headers: Pick<Headers, "get">): string => addressBlock(headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local");
 

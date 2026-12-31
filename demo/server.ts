@@ -16,7 +16,8 @@ import { rollOpenHours } from "@open-deltat/examples/lib/owned-calendar-service"
 import { bookingDetails } from "@open-deltat/examples/lib/booking-details-live";
 import { examples } from "@open-deltat/examples/lib/examples-live";
 import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
-import { addressBlock } from "@open-deltat/examples/lib/address-block";
+import { addressBlock, trustsProxy } from "@open-deltat/examples/lib/address-block";
+import { blocks } from "@open-deltat/examples/lib/blocks-live";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
 import { nameHub, startName } from "@open-deltat/examples/lib/names-live";
@@ -63,7 +64,8 @@ const POLICY_CLOSE = 4002; // app-defined close code: "closed by server stream p
 // X-Forwarded-For is only trustworthy behind a proxy that overwrites it. The shipped compose
 // publishes port 3000 directly, so default to OFF and key the per-IP cap on the real socket address,
 // otherwise a single host forges a fresh XFF per upgrade and walks past MAX_WS_PER_IP.
-const TRUST_PROXY = process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true";
+const TRUST_PROXY = trustsProxy();
+if (!TRUST_PROXY) console.log("TRUST_PROXY is not set, so no internet address is blocked for being too fast. Accounts are.");
 
 const wsIp = new WeakMap<WebSocket, string>();
 const perIp = new Map<string, number>();
@@ -344,6 +346,18 @@ async function sweepDetails(): Promise<void> {
 }
 void sweepDetails();
 setInterval(() => void sweepDetails(), ROLL_EVERY_MS);
+
+// Often, because an internet address is kept no longer than its block needs.
+const FORGET_BLOCKS_EVERY_MS = 10 * 60_000;
+function forgetBlocks(): void {
+  try {
+    blocks.sweep();
+  } catch (err) {
+    console.error(`old blocks were not removed: ${String(err)}`);
+  }
+}
+forgetBlocks();
+setInterval(forgetBlocks, FORGET_BLOCKS_EVERY_MS);
 
 const removeOldExamples = () => examples.removeOld().catch((err: unknown) => console.error(`old examples were not removed: ${String(err)}`));
 void removeOldExamples();

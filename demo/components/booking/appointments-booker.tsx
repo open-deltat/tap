@@ -24,6 +24,7 @@ import { useHold } from "./use-hold";
 import { MyRequests, RequestForm, useMeetingRequests } from "./meeting-requests";
 import { dayKeyIn, firstOpenDay, keyOfPickerDate, noFreeTimesMessage, openDays, openingDay, pickerDateOf, type DayKey, type OpenDays } from "./open-days";
 import { signInHref, SIGN_IN_TO_BOOK } from "./booker-refusal";
+import { TimeList } from "./time-list";
 import { WhoPicker } from "./who-picker";
 
 // The prime public booking UI: a month calendar and the selected day's time slots, then hold →
@@ -323,19 +324,15 @@ export function AppointmentsBooker({
               Nothing open this day. Try another.
             </div>
           ) : (
-            <div className="grid max-h-96 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-3">
-              {slots.map((s) => (
-                <button
-                  key={s.start}
-                  onClick={() => pick(s)}
-                  disabled={hold.pending}
-                  className="hover:border-primary/40 hover:bg-accent min-h-11 rounded-md border px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50 sm:min-h-9"
-                >
-                  {time(s.start)}
-                  {mixed && isApproved(s, open.readAt) ? <span className="font-normal text-dt-ink-2"> · ask</span> : null}
-                </button>
-              ))}
-            </div>
+            <TimeList
+              key={day}
+              slots={slots}
+              timezone={tz}
+              locale={locale}
+              disabled={hold.pending}
+              asks={(s) => mixed && isApproved(s, open.readAt)}
+              onPick={pick}
+            />
           )}
         </div>
       </CardContent>

@@ -1,17 +1,17 @@
 import type { DeltaT } from "@open-deltat/client";
 import { isOpaqueRef, type BookingDetailsStore } from "./booking-details";
-import { CEILINGS, dayIn, daysBetween, mondayOf, openingOf, plusDays, plural, type Opening, type Refusal } from "./booking-rules";
+import { CEILINGS, dayIn, daysBetween, mondayOf, openingOf, personLimit, plusDays, plural, type Opening, type Refusal } from "./booking-rules";
 import { createCalendarWrites, type CalendarWrites } from "./calendar-writes";
 import { dayAndTime } from "./describe-time";
 import { mostTogetherAt } from "./floor-plan";
-import { waitingRequests, type MeetingRequestStore } from "./meeting-requests";
+import type { MeetingRequestStore } from "./meeting-requests";
 import type { OpenHold, OpenHolds } from "./open-holds";
 import { isPlace } from "./place-times";
 import { resourceIdsOf, type BookableRecord } from "./public-bookables";
 import type { Slot } from "./slots";
 
-// Counting what a calendar's rules limit (booking-rules.ts): how much one person has there, and how
-// many bookings a day and a week take. deltat says what is booked, booking-details whose it is, and
+// Counting what a calendar's rules limit (booking-rules.ts): how much one person has there at one time,
+// and how many bookings a day and a week take. deltat says what is booked, booking-details whose it is, and
 // open-holds what is about to be booked. What was booked in one go counts once, by its label.
 
 const DAY_MS = 86_400_000;
@@ -92,7 +92,7 @@ export const withOpenings = <T>(all: readonly T[], calendarOf: (one: T) => Booka
 export interface CountDeps {
   readonly dt: DeltaT;
   readonly details: BookingDetailsStore;
-  readonly openHolds: Pick<OpenHolds, "on">;
+  readonly openHolds: Pick<OpenHolds, "on" | "by">;
   readonly requests: Pick<MeetingRequestStore, "listForRequester">;
 }
 
@@ -111,9 +111,9 @@ type Wanted = Pick<OpenHold, "account" | "start" | "end" | "more"> & { readonly 
  * says which booking it became. One that was closed before has its booking and whose it is written
  * down already, because a hold is closed last. So nothing is missed, and nothing is counted twice.
  */
-async function counted(deps: Omit<CountDeps, "requests">, calendar: BookableRecord, hold: Wanted, now: number) {
-  const { bookingsPerPerson, bookingsPerDay, bookingsPerWeek } = calendar.rules;
-  const perPerson = hold.account !== null && bookingsPerPerson !== null;
+async function counted(deps: Omit<CountDeps, "requests">, calendar: BookableRecord, hold: Wanted, now: number, countsAhead = false) {
+  const { bookingsPerDay, bookingsPerWeek } = calendar.rules;
+  const perPerson = countsAhead && hold.account !== null;
   const perDate = bookingsPerDay !== null || bookingsPerWeek !== null;
   if (!perPerson && !perDate && (hold.account === null || !isPlace(calendar))) return null;
 
@@ -137,7 +137,7 @@ async function counted(deps: Omit<CountDeps, "requests">, calendar: BookableReco
     myBooked,
     /** When the times begin that somebody is paying for. */
     paying: held.filter((h) => h.isPaying && !bookedLabels.has(h.label)).map((h) => h.start),
-    /** Their bookings that have not begun. */
+    /** Their bookings that have not begun, all of them only with `countsAhead`. */
     ahead: oncePerGroup(myBooked).filter((b) => b.start > now).length,
     /** When everybody's bookings begin, and how many of them on that day and in that week. */
     starts,
@@ -151,28 +151,27 @@ async function counted(deps: Omit<CountDeps, "requests">, calendar: BookableReco
  * only hold is not there yet, so it does not count.
  */
 export async function limitsPassed(deps: CountDeps, calendar: BookableRecord, wanted: Wanted, who: string, now: number): Promise<string[]> {
-  const { bookingsPerPerson, bookingsPerDay, bookingsPerWeek } = calendar.rules;
-  const count = await counted(deps, calendar, wanted, now);
+  const { bookingsPerDay, bookingsPerWeek } = calendar.rules;
+  const perPerson = personLimit(calendar.rules);
+  const count = await counted(deps, calendar, wanted, now, perPerson !== null);
   if (!count) return [];
   const { day } = dayAndTime(wanted.start, calendar.timezone);
   const passed = (before: number, most: number | null) => most !== null && before >= most;
   return [
-    ...(passed(count.ahead, bookingsPerPerson) ? [`${who} now has ${plural(count.ahead + 1, "booking")} ahead here. Your limit for one person is ${bookingsPerPerson}.`] : []),
+    ...(passed(count.ahead, perPerson) ? [`${who} now has ${plural(count.ahead + 1, "booking")} ahead here. Your limit for one person is ${perPerson}.`] : []),
     ...(passed(count.thatDay, bookingsPerDay) ? [`${day} now has ${plural(count.thatDay + 1, "booking")}. Your limit for a day is ${bookingsPerDay}.`] : []),
     ...(passed(count.thatWeek, bookingsPerWeek) ? [`The week of ${day} now has ${plural(count.thatWeek + 1, "booking")}. Your limit for a week is ${bookingsPerWeek}.`] : []),
   ];
 }
 
 /**
- * Why this hold or request would be one too many on its calendar, or null. Only in the calendar's turn
- * (inTurn). A person's waiting requests count like holds, whichever came first, because each of them
- * can become a booking.
+ * Why this hold or request would be one table too many at a time, or on a full day, or null. Only in the
+ * calendar's turn (inTurn). How many bookings a person has ahead is counted in fair-share.ts.
  */
-export async function limitRefusal(deps: CountDeps, calendar: BookableRecord, hold: Wanted, now: number): Promise<Refusal | null> {
+export async function limitRefusal(deps: Omit<CountDeps, "requests">, calendar: BookableRecord, hold: Wanted, now: number): Promise<Refusal | null> {
   const count = await counted(deps, calendar, hold, now);
   if (!count) return null;
-  const { bookingsPerPerson } = calendar.rules;
-  const { mine, myBooked, ahead } = count;
+  const { mine, myBooked } = count;
 
   if (hold.account !== null && isPlace(calendar)) {
     const atOnce = mostTogetherAt(calendar);
@@ -180,16 +179,6 @@ export async function limitRefusal(deps: CountDeps, calendar: BookableRecord, ho
     const tables = [hold, ...mine.filter(then)].reduce((n, h) => n + 1 + h.more.length, 0) + myBooked.filter(then).length;
     if (tables > atOnce) {
       return { ok: false, error: `One person can have ${atOnce} here at the same time, counting what you have booked. Pick fewer, or ask the owner.` };
-    }
-  }
-  if (hold.account !== null && bookingsPerPerson !== null) {
-    const asked = waitingRequests(deps.requests, hold.account, now).filter((r) => r.calendarId === calendar.id).length;
-    if (ahead + mine.length + asked + 1 > bookingsPerPerson) {
-      const most = `One person can have ${plural(bookingsPerPerson, "booking")} ahead here`;
-      if (ahead >= bookingsPerPerson) return { ok: false, error: `${most}, and you have ${ahead}. Cancel one first, or ask the owner.` };
-      return asked > 0
-        ? { ok: false, error: `${most}, counting the requests you are waiting for. Withdraw one first, or wait for the answer.` }
-        : { ok: false, error: `${most}, counting the ${mine.length === 1 ? "time" : "times"} you are holding. Book or give up what you hold first.` };
     }
   }
   return dayRefusal(calendar, count, hold.start);
