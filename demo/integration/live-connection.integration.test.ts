@@ -122,6 +122,7 @@ async function browser(url: string) {
 
 const answer = (f: Frame) => f.type === "error" || f.type === "confirmed";
 const changed = (f: Frame) => f.type === "changed";
+const held = (f: Frame) => f.type === "held";
 
 describe.skipIf(!PORT)("the live connection", () => {
   const running: { site: Awaited<ReturnType<typeof startSite>> | null } = { site: null };
@@ -145,10 +146,7 @@ describe.skipIf(!PORT)("the live connection", () => {
 
   test("refuses to hold a time on a real calendar", async () => {
     const page = await browser(site().url);
-    page.send({ type: "hold", database: "public", resourceId: site().calendar, ...span });
-    // A hold that was placed is not answered, so a confirm shows whether there is one.
-    await Bun.sleep(500);
-    page.send({ type: "confirm", label: "Anna" });
+    page.send({ type: "hold", database: "public", places: [site().calendar], ...span });
     expect(await page.hears(answer)).toEqual({ type: "error", message: "Error: This connection only shows changes. Book on the calendar's own page." });
     await untouched();
     page.close();
@@ -169,16 +167,30 @@ describe.skipIf(!PORT)("the live connection", () => {
     page.close();
   });
 
-  test("still holds and books on a demo", async () => {
+  test("a calendar somebody owns cannot be held by leaving out whose it is", async () => {
+    const page = await browser(site().url);
+    page.send({ type: "hold", places: [site().calendar], ...span });
+    expect((await page.hears(answer)).type).toBe("error");
+    await untouched();
+    page.close();
+  });
+
+  test("still holds and books on a demo, and whoever watches sees both", async () => {
     const { demo, seat, url } = site();
-    const page = await browser(url);
-    page.send({ type: "hold", resourceId: seat, ...span });
-    await page.hears(changed);
+    const [page, watcher] = [await browser(url), await browser(url)];
+    watcher.send({ type: "subscribe", resourceId: seat });
+    await Bun.sleep(500);
+    page.send({ type: "hold", places: [seat], ...span });
+    await page.hears(held);
+    await watcher.hears(changed);
     expect(await demo.holds.get(seat)).toHaveLength(1);
+    const other = await browser(url);
+    other.send({ type: "hold", places: [seat], ...span });
+    expect((await other.hears(answer)).type).toBe("error");
     page.send({ type: "confirm", label: "Anna" });
     expect((await page.hears(answer)).type).toBe("confirmed");
     expect(await demo.bookings.get(seat)).toHaveLength(1);
-    page.close();
+    for (const open of [page, watcher, other]) open.close();
   });
 
   test("still gives a demo seat back when the browser goes away", async () => {
@@ -186,8 +198,9 @@ describe.skipIf(!PORT)("the live connection", () => {
     const other = await demo.resources.create({ name: "Seat 2" });
     await demo.rules.create([{ resourceId: other.id, ...span, blocking: false }]);
     const page = await browser(url);
-    page.send({ type: "hold", resourceId: other.id, ...span });
-    await page.hears(changed);
+    page.send({ type: "hold", places: [other.id], ...span });
+    await page.hears(held);
+    expect(await demo.holds.get(other.id)).toHaveLength(1);
     page.close();
     const until = Date.now() + 3_000;
     while ((await demo.holds.get(other.id)).length > 0 && Date.now() < until) await Bun.sleep(50);

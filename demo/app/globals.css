@@ -82,15 +82,15 @@
      colour: the primary button (action), and whatever is free or live (accent). Ink is what is
      picked, amber means someone else is holding it. Every ink/ink-2/ink-3 pair is at least 4.5:1 on
      canvas, surface and sunken. */
-  --dt-canvas: #f6f9fc;
+  --dt-canvas: #f3f7fb;
   --dt-surface: #ffffff;
-  --dt-sunken: #eef3f8;
-  --dt-raised: rgb(255 255 255 / 0.88);
-  --dt-line: rgb(10 37 64 / 0.1);
-  --dt-line-strong: rgb(10 37 64 / 0.18);
+  --dt-sunken: #e8eff6;
+  --dt-raised: rgb(255 255 255 / 0.92);
+  --dt-line: rgb(10 37 64 / 0.14);
+  --dt-line-strong: rgb(10 37 64 / 0.28);
   --dt-ink: #0a2540;
-  --dt-ink-2: #425466;
-  --dt-ink-3: #5a6b80;
+  --dt-ink-2: #334a61;
+  --dt-ink-3: #4b5d73;
   --dt-on-ink: #ffffff;
   --dt-action: #047857;
   --dt-on-action: #ffffff;

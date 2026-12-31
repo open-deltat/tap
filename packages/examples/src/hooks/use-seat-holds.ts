@@ -58,7 +58,7 @@ export function useSeatHolds() {
     };
     ws.onopen = () => {
       ws.send(
-        JSON.stringify({ type: "hold", resourceId: seatId, start: slot.start, end: slot.end })
+        JSON.stringify({ type: "hold", places: [seatId], start: slot.start, end: slot.end })
       );
     };
     ws.onerror = revertSelection;
