@@ -209,8 +209,8 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
         // then it finds the payment too.
         if (p.booker) {
           const { name, email, answers } = p.booker;
-          const who = { account: p.account, name, email, note: null, answers, cancel: p.cancel, source: "web", createdAt: now() } as const;
-          await details.put(...[{ bookingId, calendarId: p.calendarId }, ...p.more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who })));
+          const who = { account: p.account, name, email, note: null, answers, cancel: p.cancel, source: "web", createdAt: now(), holdId: p.id } as const;
+          await details.putPaid(...[{ bookingId, calendarId: p.calendarId }, ...p.more].map((b) => ({ bookingId: b.bookingId, calendarId: b.calendarId, ...who })));
         }
         // Closed once it is written down whose booking it is, so that a limit per person never misses it.
         openHolds.close(p.id);

@@ -28,6 +28,7 @@ function siteOn(files: { registry: string; imports: string }, canonicalOwner: (o
     ...{ dt, details, stillTaken, calendars, payments, mail, registry, imports },
     underway: openUnderway(`${files.imports}.underway`),
     limiter: createRateLimiter({ limit: 10, windowMs: 3_600_000 }),
+    perDay: createRateLimiter({ limit: 10, windowMs: 86_400_000 }),
     fetchPublic: async () => ({ ok: false, why: "down" }),
     now: () => 2,
   });

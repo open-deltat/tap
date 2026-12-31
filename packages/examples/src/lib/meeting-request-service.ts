@@ -10,9 +10,11 @@ import { MAX_NAME_LENGTH, askedOf, booksAtOnceFrom, checkFilled, daysBetween, ne
 import { takenAway } from "./closing";
 import { cancelForSure } from "./commit-outcome";
 import { describeSpan } from "./describe-time";
+import { withinShares } from "./fair-share";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
+import { LIMITS } from "./site-limits";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
 import type { OpenHolds } from "./open-holds";
@@ -35,7 +37,7 @@ export interface MeetingDeps {
   /** Who booked, kept app-side: the kernel booking carries only an opaque label. */
   details: BookingDetailsStore;
   /** What is about to be booked counts against a calendar's limits. */
-  openHolds: Pick<OpenHolds, "on">;
+  openHolds: Pick<OpenHolds, "on" | "by">;
   notify: Notifier;
   /** Tells the person who asked that they are booked. */
   mail: GuestNotes;
@@ -47,9 +49,10 @@ export interface MeetingDeps {
 /** A request covers one to this many consecutive slots of the calendar's slot length. */
 export const MAX_SLOTS_PER_REQUEST = 4;
 /** Requests one person may have waiting on one calendar, and across all of them. */
-export const MAX_PENDING_PER_CALENDAR = 3;
-export const MAX_PENDING_PER_REQUESTER = 10;
+export const MAX_PENDING_PER_CALENDAR = LIMITS.requestsPerCalendar;
+export const MAX_PENDING_PER_REQUESTER = LIMITS.requestsPerPerson;
 
+const NOT_COUNTED = "That could not be checked just now. Try again.";
 const MAX_NOTE_LENGTH = 500;
 const MAX_REASON_LENGTH = 200;
 /** Approval holds and commits back to back; the hold only has to outlive that one round trip. */
@@ -138,7 +141,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     return request && record ? { request, record } : null;
   };
 
-  const counting = { dt: deps.dt, details: deps.details, openHolds: deps.openHolds, requests: deps.store };
+  const counting = { dt: deps.dt, registry: deps.registry, details: deps.details, openHolds: deps.openHolds, requests: deps.store };
 
   return {
     async freeTimes({ calendarId, start, end, account }) {
@@ -202,30 +205,33 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
 
       const created = await inTurn(record.id, async (): Promise<Outcome<{ request: MeetingRequest; isNew: boolean }>> => {
         const wanted = { account: input.requester, start: input.start, end: input.end, more: [] };
-        const refused = isOwner ? null : await limitRefusal(counting, record, wanted, at).catch(() => ({ ok: false, error: "That could not be checked just now. Try again." }) as const);
+        const refused = isOwner ? null : await limitRefusal(counting, record, wanted, at).catch(() => fail<never>(NOT_COUNTED));
         // Asked twice at once: the second is the first, and is not refused because of it.
         const already = again();
         if (already) return already.ok ? ok({ request: already.value, isNew: false }) : already;
         if (refused) return refused;
-        // No waiting from here to the store, because the second limit counts over all calendars.
-        if (here().length >= MAX_PENDING_PER_CALENDAR) {
-          return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
-        }
-        if (waiting().length >= MAX_PENDING_PER_REQUESTER) {
-          return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
-        }
-        try {
-          const request = deps.store.create({
-            calendarId: input.calendarId,
-            requester: input.requester,
-            start: input.start,
-            end: input.end,
-            ...said,
-          });
-          return ok({ request, isNew: true });
-        } catch (err) {
-          return fail(err instanceof Error ? err.message : "The request could not be stored.");
-        }
+        const create = (): Outcome<{ request: MeetingRequest; isNew: boolean }> => {
+          if (here().length >= MAX_PENDING_PER_CALENDAR) {
+            return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
+          }
+          if (waiting().length >= MAX_PENDING_PER_REQUESTER) {
+            return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
+          }
+          try {
+            const request = deps.store.create({
+              calendarId: input.calendarId,
+              requester: input.requester,
+              start: input.start,
+              end: input.end,
+              ...said,
+            });
+            return ok({ request, isNew: true });
+          } catch (err) {
+            return fail(err instanceof Error ? err.message : "The request could not be stored.");
+          }
+        };
+        const made = await withinShares(counting, record, isOwner ? null : input.requester, at, create).catch(() => fail<never>(NOT_COUNTED));
+        return made.ok ? made.value : made;
       });
       if (!created.ok) return created;
 
@@ -317,7 +323,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         const outcome = await bookHeld(deps, { resourceId: calendarId, holdId: hold.id, start, end, label }, who);
         if (outcome.kind === "not_written") {
           await deps.dt.holds.release(hold.id).catch(() => {});
-          return NOT_BOOKED_UNSAVED;
+          return outcome.refusal;
         }
         if (outcome.kind === "unknown") {
           // It may have booked. Pending would invite a second approval and a second booking.

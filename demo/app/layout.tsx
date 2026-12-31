@@ -9,6 +9,7 @@ import { OwnHeader } from "@/components/own-site/header";
 import { NAME_PAGE_HEADER } from "@open-deltat/examples/lib/name-address";
 import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { authEnabled, getDisplayProfile } from "@open-deltat/examples/lib/auth-session";
+import { limitSettings } from "@open-deltat/examples/lib/site-limits";
 import { JsonLd } from "@/components/json-ld";
 import { ANALYTICS_FILTER, ANALYTICS_FILTER_SCRIPT } from "@/lib/analytics";
 import { SITE, TITLE_TEMPLATE, organizationLd, websiteLd, softwareApplicationLd } from "@/lib/seo";
@@ -96,7 +97,7 @@ export default async function RootLayout({
   /** The page of a name on delt.at has a bar of its own (at/[name]/layout.tsx). */
   const ofName = !own && (await headers()).has(NAME_PAGE_HEADER);
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" data-limits={limitSettings(process.env)} suppressHydrationWarning>
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >

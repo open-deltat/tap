@@ -6,6 +6,7 @@ import { dayAndTime, describeInstant } from "./describe-time";
 import { collapseDisplayText } from "./display-text";
 import { keepsHours, offeredTimes, type Timetable } from "./offered-times";
 import { perZone } from "./per-zone";
+import { LIMITS, NO_LIMIT } from "./site-limits";
 import type { Slot } from "./slots";
 
 // The rules an owner sets for booking on one calendar: how many, how far ahead, until when it can be
@@ -20,15 +21,11 @@ import type { Slot } from "./slots";
  * the calendar's own.
  */
 export const CEILINGS = {
-  /** Open holds of one account on the whole site. Two, to keep one time while looking at another. */
-  holdsPerAccount: 2,
-  /** Tables or seats in one booking: one statement in deltat, and one message that names them all. */
-  together: 10,
-  /** Open hours are written out this far, and read by everybody who opens the page. */
-  daysAhead: 365,
-  noticeDays: 90,
-  /** A person's bookings on one calendar, and a calendar's bookings in a day or a week. */
-  count: 1_000,
+  holdsPerAccount: LIMITS.openHolds,
+  together: LIMITS.together,
+  daysAhead: LIMITS.daysAhead,
+  noticeDays: LIMITS.noticeDays,
+  count: LIMITS.ruleCount,
 } as const;
 
 const HOUR_MS = 3_600_000;
@@ -48,7 +45,10 @@ const RULES = {
   mostTogether: whole(1, CEILINGS.together, "")
     .nullable()
     .describe(`Most tables or seats one person can have at the same time, so also in one booking, 1 to ${CEILINGS.together}. null: a quarter of the plan, at least 2 and at most ${CEILINGS.together}. Only for a calendar with a floor plan`),
-  bookingsPerPerson: whole(1, CEILINGS.count, "bookings").nullable().describe("Most bookings still ahead that one person can have here, or null for no limit. Counted by account, so setting it makes people sign in"),
+  bookingsPerPerson: z
+    .union([whole(1, CEILINGS.count, "bookings"), z.literal("none")], "Enter a whole number of bookings.")
+    .nullable()
+    .describe(`Most bookings still ahead that one person can have here. null: ${LIMITS.bookingsPerPerson}, for everybody who is signed in. A number of your own makes people sign in, so that everybody is counted. "none": no limit here`),
   ahead: z
     .discriminatedUnion("kind", [
       z.strictObject({ kind: z.literal("days"), days: whole(0, CEILINGS.daysAhead, "days").describe("0 is today only") }),
@@ -90,7 +90,7 @@ export const StoredCancelRule = RULES.cancel;
 
 export const DEFAULT_DAYS_AHEAD = 60;
 
-/** How booking worked before owners could choose. */
+/** As booking works where the owner chose nothing. null for a person's bookings is the site's number (personLimit). */
 export const DEFAULT_RULES: BookingRules = {
   mostTogether: null,
   bookingsPerPerson: null,
@@ -241,11 +241,18 @@ export const RULES_UNREAD = { ok: false, error: "Nobody can book here right now:
 
 /**
  * Whether holds and bookings here belong to an account: the owner asked for sign-in, the time costs
- * money, or each person can have only so many. Something a person pays for has to be theirs, and
- * without an account nobody can be counted, so neither needs a second switch.
+ * money, or they chose how many each person can have. Something a person pays for has to be theirs, and
+ * without an account nobody can be counted, so neither needs a second switch. The site's own number
+ * does not ask for one: it would close every calendar whose owner lets people book without.
  */
 export function needsAccount(calendar: { readonly requireLoginToBook: boolean; readonly priceCents: number | null; readonly rules: Pick<BookingRules, "bookingsPerPerson"> }): boolean {
-  return calendar.requireLoginToBook || (calendar.priceCents ?? 0) > 0 || calendar.rules.bookingsPerPerson !== null;
+  return calendar.requireLoginToBook || (calendar.priceCents ?? 0) > 0 || typeof calendar.rules.bookingsPerPerson === "number";
+}
+
+/** How many bookings one person can have ahead on a calendar, or null for any number. */
+export function personLimit({ bookingsPerPerson }: Pick<BookingRules, "bookingsPerPerson">): number | null {
+  const most = bookingsPerPerson ?? LIMITS.bookingsPerPerson;
+  return most === "none" || most >= NO_LIMIT ? null : most;
 }
 
 // Days ---------------------------------------------------------------------------------------------
@@ -475,11 +482,12 @@ export function checkFilled(asked: Asked, filled: Filled): { ok: true; value: To
 
 /** The rules that somebody who books should know, in plain sentences. Nothing for what is as usual. */
 export function rulesInWords({ rules, hasPlan }: { readonly rules: BookingRules; readonly hasPlan: boolean }): string[] {
-  const { ahead, noticeMinutes, bookingsPerPerson, bookingsPerDay, bookingsPerWeek, mostTogether, cancel } = rules;
+  const { ahead, noticeMinutes, bookingsPerDay, bookingsPerWeek, mostTogether, cancel } = rules;
+  const perPerson = personLimit(rules);
   return [
     ahead.kind === "dates" ? `Open for the days from ${dateInWords(ahead.from)} to ${dateInWords(ahead.to)}.` : `Can be booked up to ${plural(ahead.days, "day")} ahead.`,
     ...(noticeMinutes > 0 ? [`Has to be booked at least ${inDaysAndHours(noticeMinutes)} before it starts.`] : []),
-    ...(bookingsPerPerson !== null ? [`One person can have ${plural(bookingsPerPerson, "booking")} ahead here.`] : []),
+    ...(perPerson !== null ? [`One person can have ${plural(perPerson, "booking")} ahead here.`] : []),
     ...(hasPlan && mostTogether !== null ? [`One person can have ${plural(mostTogether, "table or seat", "tables or seats")} at the same time.`] : []),
     ...(bookingsPerDay !== null ? [`Takes ${plural(bookingsPerDay, "booking")} a day.`] : []),
     ...(bookingsPerWeek !== null ? [`Takes ${plural(bookingsPerWeek, "booking")} a week.`] : []),

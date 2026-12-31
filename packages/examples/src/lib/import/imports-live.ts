@@ -8,6 +8,7 @@ import { payments } from "../payments-live";
 import { publicFetch } from "../public-fetch-live";
 import { publicRegistry } from "../public-registry";
 import { createRateLimiter } from "../rate-limit";
+import { LIMITS } from "../site-limits";
 import { createImportService, type ImportService } from "./import-service";
 import { openImports } from "./imports";
 import { stillTaken } from "./still-taken-live";
@@ -31,5 +32,6 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   underway: openUnderway(`${path}.underway`),
   // Reading a calendar can cost seconds of the one process there is. Correcting the guesses takes a few tries.
   limiter: createRateLimiter({ limit: 120, windowMs: 3_600_000 }),
+  perDay: createRateLimiter({ limit: LIMITS.importsPerDay, windowMs: 86_400_000 }),
   fetchPublic: publicFetch,
 }));

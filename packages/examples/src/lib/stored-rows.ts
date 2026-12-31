@@ -9,6 +9,8 @@ export interface Table {
   change(put: readonly (readonly [string, unknown])[], remove?: readonly string[]): number;
   /** Higher after every change to this store, by one, and after any change that another process makes. */
   stamp(): number;
+  /** Do `work` while no other process writes: what it reads still holds when it writes. All it writes in this folder, or none. */
+  alone<T>(work: () => T): T;
 }
 
 export function openTable(path: string, file: StoreFile): Table {
@@ -29,6 +31,11 @@ export function openTable(path: string, file: StoreFile): Table {
       return ask((there) => there.change(name, put, remove), 0);
     },
     stamp: () => ask((there) => there.stamp(name), 0),
+    alone(work) {
+      if (!database()) moveFiles([store]);
+      const there = database();
+      return there ? there.inOneGo(work) : work();
+    },
   };
 }
 
@@ -46,7 +53,9 @@ export interface StoredRows<V> {
   /** What is stored in `field`, each once, as it was written and not as `read` makes it. */
   valuesOf(field: string): string[];
   count(): number;
+  countWhere(field: string, values: readonly string[]): number;
   change(put: readonly (readonly [string, V])[], remove?: readonly string[]): number;
+  alone: Table["alone"];
 }
 
 /** `read` answers null for a row this version cannot read. It is left out then, and stays where it is. */
@@ -61,6 +70,8 @@ export function storedRows<V>(path: string, file: StoreFile, read: (row: unknown
     where: (field, values) => readable(table.ask((database, name) => database.where(name, field, values), [])),
     valuesOf: (field) => table.ask((database, name) => database.valuesOf(name, field), []),
     count: () => table.ask((database, name) => database.count(name), 0),
+    countWhere: (field, values) => table.ask((database, name) => database.countWhere(name, field, values), 0),
     change: table.change,
+    alone: table.alone,
   };
 }

@@ -28,6 +28,7 @@ import type { MeetingService } from "./meeting-request-service";
 import type { RequestContact } from "./meeting-requests";
 import { listOwnerBookings, type OwnerBookingsQuery } from "./owner-bookings";
 import type { Purchases } from "./purchase-service";
+import { LIMITS } from "./site-limits";
 
 // The signed-in caller's own calendars: list, create, update and delete them. Calendars are created
 // only here, for the hosted MCP, for the form on /new and for bringing an old one over (lib/import),
@@ -36,7 +37,7 @@ import type { Purchases } from "./purchase-service";
 //
 // Capacity and turnover are read back from the kernel, which is the only place they are kept.
 
-export const MAX_CALENDARS_PER_OWNER = 20;
+export const MAX_CALENDARS_PER_OWNER = LIMITS.calendarsPerOwner;
 export const MAX_CAPACITY = 500;
 export const MAX_BUFFER_MINUTES = 240;
 export const CAPACITY_RULE = `For places at the same time, write a whole number from 1 to ${MAX_CAPACITY}.`;

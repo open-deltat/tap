@@ -10,6 +10,7 @@ import { createMeetingService } from "../meeting-request-service";
 import type { OwnerNotice } from "../notify";
 import { openBookingDetailsStore } from "../booking-details";
 import { openCancelling } from "../cancelling";
+import { sharesOf } from "../fair-share";
 import { createStillTaken } from "../import/still-taken";
 import { openOpenHolds } from "../open-holds";
 
@@ -68,7 +69,7 @@ export function fakeDeltaT() {
     /** `resources.delete` throws, as during an outage. */
     deleteFails: false,
     /** Bookings seeded straight onto one calendar (by resource id), beside the ones holds became. */
-    seededBookings: [] as { id: string; resourceId: string; start: number; end: number }[],
+    seededBookings: [] as { id: string; resourceId: string; start: number; end: number; label?: string }[],
   };
   const ids = { resources: 0 };
   /** holdId -> bookingId for every commit the kernel applied: the hold is consumed, the booking takes its span. */
@@ -220,7 +221,7 @@ export function fakeDeltaT() {
         });
         const seeded = state.seededBookings
           .filter((b) => b.resourceId === resourceId && !state.cancelled.includes(b.id) && overlaps(b, filter))
-          .map((b) => ({ ...b, label: "Seeded" }));
+          .map((b) => ({ label: "Seeded", ...b }));
         return [...fromHolds, ...seeded];
       },
     },
@@ -242,7 +243,7 @@ export function setupMeetings(opts: { mode?: "instant" | "request"; reviewBase?:
   const { dt, state } = fakeDeltaT();
   // The registry entry's kernel twin, so a read of the calendar's resource finds it.
   state.resources.set("cal1", { id: "cal1", parentId: null, name: "Simon's week", capacity: 1, bufferAfter: null });
-  const details = openBookingDetailsStore(paths.details, { now: () => clock.now });
+  const details = openBookingDetailsStore(paths.details, { now: () => clock.now, sharesOf: (id) => sharesOf(registry, id) });
   const mailed: Mail[] = [];
   const mail = openGuestMail(tmpPath(`mail_${crypto.randomUUID()}`), {
     server: {

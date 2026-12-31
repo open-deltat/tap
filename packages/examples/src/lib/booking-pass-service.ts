@@ -541,7 +541,7 @@ export function createBookingPassService(deps: PassDeps): BookingPassService {
         // If this is not written either, the pass stays `spending`, and its owner can revoke it.
         written("The end of a booking with a pass", () => deps.store.finishSpend(pass.id, { booked: false, holdId, at: now() }));
         await deps.dt.holds.release(holdId).catch(() => {});
-        return refuse(pass, caller, NOT_BOOKED_UNSAVED.error);
+        return refuse(pass, caller, outcome.refusal.error);
       }
       if (outcome.kind === "unknown") {
         // The safe direction: the pass stays `spending`, so it books nothing more; the owner can revoke it.

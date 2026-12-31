@@ -34,10 +34,12 @@ export interface Database {
   /** What the rows have in `field`, each once. Read from the index alone. */
   valuesOf(store: string, field: string): string[];
   count(store: string): number;
+  /** How many `where` would find. From the index alone. */
+  countWhere(store: string, field: string, values: readonly string[]): number;
   /** All of it or none. A row that is there is replaced and keeps its place. Returns how many were removed. */
   change(store: string, put: readonly Entry[], remove: readonly string[]): number;
   /** All that `work` changes, or none. Other processes wait. */
-  inOneGo(work: () => void): void;
+  inOneGo<T>(work: () => T): T;
   /** Higher after every change to this store, by one, and after any change that another process makes. */
   stamp(store: string): number;
   /**
@@ -113,6 +115,8 @@ function open(file: string): Database {
     valuesOf: (store, name) =>
       sqlite.query<{ value: string }, []>(`SELECT DISTINCT ${field(name)} AS value FROM ${quoted(store)} WHERE ${field(name)} IS NOT NULL`).all().map(({ value }) => value),
     count: (store) => sqlite.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${quoted(store)}`).get()?.n ?? 0,
+    countWhere: (store, name, values) =>
+      sqlite.query<{ n: number }, [string]>(`SELECT count(*) AS n FROM ${quoted(store)} WHERE ${field(name)} IN (SELECT value FROM json_each(?))`).get(JSON.stringify(values))?.n ?? 0,
     change(store, put, remove) {
       const removing = sqlite.query(`DELETE FROM ${quoted(store)} WHERE id = ?`);
       const putting = sqlite.query(`INSERT INTO ${quoted(store)} (id, row) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET row = excluded.row`);

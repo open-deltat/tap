@@ -1,11 +1,8 @@
 import { signsInByItself } from "./own-site";
 import { createRateLimiter, type RateLimiter } from "./rate-limit";
+import { LIMITS } from "./site-limits";
 
 const HOUR_MS = 3_600_000;
-const PER_CALLER = 20;
-const ALL_ANONYMOUS = 600;
-/** One hold every 90 seconds: a clubhouse on one address gets through a busy evening. */
-const PER_ADDRESS_WITH_ACCOUNTS = 40;
 
 /** Who asks: their account, or null when they are signed out, and the address they come from (`addressBlock`). */
 export interface HoldCaller {
@@ -43,10 +40,10 @@ interface Budget {
  */
 export function createHoldBudget({ anybodySignsUp, now = Date.now }: { anybodySignsUp: () => boolean; now?: () => number }): HoldBudget {
   const upTo = (limit: number) => createRateLimiter({ limit, windowMs: HOUR_MS, now });
-  const perAccount = upTo(PER_CALLER);
-  const perAddress = upTo(PER_CALLER);
-  const anonymous = upTo(ALL_ANONYMOUS);
-  const acrossAccounts = upTo(PER_ADDRESS_WITH_ACCOUNTS);
+  const perAccount = upTo(LIMITS.holdsPerHour);
+  const perAddress = upTo(LIMITS.holdsPerHour);
+  const anonymous = upTo(LIMITS.holdsPerHourVisitors);
+  const acrossAccounts = upTo(LIMITS.holdsPerHourAddress);
 
   const budgetsOf = ({ account, address }: HoldCaller): Budget[] => {
     const own: Budget[] =

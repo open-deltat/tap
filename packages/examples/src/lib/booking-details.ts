@@ -2,6 +2,7 @@ import { z } from "zod";
 import { StoredAnswers, type Answer } from "./booking-questions";
 import { StoredCancelRule, type CancelRule } from "./booking-rules";
 import { listFile, type StoreFile } from "./move-files";
+import { LIMITS } from "./site-limits";
 import { storedRows } from "./stored-rows";
 
 /**
@@ -93,6 +94,10 @@ const readDetails = (d: StoredDetails, canonicalAccount: (account: string) => st
 export interface BookingDetailsStore {
   /** All of these or none, so nobody has half of what was booked or copied in one go. Throws DetailsFull where there is no room. */
   put(...details: BookingDetails[]): Promise<void>;
+  /** The same for a booking whose money is reserved already. It is never refused for want of room: that was asked before anybody paid. */
+  putPaid(...details: BookingDetails[]): Promise<void>;
+  /** Whose share leaves no room for one more booking on this calendar, or null where there is room. */
+  fullFor(calendarId: string): Full | null;
   get(bookingId: string): Promise<BookingDetails | undefined>;
   forCalendar(calendarId: string): Promise<BookingDetails[]>;
   forCalendars(calendarIds: readonly string[]): Promise<BookingDetails[]>;
@@ -100,6 +105,10 @@ export interface BookingDetailsStore {
   oldEntries(): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
+  /** The same at this very moment, for whoever counts them and writes in one step (`alone`). */
+  accountRows(account: string): BookingDetails[];
+  /** Do `work` while no other process writes, so that what it counted still holds when it writes. */
+  alone<T>(work: () => T): T;
   /**
    * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
    * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
@@ -117,12 +126,28 @@ export interface BookingDetailsStore {
 
 /** Long enough that a row is never older than the kernel read the sweep compares it with. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
-const MAX_ROWS = 100_000;
 /** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
-const MAX_ROWS_WITH_IMPORT = MAX_ROWS / 2;
+const MAX_ROWS_WITH_IMPORT = LIMITS.records / 2;
+
+/** What is full: the calendar's share, its owner's share of all their calendars, or the whole site. */
+export type Full = "calendar" | "owner" | "site";
+
+/** How much of the store the calendars `ids` can have together (fair-share.ts). */
+export interface Share {
+  readonly of: Exclude<Full, "site">;
+  readonly ids: readonly string[];
+  readonly most: number;
+}
 
 /** There was no room for all of them, and none was stored. */
-export class DetailsFull extends Error {}
+export class DetailsFull extends Error {
+  constructor(
+    readonly full: Full,
+    message: string
+  ) {
+    super(message);
+  }
+}
 
 const REF_PREFIX = "ref_";
 
@@ -262,22 +287,52 @@ export function openBookingDetailsStore(
     now?: () => number;
     /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
     canonicalAccount?: (account: string) => string;
+    /** The shares a calendar or table counts towards. Left out: there is only the site's own limit. */
+    sharesOf?: (calendarId: string) => readonly Share[];
   }
 ): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
   const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
+  const sharesOf = opts?.sharesOf ?? (() => []);
   const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? readDetails(row, canonicalAccount) : null));
+
+  const once: { unread?: number } = {};
+  /** All rows are read to know it, so only where it matters, and once: a full store is asked again with every hold. */
+  const unread = () => (once.unread ??= rows.count() - rows.all().length);
+
+  /** Whose share would be passed with as many more on these calendars, one entry for each new row. */
+  const fullWith = (calendarIds: readonly string[], most: number): Full | null => {
+    if (calendarIds.length === 0) return null;
+    const isFull = (stored: number) => stored + calendarIds.length > most;
+    // Those that cannot be read don't count: after a rollback nobody could book otherwise.
+    if (isFull(rows.count()) && isFull(rows.count() - unread())) return "site";
+    // Every table of a place has the same shares, so each is counted once.
+    const shares = new Map([...new Set(calendarIds)].flatMap(sharesOf).map((share) => [`${share.of} ${share.ids.join()}`, share]));
+    const passed = [...shares.values()].find(({ ids, most: theirs }) => {
+      const here = new Set(ids);
+      return rows.countWhere("calendarId", ids) + calendarIds.filter((id) => here.has(id)).length > theirs;
+    });
+    return passed?.of ?? null;
+  };
+  /** The rows are looked up by the id they were written with, which can be one the person had before. */
+  const accountRows = (account: string) => rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
+  const write = (details: readonly BookingDetails[]) => rows.change(details.map((d) => [d.bookingId, d]));
 
   return {
     async put(...details) {
-      const added = details.filter((d) => !rows.get(d.bookingId));
-      const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
-      const isFull = (stored: number) => stored + added.length > most;
-      // Those that cannot be read don't count: after a rollback nobody could book otherwise. All rows are
-      // read to know that, so only where it matters.
-      if (added.length > 0 && isFull(rows.count()) && isFull(rows.all().length)) throw new DetailsFull(`no room for ${added.length} more booking details`);
-      rows.change(details.map((d) => [d.bookingId, d]));
+      if (details.length === 0) return;
+      rows.alone(() => {
+        const added = details.filter((d) => !rows.get(d.bookingId));
+        const full = fullWith(added.map((d) => d.calendarId), added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : LIMITS.records);
+        if (full) throw new DetailsFull(full, `no room for ${added.length} more booking details, because of the limit for one ${full}`);
+        write(details);
+      });
     },
+    async putPaid(...details) {
+      write(details);
+    },
+    fullFor: (calendarId) => fullWith([calendarId], LIMITS.records),
+    alone: rows.alone,
     async get(bookingId) {
       return rows.get(bookingId);
     },
@@ -291,9 +346,9 @@ export function openBookingDetailsStore(
       return rows.all().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      // The rows are looked up by the id they were written with, which can be one the person had before.
-      return rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
+      return accountRows(account);
     },
+    accountRows,
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
       // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
