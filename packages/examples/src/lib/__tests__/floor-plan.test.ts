@@ -55,9 +55,9 @@ describe("a plan from outside", () => {
     ["one over the edge once turned", plan([table("A", 0, 0, { width: 8, height: 1, turn: 90 })]), "A reaches outside the plan, which is 20 by 20."],
     ["a name twice, in other letters", plan([table("Bar", 0, 0), table("bar", 5, 5)]), "Two are called bar. Give each its own name."],
     ["a label over the edge", plan([table("A", 0, 0)], { marks: [{ label: "Stage", x: 15, y: 0, width: 9, height: 1 }] }), "Stage reaches outside the plan, which is 20 by 20."],
-    ["nothing on it", plan([]), "Draw at least one table or seat."],
+    ["nothing on it", plan([]), "Draw at least one thing people can book."],
     ["between two grid lines", plan([table("A", 0.5, 0)]), "x is a whole number from 0 to 200. (items, number 1)"],
-    ["no name", plan([table("A", 0, 0), table("  ", 5, 5)]), "A table or seat name is required. (items, number 2)"],
+    ["no name", plan([table("A", 0, 0), table("  ", 5, 5)]), "A name is required. (items, number 2)"],
     ["a price below nothing", plan([table("A", 0, 0, { priceCents: -1 })]), "A price in cents is a whole number from 0 to 1000000. (items, number 1)"],
   ])("%s is refused in a sentence", (_, input, sentence) => {
     expect(refusal(input)).toBe(sentence);

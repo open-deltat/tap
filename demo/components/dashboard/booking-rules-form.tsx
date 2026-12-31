@@ -7,28 +7,43 @@ import { ArrowDown, ArrowUp, ChevronDown, Loader2, Plus, Trash2 } from "lucide-r
 import { saveBookingRules } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
+import { Picker, type PickerOption } from "@open-deltat/examples/components/ui/picker";
 import { MAX_QUESTIONS, MAX_QUESTION_LENGTH, type FieldErrors, type QuestionKind } from "@open-deltat/examples/lib/booking-questions";
 import { CEILINGS, DEFAULT_RULES, changeRules, personLimit } from "@open-deltat/examples/lib/booking-rules";
 import { mostTogetherAt } from "@open-deltat/examples/lib/floor-plan";
 import { isListed, isPlace } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Field, TextArea, type Described } from "@/components/form-fields";
-import { Select } from "@/components/search/fields";
 import { cn } from "@/lib/utils";
-import { changeOf, draftOf, moreRules, newQuestion, NOTICE_UNITS, shownFromStart, type Limit, type MoreRule, type NoticeUnit, type QuestionDraft, type RulesDraft } from "./rules-draft";
+import { changeOf, draftOf, moreRules, newQuestion, shownFromStart, type Limit, type MoreRule, type NoticeUnit, type QuestionDraft, type RulesDraft } from "./rules-draft";
 
 // Everything an owner decides about how people book, in one place: the rules most owners look at,
 // and the rest behind "more" until it is set. Checked with the server's own schema, first on saving and
 // then with every key.
 
-const KINDS: Record<QuestionKind, string> = {
-  short_text: "Short text",
-  long_text: "Long text",
-  number: "Number",
-  phone: "Phone number",
-  choice: "Choice from a list",
-  yes_no: "Yes or no",
-};
+const KINDS: readonly PickerOption<QuestionKind>[] = [
+  { value: "short_text", label: "Short text" },
+  { value: "long_text", label: "Long text" },
+  { value: "number", label: "Number" },
+  { value: "phone", label: "Phone number" },
+  { value: "choice", label: "Choice from a list" },
+  { value: "yes_no", label: "Yes or no" },
+];
+
+const EMAIL: readonly PickerOption<RulesDraft["email"]>[] = [
+  { value: "none", label: "Not asked for" },
+  { value: "optional", label: "They may leave one" },
+  { value: "required", label: "They have to give one" },
+];
+
+const UNITS: readonly PickerOption<NoticeUnit>[] = [
+  { value: "minutes", label: "minutes" },
+  { value: "hours", label: "hours" },
+  { value: "days", label: "days" },
+];
+
+/** As the inputs of this form are. */
+const FIELD = "rounded-md border-input shadow-xs sm:h-9";
 
 /** What "more" says is behind it. */
 const MORE_IN_WORDS = [
@@ -143,22 +158,7 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
           {(described) => (
             <div className="flex gap-2">
               <Input {...described} inputMode="decimal" value={draft.notice} onChange={(e) => set({ notice: e.target.value })} maxLength={6} className="h-11 w-24 sm:h-9" />
-              <div className="w-36">
-                <Select
-                  aria-label="Unit"
-                  value={draft.noticeUnit}
-                  onChange={(e) => {
-                    const unit = Object.keys(NOTICE_UNITS).find((name): name is NoticeUnit => name === e.target.value);
-                    if (unit) set({ noticeUnit: unit });
-                  }}
-                >
-                  {Object.keys(NOTICE_UNITS).map((unit) => (
-                    <option key={unit} value={unit}>
-                      {unit}
-                    </option>
-                  ))}
-                </Select>
-              </div>
+              <Picker aria-label="Unit" value={draft.noticeUnit} options={UNITS} onChange={(noticeUnit) => set({ noticeUnit })} className={cn(FIELD, "w-36")} />
             </div>
           )}
         </Field>
@@ -204,13 +204,7 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
                 : undefined
           }
         >
-          {(described) => (
-            <Select {...described} value={draft.email} onChange={(e) => set({ email: e.target.value === "required" ? "required" : e.target.value === "none" ? "none" : "optional" })}>
-              <option value="none">Not asked for</option>
-              <option value="optional">They may leave one</option>
-              <option value="required">They have to give one</option>
-            </Select>
-          )}
+          {(described) => <Picker {...described} value={draft.email} options={EMAIL} onChange={(email) => set({ email })} className={FIELD} />}
         </Field>
         <QuestionsEditor questions={draft.questions} errors={errors} onChange={(questions) => set({ questions })} />
       </Group>
@@ -351,22 +345,7 @@ function QuestionsEditor({ questions, errors, onChange }: { questions: readonly 
               )}
             </Field>
             <Field id={`rule-${at}.kind`} label="Answer" error={errors[`${at}.kind`]}>
-              {(described) => (
-                <Select
-                  {...described}
-                  value={q.kind}
-                  onChange={(e) => {
-                    const kind = Object.keys(KINDS).find((name): name is QuestionKind => name === e.target.value);
-                    if (kind) change(q.key, { kind });
-                  }}
-                >
-                  {Object.entries(KINDS).map(([kind, name]) => (
-                    <option key={kind} value={kind}>
-                      {name}
-                    </option>
-                  ))}
-                </Select>
-              )}
+              {(described) => <Picker {...described} value={q.kind} options={KINDS} onChange={(kind) => change(q.key, { kind })} className={FIELD} />}
             </Field>
             {q.kind === "number" ? (
               <div className="grid grid-cols-2 gap-4">

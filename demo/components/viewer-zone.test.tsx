@@ -91,6 +91,5 @@ test("a booking stands in the month under its date where the calendar is", async
 
 test("the hours editor shows an opening time that is not on the half hour", () => {
   const html = renderToStaticMarkup(<WeekHoursEditor week={{ 1: [{ start: "08:15", end: "16:45" }] }} onChange={() => {}} />);
-  const selected = html.split("<option").filter((o) => o.includes("selected"));
-  expect(selected.map((o) => o.slice(o.indexOf(">") + 1, o.indexOf("<")))).toEqual(["08:15", "16:45"]);
+  expect(["08:15", "16:45"].every((time) => html.includes(`>${time}</span>`))).toBe(true);
 });

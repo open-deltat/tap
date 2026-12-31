@@ -8,7 +8,9 @@ import type { StartingPoint } from "@open-deltat/examples/lib/starting-points";
 import { weekInWords } from "@open-deltat/examples/lib/weekly-hours";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
 import { Button } from "@open-deltat/examples/components/ui/button";
+import { Picker } from "@open-deltat/examples/components/ui/picker";
 import { formatPrice } from "@/components/booking/price";
+import { slotOptions } from "@/components/dashboard/availability-editor";
 import { PeopleFields } from "@/components/people/people-fields";
 import { useOwnZone } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
@@ -25,7 +27,6 @@ import { StartCard, startCardClass, START_ROW } from "./start-card";
 
 /** What the service allows, read from it by the page. */
 export interface Limits {
-  readonly slotMinutes: readonly number[];
   readonly nameLength: number;
   readonly currencies: readonly string[];
   readonly zones: readonly string[];
@@ -230,13 +231,7 @@ export function CreateCalendar({
 
             <div className="divide-y divide-dt-line border-y border-dt-line">
               <Row field="slot_minutes" label="One booking lasts" error={errorOf("slot_minutes")}>
-                <Select id="new-slot_minutes" value={settings.slotMinutes} onChange={(e) => set({ slotMinutes: Number(e.target.value) })} {...invalid("slot_minutes")}>
-                  {limits.slotMinutes.map((m) => (
-                    <option key={m} value={m}>
-                      {m} minutes
-                    </option>
-                  ))}
-                </Select>
+                <Picker id="new-slot_minutes" value={settings.slotMinutes} options={slotOptions(settings.slotMinutes)} onChange={(slotMinutes) => set({ slotMinutes })} {...invalid("slot_minutes")} />
               </Row>
               <Fold id="new-weekly_hours" label="Open" value={weekInWords(settings.week)} open={hoursOpen} onToggle={() => setHoursOpen(!hoursOpen)}>
                 <WeekHoursEditor week={settings.week} onChange={(week) => set({ week })} />
@@ -265,11 +260,7 @@ export function CreateCalendar({
                   <Row field="price" label="Price for one booking" error={errorOf("price")}>
                     <span className="flex gap-2">
                       <input id="new-price" inputMode="decimal" value={settings.price} placeholder="Free" onChange={(e) => set({ price: e.target.value })} {...invalid("price")} className={NUMBER} />
-                      <Select aria-label="Currency" value={settings.currency} onChange={(e) => set({ currency: e.target.value })}>
-                        {limits.currencies.map((c) => (
-                          <option key={c}>{c}</option>
-                        ))}
-                      </Select>
+                      <Picker aria-label="Currency" value={settings.currency} options={limits.currencies.map((c) => ({ value: c, label: c }))} onChange={(currency) => set({ currency })} />
                     </span>
                   </Row>
                   <Row field="buffer_minutes" label="Break after each booking" error={errorOf("buffer_minutes")}>

@@ -43,7 +43,9 @@ export async function takenAway(deps: { readonly registry: Pick<BookableRegistry
     const record = deps.registry.get(id);
     return !record || record.floor !== null || record.notOpenYet !== null || closing.has(id);
   };
-  const isWaitedFor = (await deps.details.forCalendars(ids)).some((d) => d.oldEntry?.lacks.some((lack) => overlaps(lack, time)));
+  // An entry from before there was a plan waits on the calendar itself, and then none of its tables is free.
+  const asked = [...new Set([...ids, ...ids.flatMap((id) => deps.registry.get(id)?.partOf ?? [])])];
+  const isWaitedFor = (await deps.details.forCalendars(asked)).some((d) => d.oldEntry?.lacks.some((lack) => overlaps(lack, time)));
   // Last, because the answer above takes a moment.
   return isWaitedFor || ids.some(isClosed);
 }
@@ -52,6 +54,9 @@ export interface InUse {
   readonly id: string;
   readonly why: "held" | "booked";
 }
+
+/** Whether somebody is booking it right now. */
+export const isHeld = async (dt: DeltaT, id: string, now: number): Promise<boolean> => (await dt.holds.get(id)).some((h) => h.expiresAt > now);
 
 /** The first of these with a booking still to come, or else a hold. Held is read before booked: a hold that becomes a booking in between is still seen. */
 export async function inUse(dt: DeltaT, ids: readonly string[], now: number): Promise<InUse | null> {

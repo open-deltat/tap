@@ -55,7 +55,7 @@ const box = {
 };
 
 const ItemFields = z.strictObject({
-  name: text("table or seat name", MAX_ITEM_NAME_LENGTH),
+  name: text("name", MAX_ITEM_NAME_LENGTH),
   people: whole("People", 1, MAX_ITEM_PEOPLE).default(1),
   priceCents: whole("A price in cents", 0, 1_000_000).nullable().default(null),
   ...box,
@@ -73,8 +73,8 @@ export const FloorPlanInputSchema = z.strictObject({
   items: z
     /** `id` keeps an item that is already there; without one, an item of the same name is kept. */
     .array(ItemFields.extend({ id: z.string().max(64).optional() }))
-    .min(1, "Draw at least one table or seat.")
-    .max(MAX_FLOOR_ITEMS, `A plan has at most ${MAX_FLOOR_ITEMS} tables or seats.`),
+    .min(1, "Draw at least one thing people can book.")
+    .max(MAX_FLOOR_ITEMS, `A plan has at most ${MAX_FLOOR_ITEMS} things to book.`),
   marks,
   /** The revision this was drawn from. Saving over a plan is refused without it, and when that plan has changed since. */
   revision: z.number().int().optional(),
@@ -88,6 +88,8 @@ const StoredFloorPlan = z.object({
   marks,
   /** Minutes kept free after each booking. A copy of what deltat has on every item, so the times on offer can be told without asking. */
   turnoverMinutes: z.number().int().min(0),
+  /** How many bookings the calendar itself took at the same time before it had a plan. It gets that back when the plan is taken away. */
+  placesBefore: z.number().int().min(1).optional(),
   revision: z.number().int(),
 });
 

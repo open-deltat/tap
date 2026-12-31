@@ -4,9 +4,10 @@ import { useState, useTransition } from "react";
 import { Loader2 } from "lucide-react";
 import { closeForOnce, openAgain } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
-import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
+import { Picker } from "@open-deltat/examples/components/ui/picker";
 import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
+import { clockOf, closeAt, closingTimes, hoursOf, openAt, openingTimes, timeOptions, type DayHours } from "@open-deltat/examples/lib/day-hours";
 import { dayKeyIn } from "@/components/booking/open-days";
 import { useLocale } from "@/lib/use-locale";
 
@@ -15,7 +16,10 @@ import { useLocale } from "@/lib/use-locale";
 type Span = { start: number; end: number };
 export const during = (a: Span, b: Span) => a.start < b.end && a.end > b.start;
 
-const NO_ANSWER = { ok: false, error: "No answer, so it may not have worked. Look again, then try once more." } as const;
+const LUNCH = { from: 12 * 60, to: 13 * 60 };
+const NEXT_DAY = "The next morning";
+
+const NO_ANSWER ={ ok: false, error: "No answer, so it may not have worked. Look again, then try once more." } as const;
 
 export function ClosedForOnce({
   calendarId,
@@ -40,7 +44,10 @@ export function ClosedForOnce({
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
-  const [hours, setHours] = useState({ from: "12:00", to: "13:00" });
+  // A day by itself, so that these two times behave as the weekly hours do.
+  const [hours, setHours] = useState<DayHours>({ 0: [LUNCH] });
+  const { from, to } = hoursOf(hours, 0)[0] ?? LUNCH;
+  const span = { from: clockOf(from), to: clockOf(to) };
   const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
   const date = new Intl.DateTimeFormat(useLocale(), { weekday: "short", day: "numeric", month: "short", timeZone: timezone });
 
@@ -102,17 +109,19 @@ export function ClosedForOnce({
           className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            close(hours);
+            close(span);
           }}
         >
-          {(["from", "to"] as const).map((end) => (
-            <div key={end} className="flex flex-col gap-1.5">
-              <Label htmlFor={`close-${end}`}>{end === "from" ? "From" : "To"}</Label>
-              <Input id={`close-${end}`} type="time" required value={hours[end]} onChange={(e) => setHours((h) => ({ ...h, [end]: e.target.value }))} className="h-11 w-32 sm:h-9" />
-            </div>
-          ))}
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="close-from">From</Label>
+            <Picker id="close-from" value={from} options={timeOptions(openingTimes(hours, 0, 0), NEXT_DAY)} onChange={(at) => setHours(openAt(hours, 0, 0, at))} className="w-28 sm:h-9" />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="close-to">To</Label>
+            <Picker id="close-to" value={to} options={timeOptions(closingTimes(hours, 0, 0), NEXT_DAY)} onChange={(at) => setHours(closeAt(hours, 0, 0, at))} className="w-28 sm:h-9" />
+          </div>
           <Button type="submit" className="h-11 sm:h-9" disabled={pending}>
-            Close {hours.from} to {hours.to}
+            Close {span.from} to {span.to}
           </Button>
           <Button type="button" variant="ghost" className="h-11 sm:h-9" onClick={() => setTyping(false)}>
             Keep it open

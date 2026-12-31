@@ -217,7 +217,7 @@ export function isOneSlot(record: Pick<BookableRecord, "slotMinutes">, start: nu
 export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one from the list.";
 
 /** With a plan, people book its tables or seats. A booking on the calendar itself would block none of them. */
-export const PICK_FROM_PLAN = "Pick a table or a seat on the plan.";
+export const PICK_FROM_PLAN = "Pick what you want to book on the plan.";
 const pickFrom = (records: readonly BookableRecord[]): string => (records.some((r) => isList(r.floor)) ? "Pick a person or a room here first." : PICK_FROM_PLAN);
 export const CHANGED_BY_OWNER = "The owner is changing this right now, so nothing was held. Look again in a moment.";
 
