@@ -1,3 +1,4 @@
+import { busyDay, restaurantDemand } from "@open-deltat/shared/busy-hours";
 import * as restaurant from "../examples/restaurant/structure";
 import type { Answer } from "./booking-questions";
 import type { CreateCalendarArgs } from "./calendars-mcp";
@@ -60,40 +61,43 @@ const GUESTS = [
 ] as const;
 const guest = (n: number): string => GUESTS[n % GUESTS.length] ?? GUESTS[0];
 
-/** How a full day at the restaurant is seated. The two tables in one line are one large party. */
-const FULL_DAY: readonly { readonly at: string; readonly tables: readonly string[] }[] = [
-  { at: "11:00", tables: ["P1"] },
-  { at: "11:00", tables: ["D3"] },
-  { at: "13:00", tables: ["P2"] },
-  { at: "13:00", tables: ["P4"] },
-  { at: "13:00", tables: ["D2"] },
-  { at: "13:00", tables: ["B1", "B2"] },
-  { at: "15:00", tables: ["P3"] },
-  { at: "15:00", tables: ["D4"] },
-  { at: "17:00", tables: ["P2"] },
-  { at: "17:00", tables: ["D2"] },
-  { at: "17:00", tables: ["VIP1"] },
-  { at: "19:00", tables: ["P2"] },
-  { at: "19:00", tables: ["P4"] },
-  { at: "19:00", tables: ["D3"] },
-  { at: "19:00", tables: ["D5", "D6"] },
-  { at: "19:00", tables: ["B3", "B4", "B5"] },
-];
+/** Who sits together at the restaurant. The two tables in one are one large party. */
+const PARTIES = ["P1", "P2", "P3", "P4", "D1", "D2", "D3", "D4", "D5 D6", "VIP1", "VIP2", "B1 B2", "B3 B4 B5", "B6 B7", "B8", "B9 B10"] as const;
+
+/** How much of what a day will have is booked already, by how many days ahead it is. */
+const BOOKED_AHEAD = [1, 1, 0.9, 0.6, 0.45, 0.35, 0.25] as const;
 
 /** The evening the place is closed for once, for the party in the private room, and who had booked before that. */
 const PARTY = { inDays: 1, from: "17:00", stillComes: "D3" } as const;
+
+/** The table that is broken, until it is mended. */
+const BROKEN = { fromDay: 0, toDay: 2, hours: null, tables: [restaurant.BLOCKED_TABLE] } as const;
+
+/** Where the person who opened the example sits. */
+const YOURS = { inDays: 2, at: "19:00", table: "P1" } as const;
 
 /** Times at the restaurant the dashboard points to: two tables booked as one, and the evening nobody new can come. */
 export const LARGE_PARTY: When & { readonly table: string } = { inDays: 0, at: "19:00", table: "D5" };
 export const CLOSED_EVENING: When = { inDays: PARTY.inDays, at: "19:00" };
 
-/** Today is full, and every day after it a little emptier, as days ahead are. */
-const dinners: readonly ExampleBooking[] = Array.from({ length: EXAMPLE_DAYS }, (_, inDays) =>
-  FULL_DAY.flatMap(({ at, tables }, i): ExampleBooking[] => {
-    const comes = inDays === PARTY.inDays && at >= PARTY.from ? at === "19:00" && tables.includes(PARTY.stillComes) : (i * 5 + inDays) % 8 >= inDays;
-    return comes ? [{ inDays, at, tables, guest: guest(inDays * 3 + i) }] : [];
+/** Full at seven, as a restaurant is, quiet in the afternoon, and emptier the further ahead the day is. */
+const dinners: readonly ExampleBooking[] = BOOKED_AHEAD.flatMap((share, inDays) =>
+  busyDay(PARTIES, {
+    key: `day ${inDays}`,
+    opens: 11,
+    closes: 22,
+    every: 120,
+    takes: restaurant.SEATING_MINUTES + restaurant.TURNOVER_MINUTES,
+    demand: (hour, weekday) => restaurantDemand(hour, weekday) * share,
+  }).flatMap(({ place: party, hour }, i): ExampleBooking[] => {
+    const at = `${hour}:00`;
+    const tables = party.split(" ");
+    const isShut = (tables.includes(restaurant.BLOCKED_TABLE) && inDays <= BROKEN.toDay) || (inDays === PARTY.inDays && at >= PARTY.from);
+    const stillComes = inDays === PARTY.inDays && at === CLOSED_EVENING.at && tables.includes(PARTY.stillComes);
+    const isYours = inDays === YOURS.inDays && at === YOURS.at && tables.includes(YOURS.table);
+    return isShut && !stillComes ? [] : [{ inDays, at, tables, guest: isYours ? null : guest(inDays * 3 + i) }];
   })
-).flat();
+);
 
 /** How many come to the class on each day; the second one is full. */
 const CLASS_PLACES = 8;
@@ -121,11 +125,11 @@ export const EXAMPLE_PLAN = place.plan;
 export const EXAMPLE_CALENDARS: readonly ExampleCalendar[] = [
   {
     args: place.args,
-    bookings: [...dinners, { inDays: 2, at: "19:00", tables: ["P1"], guest: null }],
+    bookings: dinners,
     requests: [],
     closed: [
       { fromDay: PARTY.inDays, toDay: PARTY.inDays, hours: { from: PARTY.from, to: "22:00" }, tables: null },
-      { fromDay: 0, toDay: 2, hours: null, tables: [restaurant.BLOCKED_TABLE] },
+      BROKEN,
     ],
     kind: "food/restaurant-table",
   },

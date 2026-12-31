@@ -118,6 +118,17 @@ describe.skipIf(!enabled)("the made-up business on a live deltat", () => {
     expect((await s.details.forAccount(owner)).map((d) => d.name)).toEqual(["You"]);
   });
 
+  test("seven is full, and most of the afternoon is free", async () => {
+    const s = openSite();
+    const { id } = must(await s.examples.open(person(), "Europe/Berlin"));
+    const day = dateRangeInZone(Date.now(), "Europe/Berlin", 2).toDate;
+    const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" });
+    const times = await readPlaceDay(s.booking, id, day);
+    const freeAt = (at: string) => times.find((t) => clock.format(t.start) === at)?.free ?? [];
+    expect(freeAt("19:00")).toEqual([]);
+    expect(freeAt("15:00").length).toBeGreaterThan(15);
+  });
+
   test("its owner can book on it like a guest and answer a request, and nobody else can do anything with it", async () => {
     const s = openSite();
     const owner = person();

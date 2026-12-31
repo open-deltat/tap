@@ -107,6 +107,7 @@ export function PlaceBookings({
     return isClosed(time, item.id) ? { tone: "taken", note: "closed" } : { tone: "quiet", note: null };
   };
   const states = floor.items.map((item) => ({ item, ...at(item) }));
+  const bookedAt = (span: Span) => floor.items.filter((item) => bookings.some((b) => b.drawn && b.resourceId === item.id && during(b, span))).length;
   const bookedNow = states.filter((s) => s.tone === "picked");
   const guests = bookedNow.reduce((sum, s) => sum + s.item.people, 0);
 
@@ -210,15 +211,21 @@ export function PlaceBookings({
               key={t.start}
               type="button"
               aria-pressed={t === time}
-              aria-label={isClosed(t) ? `${clock.format(t.start)}, closed` : undefined}
+              aria-label={`${clock.format(t.start)}, ${isClosed(t) ? "closed" : `${bookedAt(t)} of ${floor.items.length} booked`}`}
               onClick={() => setChosen(t.start)}
               className={cn(
-                "h-11 shrink-0 rounded-md border px-2 text-sm sm:px-3 font-medium tabular-nums transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9",
+                "relative h-11 shrink-0 overflow-hidden rounded-md border px-2 text-sm sm:px-3 font-medium tabular-nums transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:h-9",
                 isClosed(t) && "line-through",
                 t === time ? "border-dt-ink bg-dt-ink text-dt-on-ink" : "border-dt-line-strong text-dt-ink hover:bg-dt-sunken"
               )}
             >
               {clock.format(t.start)}
+              {/* How full that time is, so the busy hours show before one is opened. */}
+              <span
+                aria-hidden
+                className="absolute inset-x-0 bottom-0 h-1 origin-left bg-dt-accent"
+                style={{ transform: `scaleX(${bookedAt(t) / Math.max(1, floor.items.length)})` }}
+              />
             </button>
           ))}
         </div>
