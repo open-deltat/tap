@@ -167,7 +167,11 @@ export interface UpdateCalendarInput {
   price?: PriceInput | null;
 }
 
+const ONLY_OWNERS = "Only the owners of this site set up calendars here. Booking works with any account.";
+
 export interface MyCalendarsService {
+  /** Why this account cannot have one more calendar, or null. Those it is creating right now count. */
+  noRoomFor(owner: string): string | null;
   /** The caller's calendars, newest first; nobody else's, ever. */
   list(owner: string): Promise<Outcome<MyCalendar[]>>;
   /** `contact` is what the identity provider says about the owner: where they hear about bookings. */
@@ -285,6 +289,13 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     else creating.delete(owner);
   };
 
+  const noRoomFor = (owner: string): string | null => {
+    if (deps.mayCreate?.(owner) === false) return ONLY_OWNERS;
+    return calendarsLeft(deps.registry, owner) - (creating.get(owner) ?? 0) < 1
+      ? `You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one first.`
+      : null;
+  };
+
   const view = (record: BookableRecord, kernel: { capacity: number; bufferAfter: number | null }): MyCalendar => ({
     id: record.id,
     name: record.name,
@@ -373,17 +384,16 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       );
     },
 
+    noRoomFor,
+
     async create(owner, input, contact) {
-      if (deps.mayCreate?.(owner) === false) {
-        return fail("Only the owners of this site set up calendars here. Booking works with any account.");
-      }
+      if (deps.mayCreate?.(owner) === false) return fail(ONLY_OWNERS);
       const checked = check(input);
       if (!checked.ok) return checked;
       const { timezone, slotMinutes, week, capacity, bufferMinutes, display, bookingMode, rules } = checked.value;
       const counts = input.example ? 0 : 1;
-      if (counts > calendarsLeft(deps.registry, owner) - (creating.get(owner) ?? 0)) {
-        return fail(`You already have ${MAX_CALENDARS_PER_OWNER} calendars, the most one account can have. Delete one first.`);
-      }
+      const noRoom = input.example ? null : noRoomFor(owner);
+      if (noRoom !== null) return fail(noRoom);
 
       adjustCreating(owner, counts);
       try {

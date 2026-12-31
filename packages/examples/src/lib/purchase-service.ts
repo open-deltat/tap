@@ -6,7 +6,7 @@ import { calendarUid, type BookingDetailsStore } from "./booking-details";
 import { CEILINGS, type CancelRule } from "./booking-rules";
 import { createCalendarWrites } from "./calendar-writes";
 import type { CardPayments, CheckoutState } from "./card-payments";
-import { commitAndConfirm, isDefiniteRefusal } from "./commit-outcome";
+import { commitAndConfirm, isDefiniteRefusal, settleUnclearCommit } from "./commit-outcome";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import { describeSpan } from "./meeting-request-service";
 import { nameTogether } from "./public-bookables";
@@ -131,6 +131,12 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
     return seller && seller.status !== "new" && record && !record.example && (record.priceCents ?? 0) > 0 ? seller : null;
   };
 
+  /** Whether the money goes to whoever has the calendar now. All of a purchase is on one calendar. */
+  const isStillSoldBy = ({ calendarId, seller }: Purchase): boolean => {
+    const owner = registry.ownerOf(calendarId);
+    return owner === undefined || sellers.get(owner)?.accountId === seller;
+  };
+
   /** Ask Stripe whether cards can be charged for this owner now, and remember it. */
   const refreshSeller = async (seller: SellerAccount): Promise<SellerAccount> => {
     const can = deps.cards ? await deps.cards.canCharge(seller.accountId).catch(() => seller.status === "ready") : false;
@@ -192,9 +198,12 @@ export function createPurchases(deps: PurchaseDeps): Purchases {
       case "authorized": {
         const { paymentId } = p.state;
         const earlier = await alreadyBooked(p);
+        // Somebody else's calendar by now (handover-service.ts): not sold in the name of the one before, so
+        // the time is given back. While a card is reserved it does not change hands, so this stays true.
+        const settle = isStillSoldBy(p) ? commitAndConfirm : settleUnclearCommit;
         const outcome = earlier
           ? ({ kind: "booked", bookingId: earlier } as const)
-          : await commitAndConfirm(dt, { resourceId: p.calendarId, holdId: p.id, start: p.start, end: p.end, label: p.label, more: p.more });
+          : await settle(dt, { resourceId: p.calendarId, holdId: p.id, start: p.start, end: p.end, label: p.label, more: p.more });
         if (outcome.kind === "unknown") return p;
         // A refused hold may be one that an earlier, unanswered commit used up only just now.
         const bookingId = outcome.kind === "booked" ? outcome.bookingId : await alreadyBooked(p);

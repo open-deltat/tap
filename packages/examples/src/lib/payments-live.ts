@@ -7,7 +7,7 @@ import { guestMail } from "./guest-mail-live";
 import { openHolds } from "./open-holds-live";
 import { publicRegistry } from "./public-registry";
 import { createPurchases, type Purchases } from "./purchase-service";
-import { openPurchaseStore } from "./purchases";
+import { openPurchaseStore, type PurchaseStore } from "./purchases";
 import { openSavedCardStore } from "./saved-cards";
 import { openSellerAccountStore } from "./seller-accounts";
 
@@ -25,25 +25,31 @@ function cardProvider(): CardPayments | null {
 
 // The one process-wide payment service. On globalThis for the registry's reason (public-registry.ts):
 // the timer in the custom server and the pages in the Next app must take turns on the same purchase.
-const shared = globalThis as typeof globalThis & { __deltatPayments?: { payments: Purchases; autoPay: AutoPay } };
+interface Opened {
+  readonly payments: Purchases;
+  readonly autoPay: AutoPay;
+  readonly purchases: PurchaseStore;
+}
+const shared = globalThis as typeof globalThis & { __deltatPayments?: Opened };
 
-function open(): { payments: Purchases; autoPay: AutoPay } {
+function open(): Opened {
   const cards = cardProvider();
   const canonicalAccount = (account: string) => canonicalPrincipalId(account);
+  const purchases = openPurchaseStore(process.env.PURCHASES_PATH?.trim() || "./data/purchases.json", { canonicalAccount });
   const autoPay = createAutoPay({ saved: openSavedCardStore(process.env.SAVED_CARDS_PATH?.trim() || "./data/saved-cards.json", { canonicalAccount }), cards });
   const payments = createPurchases({
     dt: dtPublic,
     registry: publicRegistry,
     openHolds,
     details: bookingDetails,
-    purchases: openPurchaseStore(process.env.PURCHASES_PATH?.trim() || "./data/purchases.json", { canonicalAccount }),
+    purchases,
     sellers: openSellerAccountStore(process.env.SELLER_ACCOUNTS_PATH?.trim() || "./data/seller-accounts.json", { canonicalAccount }),
     autoPay,
     cards,
     mail: guestMail,
     now: Date.now,
   });
-  return { payments, autoPay };
+  return { payments, autoPay, purchases };
 }
 
-export const { payments, autoPay } = (shared.__deltatPayments ??= open());
+export const { payments, autoPay, purchases } = (shared.__deltatPayments ??= open());

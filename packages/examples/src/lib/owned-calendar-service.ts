@@ -14,6 +14,7 @@ import { calendarWrites } from "./calendar-writes";
 import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
 import { aboutCalendars, noGuestNotes, type GuestNotes } from "./guest-mail";
+import { whyStillClosed } from "./handover";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
@@ -228,15 +229,15 @@ export async function saveAvailability(
   if (!ranges.ok) return ranges;
 
   return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
-    // Read in the queue, so that how far ahead people book is what the rules say by now.
+    // Read in the queue: by now the rules may let people book further ahead, it may have opened, or it
+    // may be somebody else's.
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     const segments = expandOrFail(ranges.value, record, (deps.now ?? Date.now)());
     if (!segments.ok) return segments;
 
-    // Read again inside the queue: it may have opened since. Hours of one that is not open yet are
-    // only kept, and written by openOwnedCalendar.
-    if (!deps.registry.get(input.id)?.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
+    // Hours of one that is not open yet are only kept, and written by openOwnedCalendar.
+    if (!record.notOpenYet) await deps.dt.rules.replaceOpenHours(input.id, segments.value);
 
     const updated = deps.registry.updateOwned(input.id, input.owner, {
       slotMinutes: input.slotMinutes,
@@ -320,7 +321,10 @@ export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; ow
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     if (!record.notOpenYet) return { ok: true, value: record };
-    const written = await writeOpenHours(deps.dt, record, (deps.now ?? Date.now)());
+    const now = (deps.now ?? Date.now)();
+    const promised = whyStillClosed(deps.registry.handedOver(input.id)?.handover ?? null, now);
+    if (promised !== null) return { ok: false, error: promised };
+    const written = await writeOpenHours(deps.dt, record, now);
     if (!written.ok) return written;
     const opened = deps.registry.updateOwned(input.id, input.owner, { notOpenYet: null });
     return opened ? { ok: true, value: opened } : { ok: false, error: "You do not own this calendar." };

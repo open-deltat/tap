@@ -46,6 +46,7 @@ async function rowOf(record: BookableRecord): Promise<CalendarRow> {
     link: record.example ? null : `${guestsComeTo() ?? SITE.url}/b/${record.id}`,
     waiting: inbox?.ok ? inbox.value.filter((r) => r.status === "pending").length : null,
     open: record.notOpenYet === null,
+    prepared: record.notOpenYet === "prepared",
   };
 }
 
