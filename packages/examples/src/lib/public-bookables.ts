@@ -4,11 +4,13 @@ import type { WeekHours } from "../examples/builder/schedule";
 import { DEFAULT_RULES, isBookingMode, readRules, type BookingMode, type BookingRules } from "./booking-rules";
 import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import type { Entry } from "./database";
-import { readFloorPlan, type FloorPlan } from "./floor-plan";
+import { readFloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
 import { Handover, type HandedOver, type HandoverStep } from "./handover";
 import { isListing, type Listing } from "./listings";
 import { listFile } from "./move-files";
+import { weekOf } from "./own-hours";
+import { readPeopleList, type Plan } from "./people-list";
 import { sharedRows } from "./shared-rows";
 
 // The registry of bookables strangers created on the live site. deltat owns the timeline; this owns
@@ -55,12 +57,12 @@ export interface BookableRecord {
   readonly listing: Listing | null;
   /** Its owner put it on the page of their short name, where anybody can see it (under-name.ts). One in search is there anyway. */
   readonly underName: boolean;
-  /** The tables or seats people pick from, as they stand in the room. null: the calendar itself is what they book. */
-  readonly floor: FloorPlan | null;
+  /** What people pick from: tables or seats as they stand in the room, or a list of people or rooms. null: the calendar itself is what they book. */
+  readonly floor: Plan | null;
   /**
-   * Set on the record of one table or seat: the calendar whose plan it is on. Such a record is never
-   * stored. It is the calendar's own rules under the item's id, name and price, so whatever holds,
-   * books or pays by an id works for a table as it does for a calendar.
+   * Set on the record of one table, seat, person or room: the calendar whose plan it is on. Such a
+   * record is never stored. It is the calendar's own rules under the item's id, name, price and hours,
+   * so whatever holds, books or pays by an id works for a table as it does for a calendar.
    */
   readonly partOf: string | null;
   /**
@@ -149,7 +151,7 @@ interface StoredRecord
   /** Read by handedOver. A link this version cannot read does not work. */
   readonly handover?: unknown;
   /** Checked once, on load. */
-  readonly floor?: FloorPlan;
+  readonly floor?: Plan;
   /**
    * The revision of the plan that was taken away last. The next plan counts on from it, or a drawing
    * made from the old one would pass for one made from the new.
@@ -210,7 +212,7 @@ export interface BookableRegistry {
       listing?: Listing | null;
       underName?: boolean;
       /** null goes back to booking the calendar itself. */
-      floor?: FloorPlan | null;
+      floor?: Plan | null;
       /** null opens it. */
       notOpenYet?: NotOpenYet | null;
     }
@@ -293,7 +295,7 @@ function readRecords(rows: readonly unknown[], canonicalOwner: (owner: string) =
       .filter(isAtRest)
       .map(fromRest)
       .map((r) => {
-        const floor = readFloorPlan(r.floor) ?? undefined;
+        const floor = readFloorPlan(r.floor) ?? readPeopleList(r.floor) ?? undefined;
         if (r.floor && !floor) console.error(`The stored floor plan of ${r.id} cannot be read. The calendar is loaded without it.`);
         return { ...r, floor };
       })
@@ -361,6 +363,7 @@ function itemRecord(stored: StoredRecord, itemId: string): BookableRecord | unde
     id: item.id,
     name: `${calendar.name}, ${item.name}`,
     priceCents: item.priceCents ?? calendar.priceCents,
+    week: weekOf(calendar, item.id),
     listing: null,
     floor: null,
     partOf: calendar.id,

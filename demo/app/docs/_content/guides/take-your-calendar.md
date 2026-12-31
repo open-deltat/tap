@@ -8,9 +8,9 @@ Nothing changes here when you do. Your calendars stay open and people can go on 
 
 | File | For |
 | --- | --- |
-| One `.ics` for each calendar | Google Calendar, Outlook, Apple Calendar and most others can read it. Each booking has its time, its title, the table, the guest's email, the note and what they answered to your questions |
+| One `.ics` for each calendar | Google Calendar, Outlook, Apple Calendar and most others can read it. Each booking has its time, its title, the table, person or room, the guest's email, the note and what they answered to your questions |
 | `bookings.csv` | A spreadsheet: every booking of every calendar in one table, with the times as they are at the place |
-| `settings-for-deltat.json` | Another Δt account or server. It holds what an .ics file cannot say: opening hours, slot length, price, how many fit at once, the time kept free after a booking, the plan with its tables, closed times, your [booking rules](/docs/booking-rules) and the rest of the settings |
+| `settings-for-deltat.json` | Another Δt account or server. It holds what an .ics file cannot say: opening hours, slot length, price, how many fit at once, the time kept free after a booking, the plan with its tables, your people or rooms with their own hours, closed times, your [booking rules](/docs/booking-rules) and the rest of the settings |
 
 The names, emails, notes and answers of your guests are in all three. Only you get them, so keep the file somewhere safe.
 
@@ -25,7 +25,7 @@ If people book while you download, the file still shows one moment: every bookin
 3. Look at what it says. Nothing is guessed, so there is nothing to put right.
 4. Stop taking bookings here, download once more, and press **Switch over now** there with the new file.
 
-In step 4 bookings that were made, moved or cancelled in between are brought up to date. Hours, prices, booking rules, the plan and closed times are not, so if you changed those after the first download, change them there as well.
+In step 4 bookings that were made, moved or cancelled in between are brought up to date. Hours, prices, booking rules, the plan, people or rooms and closed times are not, so if you changed those after the first download, change them there as well.
 
 ## To Google, Outlook or Apple
 

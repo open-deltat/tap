@@ -6,7 +6,7 @@ const AT = Date.parse("2027-01-04T09:00:00Z");
 const booking = (id: string, more: Partial<OwnBooking> = {}): OwnBooking => ({ id, start: "2027-01-05T09:00:00.000Z", end: "2027-01-05T10:00:00.000Z", name: "Ada", email: null, note: null, ...more });
 const calendar = (more: Partial<OwnCalendar> = {}): OwnCalendar => ({
   id: "C1", name: "Court 1", timezone: "Europe/Berlin", week: { 1: [{ start: "09:00", end: "17:00" }] }, slotMinutes: 60, capacity: 1, bufferMinutes: 0, takesMeetingRequests: false,
-  rules: DEFAULT_RULES, requireLoginToBook: false, price: null, display: "appointments", listing: null, plan: null, closed: [], bookings: [booking("B1")], ...more,
+  rules: DEFAULT_RULES, requireLoginToBook: false, price: null, display: "appointments", listing: null, plan: null, people: null, closed: [], bookings: [booking("B1")], ...more,
 });
 const turn = async () => {};
 const written = (...calendars: OwnCalendar[]) => settingsFile({ exportedAt: AT, calendars });
@@ -29,7 +29,21 @@ describe("the settings file", () => {
   });
 
   test("is refused from a newer version, with what to do about it", async () => {
-    expect(await tampered((f) => { f.version = 2; })).toMatchObject({ ok: false, error: expect.stringContaining("newer version") });
+    expect(await tampered((f) => { f.version = 3; })).toMatchObject({ ok: false, error: expect.stringContaining("newer version") });
+  });
+
+  test("one written before there were lists of people is still read", async () => {
+    const old = await tampered((f) => { f.version = 1; for (const c of f.calendars) delete c.people; });
+    expect(old).toMatchObject({ ok: true, value: { calendars: [{ name: "Court 1", people: null }] } });
+  });
+
+  test("a list of people keeps names, prices and own hours, and is refused with an id or too long", async () => {
+    const people = [{ name: "Ada", people: 1, priceCents: 4_000, week: { 2: [{ start: "14:00", end: "18:00" }] } }, { name: "Room 1", people: 8, priceCents: null, week: null }];
+    const calendars = [calendar({ people })];
+    expect(await readSettings(written(...calendars), turn)).toEqual({ ok: true, value: { exportedAt: AT, calendars } });
+    for (const wrong of [[], [{ ...people[0], id: "C9" }], Array.from({ length: 31 }, (_, i) => ({ name: `Room ${i}` }))]) {
+      expect(await tampered((f) => { Object.assign(f.calendars[0] ?? {}, { people: wrong }); })).toMatchObject({ ok: false });
+    }
   });
 
   test("claims nothing it has no word for", async () => {

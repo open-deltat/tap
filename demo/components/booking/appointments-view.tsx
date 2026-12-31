@@ -1,5 +1,5 @@
 import { plural } from "@open-deltat/examples/lib/booking-rules";
-import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
+import { resourceIdsOf, type BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { myContact, myMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
 import { authEnabled } from "@open-deltat/examples/lib/auth-session";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
@@ -21,8 +21,9 @@ const intro = ({ bookingMode, rules }: BookableRecord, isOwner: boolean): string
 };
 
 // The `appointments` view of a calendar's public booking page: a month and the chosen day's free
-// times. A time the owner approves is asked for instead of booked.
-export async function AppointmentsView({ record, onTheirServer, under }: { record: BookableRecord; onTheirServer?: boolean; under?: string }) {
+// times, for whoever the visitor picks where the calendar has a list of people or rooms. A time the
+// owner approves is asked for instead of booked.
+export async function AppointmentsView({ record, pickedId, onTheirServer, under }: { record: BookableRecord; pickedId: string | null; onTheirServer?: boolean; under?: string }) {
   const visitor = await readVisitor(record.id, { onTheirServer });
   const asks = record.bookingMode !== "instant" && !visitor.isOwner;
   const [contact, requests] = asks && visitor.signedIn ? await Promise.all([myContact(), myMeetingRequests(record.id)]) : [null, []];
@@ -36,7 +37,8 @@ export async function AppointmentsView({ record, onTheirServer, under }: { recor
       </div>
       <AppointmentsBooker
         record={record}
-        paidByCard={payments.takesPayment(record.id)}
+        pickedId={pickedId}
+        paidIds={resourceIdsOf(record).filter((id) => payments.takesPayment(id))}
         signInOn={authEnabled()}
         contact={contact}
         initialRequests={requests}

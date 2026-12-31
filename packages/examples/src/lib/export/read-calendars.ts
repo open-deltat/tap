@@ -5,6 +5,7 @@ import type { OwnBooking, OwnCalendar } from "../formats/settings-file";
 import { keyIn } from "../import/copy-bookings";
 import { takeTurns } from "../import/turns";
 import { takesRequestsIn } from "../my-calendars";
+import { isList } from "../people-list";
 import { resourceIdsOf, type BookableRecord } from "../public-bookables";
 import type { Purchases } from "../purchase-service";
 import type { Slot } from "../slots";
@@ -44,7 +45,8 @@ function calendarOf(record: BookableRecord, resource: Resource, closed: readonly
     price: priceCents === null ? null : { cents: priceCents, currency },
     display,
     listing,
-    plan: floor && { width: floor.width, height: floor.height, marks: floor.marks, items: floor.items.map(({ id: _own, ...item }) => item) },
+    plan: floor && !isList(floor) ? { width: floor.width, height: floor.height, marks: floor.marks, items: floor.items.map(({ id: _own, ...item }) => item) } : null,
+    people: isList(floor) ? floor.items.map(({ id: _own, ...item }) => item) : null,
     closed: closed.map((c) => ({ start: iso(c.start), end: iso(c.end), ...(c.resourceId !== id && { table: nameOn.get(c.resourceId) }) })),
     bookings: [...bookings],
   };

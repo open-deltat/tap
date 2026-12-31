@@ -70,8 +70,8 @@ export function ClosedForOnce({
       : dayKeyIn(c.start, timezone) === dayKeyIn(c.end - 12 * 3_600_000, timezone)
         ? "all day"
         : `${date.format(c.start)} to ${date.format(c.end - 12 * 3_600_000)}`;
-  /** With the time shown closed there is nothing left to close at it. */
-  const shut = time !== null && (own.length > 0 || withAll);
+  /** With the time shown closed, or all of the day, there is nothing left to close. */
+  const shut = shown.some((c) => (c.resourceId === calendarId || c.resourceId === item?.id) && (time !== null || (c.end - c.start > 86_400_000 * 0.9 && dayKeyIn(c.end, timezone) > day)));
   const button = { variant: "outline", size: "sm", className: "max-sm:h-11", disabled: pending } as const;
 
   return (

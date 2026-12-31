@@ -129,6 +129,7 @@ const describeOwn = (s: OwnSummary) => ({
     capacity: c.capacity,
     turnover_minutes: c.bufferMinutes,
     tables: c.tables,
+    people_or_rooms: c.people,
     price: c.price,
     takes_meeting_requests: c.takesMeetingRequests,
     booking_rules: c.rules,

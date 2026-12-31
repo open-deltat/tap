@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Answer, Question } from "./booking-questions";
 import { cancelInWords, rulesInWords, type Asked, type BookingRules, type Refusal } from "./booking-rules";
+import { isList, type Plan } from "./people-list";
 import type { RequestContact } from "./meeting-requests";
 
 // How an assistant learns what a calendar asks for, hands over the answers, and hears what is missing.
@@ -39,7 +40,7 @@ export const askedView = (asked: Asked) => ({
   ...(asked.questions.length > 0 && { questions: asked.questions.map(questionView) }),
 });
 
-export const rulesView = (rules: BookingRules, hasPlan: boolean): string => rulesInWords({ rules, hasPlan }).join(" ");
+export const rulesView = (rules: BookingRules, floor: Plan | null): string => rulesInWords({ rules, hasPlan: floor !== null, isList: isList(floor) }).join(" ");
 
 export const cancelView = cancelInWords;
 

@@ -1,4 +1,4 @@
-import { SETTINGS_FILE, noteOf, placeName, settingsFile, type OwnBooking, type OwnCalendar, type OwnCalendars } from "../formats/settings-file";
+import { SETTINGS_FILE, noteOf, partsOf, placeName, settingsFile, type OwnBooking, type OwnCalendar, type OwnCalendars } from "../formats/settings-file";
 import { renderCalendar, type IcsEvent } from "../ics";
 import { spreadsheet } from "../import/list-file";
 import { Temporal, isWholeDays } from "../import/source";
@@ -31,11 +31,11 @@ function eventOf(b: OwnBooking, zone: string): IcsEvent {
 const noteWithAnswers = (b: OwnBooking): string | null => [noteOf(b), ...(b.answers ?? []).map((a) => `${a.question}: ${a.answer}`)].filter((line) => line !== null).join("\n") || null;
 
 async function icsFile(calendar: OwnCalendar, now: number, turn: () => Promise<void>): Promise<string> {
-  const { id, name, timezone: zone, plan, closed, bookings } = calendar;
+  const { id, name, timezone: zone, closed, bookings } = calendar;
   const events: IcsEvent[] = closed.map((c) => {
     const [start, end] = [Date.parse(c.start), Date.parse(c.end)];
     // The same in every export for as long as it is closed.
-    const table = plan?.items.findIndex((i) => i.name === c.table) ?? -1;
+    const table = partsOf(calendar).findIndex((i) => i.name === c.table);
     return { uid: `closed-${start}-${end}${table < 0 ? "" : `-${table}`}-${id}@deltat`, start, end, summary: "Closed", location: c.table };
   });
   for (const booking of bookings) {

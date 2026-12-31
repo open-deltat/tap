@@ -14,7 +14,7 @@ import { fromWeek } from "./weekly-hours";
 // other four. What needs its calendars together (the evening friends share), or cannot be built (hotel
 // nights, shows longer than the longest booking, a stadium), is not offered.
 
-export type StartId = ExampleId | "empty";
+export type StartId = ExampleId | "team" | "empty";
 
 export interface StartingPoint {
   readonly id: StartId;
@@ -27,7 +27,8 @@ export interface StartingPoint {
 }
 
 interface Offered {
-  readonly id: ExampleId;
+  /** An example, or the guide's team on one page. */
+  readonly id: ExampleId | "team";
   readonly title: string;
   readonly note: (args: CreateCalendarArgs) => string;
 }
@@ -35,6 +36,7 @@ interface Offered {
 /** Those that are built in full come first. */
 const OFFERED: readonly [Offered, ...Offered[]] = [
   { id: "availability", title: "Appointments", note: (a) => `${a.slot_minutes} minutes each` },
+  { id: "team", title: "People or rooms", note: () => "Each with own hours" },
   { id: "restaurant", title: "Restaurant", note: () => "Guests pick a table" },
   { id: "gym", title: "Class", note: (a) => `${a.capacity} places` },
   { id: "cinema", title: "Numbered seats", note: () => "People pick a seat" },
@@ -50,9 +52,9 @@ function planOf({ floor_plan }: CreateCalendarArgs): StartingPoint["plan"] {
 }
 
 export function startingPoints(): [StartingPoint, ...StartingPoint[]] {
-  const { examples } = calendarGuide();
+  const { examples, company } = calendarGuide();
   const from = ({ id, title, note }: Offered): StartingPoint => {
-    const step = examples.find((e) => e.example === id)?.steps[0];
+    const step = (id === "team" ? company : examples.find((e) => e.example === id))?.steps[0];
     if (!step) throw new Error(`The guide has no call that builds ${id}.`);
     const args = CreateCalendarArgs.parse(step.arguments);
     return { id, title, note: note(args), args, plan: planOf(args) };

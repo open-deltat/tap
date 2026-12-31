@@ -11,6 +11,7 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { Picker } from "@open-deltat/examples/components/ui/picker";
 import { formatPrice } from "@/components/booking/price";
 import { slotOptions } from "@/components/dashboard/availability-editor";
+import { PeopleFields } from "@/components/people/people-fields";
 import { useOwnZone } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
 import { AgentMessage } from "./agent-message-block";
@@ -68,6 +69,8 @@ export function CreateCalendar({
   const draft = useDraft();
   const settings = settingsOf(draft, point);
   const name = nameOf(draft, point);
+  /** People pick a table, a person or a room, so there are no places to count and nobody to ask first. */
+  const picksOne = point.plan !== null || settings.people !== null;
   const ownZone = useOwnZone();
   const zone = draft.timezone ?? zoneFor(ownZone, limits.zones);
 
@@ -184,7 +187,7 @@ export function CreateCalendar({
         }}
         className="flex flex-col gap-5"
       >
-        <div role="group" aria-label="Start from" className={cn(START_ROW, "sm:grid-cols-3 lg:grid-cols-6")}>
+        <div role="group" aria-label="Start from" className={cn(START_ROW, "sm:grid-cols-4 lg:grid-cols-7")}>
           {points.map((p) => (
             <button key={p.id} ref={p.id === point.id ? chosen : null} type="button" aria-pressed={p.id === point.id} onClick={() => startFrom(p.id)} className={startCardClass(p.id === point.id)}>
               <StartCard point={p} />
@@ -214,6 +217,19 @@ export function CreateCalendar({
               {draft.name === undefined && name !== "" ? <p className="pt-1.5 text-[13px] text-dt-ink-3">The example&apos;s name. Write your own here.</p> : null}
             </div>
 
+            {settings.people ? (
+              <div id="new-people_or_rooms" role="group" aria-labelledby="new-people-label" tabIndex={-1} className="outline-none">
+                <p id="new-people-label" className="mb-1.5 text-sm text-dt-ink-2">
+                  People or rooms
+                </p>
+                {settings.people.some((p) => point.args.people_or_rooms?.some((example) => example.name === p.name)) ? (
+                  <p className="-mt-1 mb-2 text-[13px] text-dt-ink-3">These are examples. Write your own.</p>
+                ) : null}
+                <PeopleFields people={settings.people} week={settings.week} currency={settings.currency} onChange={(people) => set({ people })} />
+                <Problem field="people_or_rooms" text={errorOf("people_or_rooms")} />
+              </div>
+            ) : null}
+
             <div className="divide-y divide-dt-line border-y border-dt-line">
               <Row field="slot_minutes" label="One booking lasts" error={errorOf("slot_minutes")}>
                 <Picker id="new-slot_minutes" value={settings.slotMinutes} options={slotOptions(limits.slotMinutes)} onChange={(slotMinutes) => set({ slotMinutes })} {...invalid("slot_minutes")} />
@@ -226,7 +242,7 @@ export function CreateCalendar({
                   <Problem field="weekly_hours" text={errorOf("weekly_hours")} />
                 </div>
               ) : null}
-              {point.plan ? null : (
+              {picksOne ? null : (
                 <Row field="capacity" label="Places at the same time" error={errorOf("capacity")}>
                   <input id="new-capacity" inputMode="numeric" value={settings.places} onChange={(e) => set({ places: e.target.value })} {...invalid("capacity")} className={NUMBER} />
                 </Row>
@@ -240,7 +256,7 @@ export function CreateCalendar({
                   ))}
                 </Select>
               </Row>
-              <Fold label={point.plan ? "Price and breaks" : "Price, breaks, approval"} value={extras.length > 0 ? extras.join(", ") : "None"} open={moreOpen} onToggle={() => setMoreOpen(!moreOpen)}>
+              <Fold label={picksOne ? "Price and breaks" : "Price, breaks, approval"} value={extras.length > 0 ? extras.join(", ") : "None"} open={moreOpen} onToggle={() => setMoreOpen(!moreOpen)}>
                 <div className="divide-y divide-dt-line border-t border-dt-line">
                   <Row field="price" label="Price for one booking" error={errorOf("price")}>
                     <span className="flex gap-2">
@@ -254,7 +270,7 @@ export function CreateCalendar({
                       minutes
                     </span>
                   </Row>
-                  {point.plan ? null : (
+                  {picksOne ? null : (
                     <label className="flex min-h-16 cursor-pointer items-center justify-between gap-4 py-3 text-sm text-dt-ink-2">
                       I approve each booking first
                       <input id="new-takes_meeting_requests" type="checkbox" checked={settings.asksFirst} onChange={(e) => set({ asksFirst: e.target.checked })} className={cn("size-6 rounded accent-dt-ink", RING)} />
