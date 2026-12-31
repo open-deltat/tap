@@ -1,20 +1,25 @@
-// The stadium's plan: a closed, bowed curve around the pitch, built from circle arcs. Every row of
-// seats is the same curve moved outward, and moving a circle arc outward gives a circle arc, so
-// lengths along a row and the way back from a point to its row are exact, not approximated.
+// The stadium's plan: a closed curve around the pitch, built from circle arcs: long, almost straight
+// sides and tight corners. Every row of seats is the same curve moved outward, and moving a circle
+// arc outward gives a circle arc, so lengths along a row and the way back from a point to its row are
+// exact, not approximated.
 //
 // `theta` is the direction the curve faces at a point (its outward normal, in the x/z plane) and
-// `depth` how far outside the inner edge the point lies, in metres.
+// `depth` how far outside the inner edge the point lies, in metres. Along a side theta hardly changes,
+// so whatever is measured along a row is measured in metres.
 
-/** Half length and half width of the bowl's inner edge. The pitch is 105 by 68 m. */
-const HALF_LENGTH = 70;
-const HALF_WIDTH = 49;
+/**
+ * Half length and half width of the bowl's inner edge; the pitch is 105 by 68 m. These five numbers
+ * are the ones with which the curve runs closest to the outlines behind arena-blocks.json.
+ */
+const HALF_LENGTH = 61.4;
+const HALF_WIDTH = 42.7;
 /** Where the end arc hands over to the corner arc, and the corner arc to the side arc. */
-const END_TO_CORNER = 0.26;
-const CORNER_TO_SIDE = Math.PI / 2 - 0.3;
-const CORNER_RADIUS = 28;
+const END_TO_CORNER = 0.043;
+const CORNER_TO_SIDE = 1.5545;
+const CORNER_RADIUS = 7.6;
 
 const TAU = Math.PI * 2;
-/** Rows and sections are counted from the middle of the north side. */
+/** Lengths along a row are counted from the middle of the north side. */
 export const START = -Math.PI / 2;
 
 interface Arc {
@@ -40,13 +45,21 @@ function solveRadii(): { end: number; side: number } {
   return { end: (x * (1 - sb) - cb * z) / det, side: ((1 - ca) * z - sa * x) / det };
 }
 
+const RADII = solveRadii();
+
+/** The circle that rounds a corner, in the quarter where x and z are positive. */
+export const CORNER = {
+  x: HALF_LENGTH - RADII.end + (RADII.end - CORNER_RADIUS) * Math.cos(END_TO_CORNER),
+  z: (RADII.end - CORNER_RADIUS) * Math.sin(END_TO_CORNER),
+  radius: CORNER_RADIUS,
+} as const;
+
 /** Nine arcs (the north side counts twice, being cut at the start), sorted by theta, covering -PI/2 to 3PI/2 without a gap. */
 function buildArcs(): Arc[] {
-  const { end, side } = solveRadii();
+  const { end, side } = RADII;
   const ex = HALF_LENGTH - end;
   const sz = HALF_WIDTH - side;
-  const kx = ex + (end - CORNER_RADIUS) * Math.cos(END_TO_CORNER);
-  const kz = (end - CORNER_RADIUS) * Math.sin(END_TO_CORNER);
+  const { x: kx, z: kz } = CORNER;
   const a = END_TO_CORNER;
   const b = CORNER_TO_SIDE;
   return [
@@ -64,10 +77,10 @@ function buildArcs(): Arc[] {
 
 const ARCS = buildArcs();
 
-/** Any angle, brought into one turn from START. */
-export function wrapTheta(theta: number): number {
-  const t = (theta - START) % TAU;
-  return START + (t < 0 ? t + TAU : t);
+/** Any angle, brought into the turn that begins at `from`. */
+export function wrapTheta(theta: number, from = START): number {
+  const t = (theta - from) % TAU;
+  return from + (t < 0 ? t + TAU : t);
 }
 
 export function pointAt(theta: number, depth: number): PlanPoint {
@@ -77,28 +90,41 @@ export function pointAt(theta: number, depth: number): PlanPoint {
   return { x: arc.cx + r * Math.cos(t), z: arc.cz + r * Math.sin(t) };
 }
 
-/** Length of the row at `depth` between two directions, going round from `from` to `to`. */
-export function rowLength(from: number, to: number, depth: number): number {
-  return ARCS.reduce((sum, a) => {
-    const overlap = Math.min(to, a.to) - Math.max(from, a.from);
-    return overlap > 0 ? sum + overlap * (a.radius + depth) : sum;
-  }, 0);
-}
-
 /** One full turn, from START to where it began. */
 export const END = START + TAU;
 
-/** The direction reached after walking `length` along the row at `depth`, from `from` on. */
+const around = (depth: number) => ARCS.reduce((sum, a) => sum + (a.to - a.from) * (a.radius + depth), 0);
+
+/** Metres from START to a direction, on in the next turn and back in the one before. */
+function metresTo(theta: number, depth: number): number {
+  const turns = Math.floor((theta - START) / TAU);
+  const t = theta - turns * TAU;
+  const within = ARCS.reduce((sum, a) => sum + Math.max(0, Math.min(t, a.to) - a.from) * (a.radius + depth), 0);
+  return turns * around(depth) + within;
+}
+
+/** Length of the row at `depth` between two directions, going round from `from` to `to`. */
+export function rowLength(from: number, to: number, depth: number): number {
+  return metresTo(to, depth) - metresTo(from, depth);
+}
+
+/** The direction reached after walking `length` along the row at `depth`, from `from` on; backwards below 0. */
 export function walk(from: number, length: number, depth: number): number {
-  let left = length;
+  const total = around(depth);
+  const metres = metresTo(from, depth) + length;
+  const turns = Math.floor(metres / total);
+  let left = metres - turns * total;
   for (const a of ARCS) {
-    if (a.to <= from) continue;
-    const start = Math.max(from, a.from);
-    const available = (a.to - start) * (a.radius + depth);
-    if (left <= available) return start + left / (a.radius + depth);
+    const available = (a.to - a.from) * (a.radius + depth);
+    if (left <= available) return a.from + left / (a.radius + depth) + turns * TAU;
     left -= available;
   }
-  return END;
+  return END + turns * TAU;
+}
+
+/** Directions that cut the row at `depth` into `count` equal lengths, the first one again at the end. */
+export function evenly(count: number, depth: number): number[] {
+  return Array.from({ length: count + 1 }, (_, i) => (i === count ? END : walk(START, (i * around(depth)) / count, depth)));
 }
 
 /** Which direction and depth a point on the ground belongs to. Depth is negative on the pitch. */

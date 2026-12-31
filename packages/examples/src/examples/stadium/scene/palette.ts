@@ -2,7 +2,7 @@
 // before, with a low sun. Seat colours are the site's own (globals.css): green is free, ink is yours.
 
 /** Everything built that is not a seat, in the order the shader counts them. */
-export const MATTERS = ["step", "wall", "steel", "glass", "ribbon", "window", "door", "box", "boxTaken"] as const;
+export const MATTERS = ["step", "wall", "steel", "glass", "ribbon", "window", "cushion", "door", "box", "boxTaken"] as const;
 export type Matter = (typeof MATTERS)[number];
 
 export interface Palette {
@@ -44,6 +44,7 @@ const NIGHT: Palette = {
     glass: { colour: "#0d1015", glow: 0 },
     ribbon: { colour: "#1f9d72", glow: 0.3 },
     window: { colour: "#ffbe78", glow: 0.62 },
+    cushion: { colour: "#dbe4fa", glow: 0.36 },
     door: { colour: "#07080a", glow: 0 },
     box: { colour: "#ffce94", glow: 0.6 },
     boxTaken: { colour: "#4a4238", glow: 0.1 },
@@ -55,7 +56,7 @@ const NIGHT: Palette = {
   apron: "#1c4029",
   line: "#f3f7f2",
   plaza: "#141519",
-  plazaGlow: "#ffbe78",
+  plazaGlow: "#b9caf5",
   shadow: 0,
   membrane: "#dfe8f8",
   lamp: "#f7fbff",
@@ -76,6 +77,7 @@ const DUSK: Palette = {
     glass: { colour: "#6d7683", glow: 0 },
     ribbon: { colour: "#ffffff", glow: 0.1 },
     window: { colour: "#ffe2b8", glow: 0.4 },
+    cushion: { colour: "#f4f6fa", glow: 0.12 },
     door: { colour: "#4a4d55", glow: 0 },
     box: { colour: "#ffc987", glow: 0.55 },
     boxTaken: { colour: "#8a8378", glow: 0 },

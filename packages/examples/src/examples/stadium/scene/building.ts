@@ -1,23 +1,16 @@
 import type { BufferGeometry } from "three";
 import { BOX_HEIGHT, OUTER_DEPTH, PROFILE, SECTIONS, type Section, type TierProfile } from "../bowl";
-import { END, pointAt, rowLength, START, walk } from "../oval";
+import { evenly, pointAt, walk } from "../oval";
 import type { Vec3 } from "../pick";
 import type { Matter } from "./palette";
+import { EAVES, facadeAt, OPENING, ROOF, roofAt, type ShellPoint } from "./shell";
 import { createFaces, type Faces } from "./solids";
 
 // Everything that is built: steps, walls, the outer skin, the glass boxes, the goals and the roof.
 
-const AROUND = 168;
-const RIBS = 64;
-const FINS = 232;
-const ROOF = { inner: 25, outer: OUTER_DEPTH + 4, innerHeight: 46.5, outerHeight: 45 } as const;
-
-/** Directions that cut the way round, halfway up the stands, into equal lengths. */
-function directions(count: number): number[] {
-  const depth = 34;
-  const total = rowLength(START, END, depth);
-  return Array.from({ length: count + 1 }, (_, i) => (i === count ? END : walk(START, (i * total) / count, depth)));
-}
+/** The way round, cut into equal lengths halfway up the stands. */
+const ROUND = evenly(168, 34);
+const LAMPS = evenly(64, 34).slice(0, -1);
 
 const at = (theta: number, depth: number, y: number): Vec3 => ({ ...pointAt(theta, depth), y });
 
@@ -40,9 +33,10 @@ function steps(f: Faces, round: readonly number[]) {
 
 /** The way in: a dark opening at the foot of every aisle. */
 function doors(f: Faces, ring: number, depth: number, bottom: number) {
-  const half = 0.01;
-  for (const s of SECTIONS.filter((x) => x.ring === ring))
-    f.quad(at(s.from - half, depth, bottom), at(s.from + half, depth, bottom), at(s.from + half, depth, bottom + 2), at(s.from - half, depth, bottom + 2), "door");
+  for (const s of SECTIONS.filter((x) => x.ring === ring)) {
+    const [left, right] = [walk(s.from, -0.8, depth), walk(s.from, 0.8, depth)];
+    f.quad(at(left, depth, bottom), at(right, depth, bottom), at(right, depth, bottom + 2), at(left, depth, bottom + 2), "door");
+  }
 }
 
 function walls(f: Faces, round: readonly number[]) {
@@ -68,22 +62,38 @@ function walls(f: Faces, round: readonly number[]) {
   level(f, round, end(upper), OUTER_DEPTH, top(upper), "step");
 }
 
-/** How far the outer skin stands out at a height: narrow at the ground, fullest at two thirds. */
-const bulge = (y: number) => 1.2 + 5.2 * Math.sin(Math.min(1, y / 46) * 2.1);
+const on = (theta: number, { depth, y }: ShellPoint): Vec3 => at(theta, depth, y);
 
-function skin(f: Faces, round: readonly number[]) {
-  wall(f, round, OUTER_DEPTH, 0, 43, "wall");
-  for (const floor of [1, 9.6, 18.2, 26.8, 35.4]) wall(f, round, OUTER_DEPTH + 0.15, floor, floor + 5.2, "window");
-  const cuts = [0.5, 11, 22, 33, 44];
-  const half = 0.0013;
-  const thick = 2.2;
-  for (const theta of directions(FINS).slice(0, -1))
-    for (let i = 0; i < cuts.length - 1; i++) {
-      const [y0, y1] = [cuts[i], cuts[i + 1]];
-      const [d0, d1] = [OUTER_DEPTH + bulge(y0), OUTER_DEPTH + bulge(y1)];
-      const [left, right] = [theta - half, theta + half];
-      for (const side of [left, right]) f.quad(at(side, d0 - thick, y0), at(side, d0, y0), at(side, d1, y1), at(side, d1 - thick, y1), "steel");
-      f.quad(at(left, d0, y0), at(right, d0, y0), at(right, d1, y1), at(left, d1, y1), "steel");
+/** Cushions beside each other on the façade; the lines on the roof go on from every second one. */
+const CUSHIONS = 88;
+/** Directions of the lattice's crossings: every other row of them stands half a cushion further on. */
+const crossings = evenly(CUSHIONS * 2, OUTER_DEPTH);
+const crossing = (i: number) => crossings[((i % (CUSHIONS * 2)) + CUSHIONS * 2) % (CUSHIONS * 2)];
+const FACADE_ROWS = 9;
+
+/** The façade: diamonds of air-filled foil, each standing out a little in its middle. */
+function skin(f: Faces) {
+  wall(f, ROUND, OUTER_DEPTH, 0, EAVES.y, "wall");
+  wall(f, ROUND, OUTER_DEPTH + 0.15, 0.6, 5.4, "window");
+  const row = (k: number) => facadeAt(0.03 + (0.97 * k) / FACADE_ROWS);
+  // The lowest and the highest row are half diamonds, cut off by the ground and by the roof.
+  for (let k = 0; k <= FACADE_ROWS; k++)
+    for (let i = k % 2; i < CUSHIONS * 2; i += 2) {
+      const [left, right] = [on(crossing(i - 1), row(k)), on(crossing(i + 1), row(k))];
+      const bottom = on(crossing(i), row(Math.max(k - 1, 0)));
+      const top = on(crossing(i), row(Math.min(k + 1, FACADE_ROWS)));
+      const swell = { ...row(k), depth: row(k).depth + 0.55 };
+      const middle = on(crossing(i), k === 0 ? row(0.35) : k < FACADE_ROWS ? swell : row(k - 0.35));
+      const seam = 0.06;
+      const inset = (p: Vec3): Vec3 => ({ x: p.x + (middle.x - p.x) * seam, y: p.y + (middle.y - p.y) * seam, z: p.z + (middle.z - p.z) * seam });
+      const corners = [bottom, right, top, left].map(inset);
+      corners.forEach((c, n) => f.quad(c, corners[(n + 1) % 4], middle, middle, "cushion"));
+    }
+  // Behind the seams.
+  for (let k = 0; k < FACADE_ROWS; k++)
+    for (let i = 0; i < ROUND.length - 1; i++) {
+      const [low, high] = [row(k), row(k + 1)].map((p) => ({ ...p, depth: p.depth - 0.35 }));
+      f.quad(on(ROUND[i], low), on(ROUND[i + 1], low), on(ROUND[i + 1], high), on(ROUND[i], high), "wall");
     }
 }
 
@@ -102,10 +112,9 @@ function goal(f: Faces, side: 1 | -1) {
 
 export function buildingGeometry(): BufferGeometry {
   const f = createFaces();
-  const round = directions(AROUND);
-  steps(f, round);
-  walls(f, round);
-  skin(f, round);
+  steps(f, ROUND);
+  walls(f, ROUND);
+  skin(f);
   goal(f, 1);
   goal(f, -1);
   return f.build();
@@ -127,32 +136,30 @@ export function boxGeometry(section: Section, taken: boolean): BufferGeometry {
   return f.build();
 }
 
-/** Ribs and rings; the skin between them is glass and drawn apart. */
+/** The façade's diamonds, twice as wide, going on over the roof; the foil between them is drawn apart. */
 export function roofFrameGeometry(): BufferGeometry {
   const f = createFaces();
-  const round = directions(AROUND);
-  for (const theta of directions(RIBS).slice(0, -1)) f.beam(at(theta, ROOF.outer, ROOF.outerHeight - 0.9), at(theta, ROOF.inner, ROOF.innerHeight - 0.3), 0.11, 1.3, "steel", 0.3);
-  const rings = [
-    { depth: ROOF.inner, y: ROOF.innerHeight, across: 0.35, deep: 0.8 },
-    { depth: ROOF.outer, y: ROOF.outerHeight, across: 0.6, deep: 0.7 },
-    { depth: 46, y: 45.9, across: 0.14, deep: 0.2 },
-  ];
-  for (const r of rings) for (let i = 0; i < round.length - 1; i++) f.beam(at(round[i], r.depth, r.y), at(round[i + 1], r.depth, r.y), r.across, r.deep, "steel");
+  const rows = 6;
+  const row = (k: number) => roofAt(EAVES.depth + ((OPENING.depth - EAVES.depth) * k) / rows);
+  for (let k = 0; k < rows; k++)
+    for (let i = (k % 2) * 2; i < CUSHIONS * 2; i += 4)
+      for (const side of [-2, 2]) f.beam(on(crossing(i), row(k)), on(crossing(i + side), row(k + 1)), 0.1, 0.16, "steel");
+  for (const { point, across, deep } of [
+    { point: OPENING, across: 0.35, deep: 0.8 },
+    { point: EAVES, across: 0.4, deep: 0.4 },
+  ])
+    for (let i = 0; i < ROUND.length - 1; i++) f.beam(on(ROUND[i], point), on(ROUND[i + 1], point), across, deep, "steel");
   return f.build();
 }
 
 export function roofSkinGeometry(): BufferGeometry {
   const f = createFaces();
-  const round = directions(AROUND);
-  const [inner, outer] = [ROOF.innerHeight + 0.6, ROOF.outerHeight + 0.6];
-  for (let i = 0; i < round.length - 1; i++)
-    f.quad(at(round[i], ROOF.inner, inner), at(round[i + 1], ROOF.inner, inner), at(round[i + 1], ROOF.outer, outer), at(round[i], ROOF.outer, outer), "steel");
+  for (let k = 0; k < ROOF.length - 1; k++)
+    for (let i = 0; i < ROUND.length - 1; i++) f.quad(on(ROUND[i], ROOF[k]), on(ROUND[i + 1], ROOF[k]), on(ROUND[i + 1], ROOF[k + 1]), on(ROUND[i], ROOF[k + 1]), "steel");
   return f.build();
 }
 
-/** The floodlights, on the inside of the roof's inner edge, one at the end of every rib. */
+/** The floodlights, on the inside of the roof's inner edge. */
 export function lampPlaces(): Vec3[] {
-  return directions(RIBS)
-    .slice(0, -1)
-    .map((theta) => at(theta, ROOF.inner - 0.8, ROOF.innerHeight - 0.2));
+  return LAMPS.map((theta) => at(theta, OPENING.depth - 0.8, OPENING.y - 0.2));
 }

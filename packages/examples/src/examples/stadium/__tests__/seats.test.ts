@@ -24,18 +24,18 @@ describe("seat names", () => {
   });
   test("a label carries its seats at its end, and leads back to them", () => {
     const b1 = stand.rowCounts[0];
-    expect(seatLabel(stand, "Sec 105", "B2")).toBe("Lower Bowl · Sec 105 · Seat B2");
-    expect(cellsFromLabel(stand, seatLabel(stand, "Sec 105", "B2"))).toEqual([b1 + 1]);
+    expect(seatLabel(stand, "Block 105", "B2")).toBe("Lower Tier · Block 105 · Seat B2");
+    expect(cellsFromLabel(stand, seatLabel(stand, "Block 105", "B2"))).toEqual([b1 + 1]);
     const [run] = seatRuns(stand, [b1 + 1, b1 + 2, b1 + 3]);
-    expect(cellsFromLabel(stand, seatLabel(stand, "Sec 105", run.text))).toEqual([b1 + 1, b1 + 2, b1 + 3]);
-    expect(cellsFromLabel(stand, "Lower Bowl · Sec 105")).toEqual([]);
+    expect(cellsFromLabel(stand, seatLabel(stand, "Block 105", run.text))).toEqual([b1 + 1, b1 + 2, b1 + 3]);
+    expect(cellsFromLabel(stand, "Lower Tier · Block 105")).toEqual([]);
     expect(cellsFromLabel(stand, null)).toEqual([]);
     expect(cellsFromLabel(box, seatLabel(box, "Box 8", ""))).toEqual([0]);
   });
 });
 
 describe("who has which seat", () => {
-  const at = (id: string, seat?: string) => ({ id, label: seat ? `Lower Bowl · Sec 105 · Seat ${seat}` : "Group" });
+  const at = (id: string, seat?: string) => ({ id, label: seat ? `Lower Tier · Block 105 · Seat ${seat}` : "Group" });
 
   test("a booking stands where it was picked, and one without a seat takes the first one left", () => {
     expect([...bookedCells(stand, [at("a"), at("b", "A1"), at("c", "A3")])]).toEqual([[0, "b"], [2, "c"], [1, "a"]]);

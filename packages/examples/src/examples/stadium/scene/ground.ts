@@ -1,6 +1,6 @@
 import { BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, PlaneGeometry, ShaderMaterial } from "three";
 import { OUTER_DEPTH } from "../bowl";
-import { END, locate, pointAt, START } from "../oval";
+import { evenly, locate, pointAt } from "../oval";
 import { LIGHT, type Light } from "./light";
 import type { Palette } from "./palette";
 
@@ -82,9 +82,10 @@ function plazaGeometry(): BufferGeometry {
   const positions: number[] = [];
   const away: number[] = [];
   const indices: number[] = [];
+  const round = evenly(AROUND, OUTER_DEPTH);
   RINGS.forEach((ring, r) => {
     for (let i = 0; i <= AROUND; i++) {
-      const { x, z } = pointAt(START + ((END - START) * i) / AROUND, OUTER_DEPTH + ring);
+      const { x, z } = pointAt(round[i], OUTER_DEPTH + ring);
       // In shadow if the building stands anywhere on the way towards the sun.
       const covered = [0.15, 0.35, 0.55, 0.75, 1].filter((k) => locate(x - SHADOW.x * k, z - SHADOW.z * k).depth < OUTER_DEPTH).length;
       positions.push(x, -0.05, z);
@@ -112,7 +113,7 @@ export function createGround(light: Light): Ground {
   const [shadow, spill] = [{ value: 0 }, { value: 0 }];
 
   const pitch = new Mesh(
-    new PlaneGeometry(146, 104),
+    new PlaneGeometry(124, 87),
     new ShaderMaterial({
       vertexShader: PITCH_VERTEX,
       fragmentShader: PITCH_FRAGMENT,

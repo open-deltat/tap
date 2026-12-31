@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { BOX_RING, cellUnder, PROFILE, rowOf, SEAT_TOTAL, seatPlace, SECTIONS, sectionPlaces, sectionUnder, shareOut, surfaceHeight, withNeighbours } from "../bowl";
 import { END, locate, pointAt, rowLength, START, walk } from "../oval";
-import { TIERS } from "../structure";
+import { sectionName, TIERS } from "../structure";
 
 const around = Array.from({ length: 97 }, (_, i) => START + (i / 97) * (END - START));
 
@@ -18,8 +18,8 @@ describe("the plan", () => {
 
   test("the curve has no gap and no corner where two arcs meet", () => {
     for (const theta of around) {
-      const [a, b] = [pointAt(theta, 0), pointAt(theta + 1e-6, 0)];
-      expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeLessThan(1e-3);
+      const [a, b] = [pointAt(theta, 0), pointAt(walk(theta, 0.001, 0), 0)];
+      expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeCloseTo(0.001, 6);
     }
   });
 
@@ -34,9 +34,16 @@ describe("the plan", () => {
 
 describe("the stands", () => {
   test("every place the seed sells is a seat, and no more", () => {
-    expect(SECTIONS).toHaveLength(92);
-    expect(SEAT_TOTAL).toBe(TIERS.reduce((n, t) => n + t.sections * t.capacity, 0));
+    expect(SECTIONS).toHaveLength(131 + 8);
+    TIERS.forEach((tier, ring) => expect(SECTIONS.filter((s) => s.ring === ring).reduce((n, s) => n + s.capacity, 0)).toBe(tier.places));
+    expect(SEAT_TOTAL).toBe(66_008);
     for (const s of SECTIONS) expect(s.rowCounts.reduce((a, b) => a + b, 0)).toBe(s.capacity);
+  });
+
+  test("the blocks have their real numbers", () => {
+    const names = SECTIONS.map((s) => sectionName(s.ring, s.idx));
+    const numbers = [101, 201, 301].flatMap((first, ring) => Array.from({ length: TIERS[ring].sections }, (_, i) => `Block ${first + i}`));
+    expect(names.slice(0, 131)).toEqual(numbers);
   });
 
   test("seats are a seat's width apart, in every section", () => {
@@ -47,13 +54,17 @@ describe("the stands", () => {
       }
   });
 
-  test("sections of a tier stand side by side without overlapping", () => {
-    for (const ring of [0, 1, 2]) {
-      const tier = SECTIONS.filter((s) => s.ring === ring);
-      tier.slice(1).forEach((s, i) => expect(s.from).toBeCloseTo(tier[i].to, 9));
-      expect(tier[0].from).toBe(START);
-      expect(tier[tier.length - 1].to).toBe(END);
-    }
+  test("blocks of a row stand side by side all the way round, but for the two ways in to the pitch", () => {
+    for (const ring of [0, 1, 2])
+      for (let row = 0; row < PROFILE[ring].rows; row++) {
+        const depth = PROFILE[ring].depth + row * PROFILE[ring].tread;
+        const parts = SECTIONS.filter((s) => s.ring === ring)
+          .flatMap((s) => s.parts.filter((p) => row >= p.first && row <= p.last))
+          .sort((a, b) => a.from - b.from);
+        const gaps = parts.map((p, i) => rowLength(p.to, i + 1 < parts.length ? parts[i + 1].from : parts[0].from + (END - START), depth));
+        expect(Math.min(...gaps)).toBeGreaterThan(-0.1);
+        expect(gaps.filter((gap) => gap > 0.1)).toHaveLength(ring === 0 && row < 13 ? 2 : 0);
+      }
   });
 
   test("each tier begins above and behind the one below", () => {

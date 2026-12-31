@@ -23,9 +23,9 @@ export async function seedStadium(): Promise<string[]> {
   // From yesterday on: west of here it still is, and a visitor there opens the page on that day's shows.
   await ensureSchedule(stadium.id, EVENT_DAYS, { from: addLocalDays(baseMs(), -1) });
 
-  for (const [ring, { name, sections, capacity }] of TIERS.entries()) {
+  for (const [ring, { name }] of TIERS.entries()) {
     const tier = await dt.resources.create({ parentId: stadium.id, name });
-    await dt.resources.createMany(Array.from({ length: sections }, (_, idx) => ({ parentId: tier.id, name: sectionName(ring, idx), capacity })));
+    await dt.resources.createMany(SECTIONS.filter((s) => s.ring === ring).map(({ idx, capacity }) => ({ parentId: tier.id, name: sectionName(ring, idx), capacity })));
   }
 
   return [stadium.id];
@@ -35,7 +35,7 @@ export async function seedStadium(): Promise<string[]> {
 const BATCH = 1_000;
 
 /**
- * Sells the seats of a show's crowd. Neighbours in a row are one booking: one per seat would be 70,000
+ * Sells the seats of a show's crowd. Neighbours in a row are one booking: one per seat would be 56,000
  * of them, and every open page reads them all again after each change. So Δt counts a group as one of
  * the stand's places, and how many seats are left is counted from the labels.
  */

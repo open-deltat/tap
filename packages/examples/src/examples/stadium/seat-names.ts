@@ -6,7 +6,7 @@ import { TIERS } from "./structure";
 
 const SEAT_MARKER = " · Seat ";
 
-/** What a booking says it is for: "Lower Bowl · Sec 105 · Seat D14". A box has no seats to name. */
+/** What a booking says it is for: "Lower Tier · Block 105 · Seat D14". A box has no seats to name. */
 export function seatLabel(section: Section, stand: string, seats: string): string {
   return `${TIERS[section.ring].name} · ${stand}${section.isBox ? "" : `${SEAT_MARKER}${seats}`}`;
 }

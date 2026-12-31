@@ -3,7 +3,7 @@
 // with the curve, so the stand always faces the person.
 
 import { OUTER_DEPTH, PROFILE, SECTIONS, sectionCentre, surfaceHeight, seatPlace, type Section } from "./bowl";
-import { locate, pointAt, rowLength, wrapTheta } from "./oval";
+import { locate, pointAt, walk, wrapTheta } from "./oval";
 import type { Vec3 } from "./pick";
 
 export interface Orbit {
@@ -69,9 +69,10 @@ export function orbitPose(o: Orbit): Pose {
 }
 
 /** The corners of the building that have to stay in the picture. */
-const OUTLINE: readonly Vec3[] = Array.from({ length: 24 }, (_, i) => pointAt((i / 24) * Math.PI * 2, OUTER_DEPTH + 4)).flatMap(({ x, z }) => [
-  { x, y: 0, z },
-  { x, y: 50, z },
+const OUTLINE: readonly Vec3[] = Array.from({ length: 24 }, (_, i) => (i / 24) * Math.PI * 2).flatMap((theta) => [
+  { ...pointAt(theta, OUTER_DEPTH + 2), y: 0 },
+  { ...pointAt(theta, OUTER_DEPTH + 7), y: 43 },
+  { ...pointAt(theta, OUTER_DEPTH - 10), y: 52 },
 ]);
 
 /** The view of the whole stadium: from the side it is widest, as close as it still fits. */
@@ -127,7 +128,7 @@ export function standView(at: { theta: number; depth: number }, frame: Frame): O
 export function sectionView(section: Section, frame: Frame): Orbit {
   if (section.isBox) {
     const place = seatPlace(section, 0);
-    const close = standView({ theta: place.theta, depth: 45.6 }, frame);
+    const close = standView({ theta: place.theta, depth: PROFILE[section.ring].depth }, frame);
     return { ...close, target: { x: place.x, y: place.y + 1.4, z: place.z }, elevation: 0.3, distance: close.distance * (frame.width < 640 ? 1.7 : 1.25) };
   }
   const centre = sectionCentre(section);
@@ -160,13 +161,12 @@ export function turn(o: Orbit, sideways: number, up: number): Orbit {
 export function move(o: Orbit, right: number, up: number, byRows = false): Orbit {
   const { theta, depth } = locate(o.target.x, o.target.z);
   if (isNear(o) && depth > 0) {
-    const perRadian = rowLength(theta - 0.01, theta + 0.01, depth) / 0.02 || 150;
     // How far the view is turned away from facing the stand squarely.
     const turned = shortWay(o.azimuth, theta + Math.PI);
     const askew = byRows ? Math.round(turned / (Math.PI / 2)) * (Math.PI / 2) : turned;
     const along = right * Math.cos(askew) - up * Math.sin(askew);
     const deeper = up * Math.cos(askew) + right * Math.sin(askew);
-    const next = wrapTheta(theta + along / perRadian);
+    const next = wrapTheta(walk(theta, along, depth));
     return {
       ...o,
       target: onStands(next, clamp(depth + deeper, 0.4, OUTER_DEPTH - 2.5)),

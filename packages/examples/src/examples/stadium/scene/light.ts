@@ -1,5 +1,8 @@
 import { Color, Vector3 } from "three";
+import { OUTER_DEPTH } from "../bowl";
+import { CORNER } from "../oval";
 import { MATTERS, type Palette } from "./palette";
+import { EAVES, OPENING } from "./shell";
 
 // One light for everything in the scene, worked out in the shader instead of by three's lamps and
 // shadow maps: the sky, a low sun, and the floodlights as one wide lamp over the pitch. It costs the
@@ -8,16 +11,16 @@ import { MATTERS, type Palette } from "./palette";
 export const LIGHT = /* glsl */ `
 uniform vec3 uSky, uBounce, uSun, uSunDir, uFlood;
 
-// Below 1 inside an oval with these half axes; close enough to the bowl's own curve for light.
-float oval(vec2 p, vec2 axes) { vec2 q = pow(abs(p) / axes, vec2(2.6)); return q.x + q.y; }
+// How far outside the bowl's inner edge a point lies, as in oval.ts but with straight sides.
+float depthOf(vec2 p) { return length(max(abs(p) - vec2(${CORNER.x.toFixed(2)}, ${CORNER.z.toFixed(2)}), 0.0)) - ${CORNER.radius.toFixed(2)}; }
 
-bool outside(vec3 p) { return oval(p.xz, vec2(140.0, 119.0)) > 1.0; }
+bool outside(vec3 p) { return depthOf(p.xz) > ${(OUTER_DEPTH + 0.5).toFixed(1)}; }
 
-// The roof's shadow: follow the sun up to the roof and see whether it comes in through the opening.
+// Follow the sun up to the roof: it comes in through the opening, and softened through the foil.
 float sunlight(vec3 p) {
-  if (p.y > 43.5 || outside(p)) return 1.0;
-  vec2 above = p.xz + uSunDir.xz * (46.0 - p.y) / uSunDir.y;
-  return mix(1.0, 0.18, smoothstep(0.93, 1.06, oval(above, vec2(95.0, 74.0))));
+  if (p.y > ${EAVES.y.toFixed(1)} || outside(p)) return 1.0;
+  vec2 above = p.xz + uSunDir.xz * (${OPENING.y.toFixed(1)} - p.y) / uSunDir.y;
+  return mix(1.0, 0.45, smoothstep(-4.0, 4.0, depthOf(above) - ${OPENING.depth.toFixed(1)}));
 }
 
 vec3 lit(vec3 base, vec3 n, vec3 p) {

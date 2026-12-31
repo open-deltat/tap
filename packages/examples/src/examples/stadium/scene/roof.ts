@@ -1,10 +1,11 @@
 import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, DoubleSide, Mesh, Points, ShaderMaterial } from "three";
 import { lampPlaces, roofFrameGeometry, roofSkinGeometry } from "./building";
-import type { Light } from "./light";
+import { LIGHT, type Light } from "./light";
 import type { Palette } from "./palette";
+import { OPENING } from "./shell";
 import { solidMesh } from "./solids";
 
-// A ring of glass on steel ribs, with the floodlights along its inner edge. From above it is almost
+// Clear foil on a lattice of steel, with the floodlights along its inner edge. From above it is almost
 // clear, so the seats below it can be read and tapped; from a seat it closes overhead. Near a stand
 // it makes way for the camera altogether.
 
@@ -16,6 +17,7 @@ void main() {
 }`;
 
 const GLASS_FRAGMENT = /* glsl */ `
+${LIGHT}
 uniform vec3 uColour;
 uniform float uGlass;
 varying vec3 vWorld;
@@ -23,7 +25,7 @@ void main() {
   // Glass mirrors more the flatter one looks at it.
   float flatness = 1.0 - abs(normalize(cameraPosition - vWorld).y);
   // The floodlights along the inner edge light it from there.
-  float lamplight = 1.0 - smoothstep(0.0, 34.0, length(max(abs(vWorld.xz) - vec2(66.0, 45.0), 0.0)) - 22.0);
+  float lamplight = 1.0 - smoothstep(0.0, 34.0, depthOf(vWorld.xz) - ${OPENING.depth.toFixed(1)});
   gl_FragColor = vec4(uColour, uGlass * (0.3 + 0.7 * flatness * flatness) * mix(0.45, 1.5, lamplight));
   #include <colorspace_fragment>
 }`;
@@ -56,7 +58,7 @@ export function createRoof(light: Light, shared: { uPixels: { value: number } })
   const frame = solidMesh(roofFrameGeometry(), light, fade);
   const skin = new Mesh(
     roofSkinGeometry(),
-    new ShaderMaterial({ vertexShader: GLASS_VERTEX, fragmentShader: GLASS_FRAGMENT, uniforms: { uColour: { value: membrane }, uGlass: glass }, transparent: true, depthWrite: false, side: DoubleSide }),
+    new ShaderMaterial({ vertexShader: GLASS_VERTEX, fragmentShader: GLASS_FRAGMENT, uniforms: { ...light.uniforms, uColour: { value: membrane }, uGlass: glass }, transparent: true, depthWrite: false, side: DoubleSide }),
   );
   const places = new BufferGeometry();
   places.setAttribute("position", new BufferAttribute(new Float32Array(lampPlaces().flatMap((p) => [p.x, p.y, p.z])), 3));

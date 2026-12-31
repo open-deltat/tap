@@ -18,7 +18,7 @@ describe("the crowd", () => {
       expect(share(evening)).toBeLessThan(0.9);
       const full = evening.filter((c) => !c.section.isBox && c.sold === c.section.capacity).length;
       expect(full).toBeGreaterThanOrEqual(2);
-      expect(full).toBeLessThanOrEqual(20);
+      expect(full).toBeLessThanOrEqual(SECTIONS.length / 4);
     }
   });
 

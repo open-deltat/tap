@@ -19,11 +19,24 @@ import { openSeats, stillFree, type Selection } from "./seat-states";
 import { SeatTray } from "./seat-tray";
 import { loadScene, StadiumView } from "./stadium-view";
 import { StandList } from "./stand-list";
-import { MAX_SEATS, TIERS } from "./structure";
+import { MAX_SEATS, NAME, TIERS } from "./structure";
 import { useStadium } from "./use-stadium";
 
-/** What the camera buttons at the bottom take up, and some air above them. */
-const BOTTOM = 96;
+/** What the camera buttons and the credits at the bottom take up, and some air above them. */
+const BOTTOM = 112;
+
+const link = "pointer-events-auto underline decoration-current/30 underline-offset-2 hover:text-dt-ink";
+
+/** Both sources ask to be named where their data is shown. */
+function Credits() {
+  return (
+    <p className="max-w-[22rem] text-balance text-center text-[11px] leading-snug text-dt-ink-3 sm:max-w-none">
+      Blocks <a className={link} href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>. Building{" "}
+      <a className={link} href="https://www.geodaten.bayern.de" target="_blank" rel="noreferrer">Bayerische Vermessungsverwaltung</a>,{" "}
+      <a className={link} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, simplified. Not the arena&rsquo;s own ticket shop.
+    </p>
+  );
+}
 
 export default function StadiumExample({ first }: { first: FirstView<OpenStadium> }) {
   // Out here, so that the drawing's code is on its way while the seats still are.
@@ -145,7 +158,7 @@ function Stadium({ first }: { first: OpenStadium }) {
 
       {/* Inside the stadium the picture needs the whole page: the title makes way for the stand's name. */}
       <header ref={header} inert={away} className={cn("pointer-events-none relative z-10 shrink-0 px-5 pb-3 pt-[4.75rem] text-center transition-opacity duration-300 motion-reduce:transition-none xl:pt-8", away && "opacity-0")}>
-        <StageTitle title="Olympia Stadium" primitive={{ label: "Find open seats in a huge crowd", specId: "AVAIL-06" }} />
+        <StageTitle title={NAME} primitive={{ label: "Find open seats in a huge crowd", specId: "AVAIL-06" }} />
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
           <div role="group" aria-label="Kick-off" className="pointer-events-auto flex gap-1.5">
             {shows.map((s) => (
@@ -198,13 +211,14 @@ function Stadium({ first }: { first: OpenStadium }) {
 
       {mode === "list" && (
         <div className="relative min-h-0 flex-1 overflow-auto overscroll-contain px-5 pb-32 pt-5 sm:px-8">
-          <div className="mx-auto max-w-3xl">
+          <div className="mx-auto flex max-w-3xl flex-col gap-8">
             <StandList stands={stands} seats={seats} selection={selection} onPick={pick} />
+            <Credits />
           </div>
         </div>
       )}
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-3 px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-6">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-3 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {mode === "3d" && <CameraControls scene={scene} view={view} />}
         {picked && (
           <Island>
@@ -214,6 +228,7 @@ function Stadium({ first }: { first: OpenStadium }) {
             }} onBook={book} />
           </Island>
         )}
+        {mode === "3d" && !away && <Credits />}
       </div>
 
       <BookingConfirmedModal result={result} onClose={() => setResult(null)} />
