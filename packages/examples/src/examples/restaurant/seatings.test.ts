@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AvailabilitySlot } from "../../lib/schemas";
 import type { Service, Table } from "./read";
-import { busynessOf, fitting, groupWith, groupWithLast, hasRoom, largestGroup, openNear, seatingsOf, stoolsFreeAt, type Group } from "./seatings";
+import { busynessOf, hasRoom, isOnlyHeld, largestGroup, openNear, placeFor, seatingsOf, stoolsFreeAt } from "./seatings";
 
 const HOUR = 3_600_000;
 const table = (id: string, maxGuests: number): Table => ({ id, name: id, section: "Room", maxGuests, capacity: 1, bufferMinutes: 30 });
@@ -36,11 +36,12 @@ describe("seatings", () => {
     });
     expect([seating.free, seating.held.map((t) => t.id)]).toEqual([[], ["eight"]]);
     expect([seating.stools, seating.stoolsHeld]).toEqual([1, 1]);
+    // One still sits at the bar, two may in a moment, eight may at the table, and nine never.
+    expect([1, 2, 8, 9].map((guests) => [hasRoom(seating, guests), isOnlyHeld(seating, guests)])).toEqual([[true, false], [false, true], [false, true], [false, false]]);
   });
 
   test("the closest time offered has room and has not begun", () => {
     const seatings = seatingsOf([open], TABLES, null, { tables: free({ eight: [{ start: 12 * HOUR, end: open.end }], two: [open] }), bar: nobody });
-    expect(fitting(seatings[0], 4)).toEqual([]);
     expect(openNear(seatings, 4, 11 * HOUR, 0)[0]?.start).toBe(12 * HOUR);
     expect(openNear(seatings, 2, 11 * HOUR, 11 * HOUR)[0]?.start).toBe(11.5 * HOUR);
     // Nine need both tables, and eleven do not fit at all.
@@ -48,24 +49,21 @@ describe("seatings", () => {
     expect(openNear(seatings, 11, 11 * HOUR, 0)).toEqual([]);
   });
 
-  describe("several tables together", () => {
-    const [two, four, six, eight] = [table("two", 2), table("four", 4), table("six", 6), table("eight", 8)];
-    const all = [two, four, six, eight];
-    const names = (group: Group | null) => group && [group.picked.map((t) => t.id), group.more.map((t) => t.id)];
+  describe("where guests sit", () => {
+    const all = [table("two", 2), table("four", 4), table("six", 6), table("eight", 8)];
+    const sit = (guests: number, stools = 0, most = 12) => {
+      const place = placeFor(guests, { free: all, stools }, most);
+      return place?.kind === "tables" ? place.tables.map((t) => t.id) : (place?.kind ?? null);
+    };
 
-    test("the page adds what is still missing to what was picked", () => {
-      expect(names(groupWith(2, [], all))).toEqual([[], ["two"]]);
-      expect(names(groupWith(12, [], all))).toEqual([[], ["eight", "four"]]);
-      expect(names(groupWith(12, [six], all))).toEqual([["six"], ["eight"]]);
-      expect(names(groupWith(2, [two, four], all))).toEqual([["two", "four"], []]);
-      expect(names(groupWith(21, [], all))).toBeNull();
+    test("the smallest table that is large enough, then several together, and the bar last", () => {
+      expect([1, 3, 8].map((guests) => sit(guests, 10))).toEqual([["two"], ["four"], ["eight"]]);
+      expect(sit(12, 12)).toEqual(["eight", "four"]);
+      expect([sit(21, 21), sit(21, 20)]).toEqual(["bar", null]);
     });
 
-    test("the owner's number is never passed, and with one table each a second pick replaces the first", () => {
-      expect(names(groupWith(9, [], all, 1))).toBeNull();
-      expect(names(groupWith(6, [two], all, 1))).toBeNull();
-      expect(names(groupWithLast(2, [two, four], all, 1))).toEqual([["four"], []]);
-      expect(names(groupWithLast(10, [two, four, six], all, 2))).toEqual([["four", "six"], []]);
+    test("never at more tables than the owner allows", () => {
+      expect([sit(8, 0, 1), sit(9, 0, 1)]).toEqual([["eight"], null]);
       expect([largestGroup(all, 1), largestGroup(all, 2), largestGroup(all, 12)]).toEqual([8, 14, 20]);
     });
   });

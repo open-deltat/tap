@@ -86,7 +86,7 @@ deltat-cli find <calendar> --from 2026-10-01T09:00:00+02:00 --to 2026-10-01T18:0
 | **Calendar** | Resource management with weekly and daily views and recurring rules |
 | **Scheduling** | Multi-resource availability finder with threshold modes |
 | **Availability** | Calendly-style owner and booker flow with hold-to-confirm |
-| **Restaurant** | Party size to floor plan to time slot to reservation |
+| **Restaurant** | Party size, day and time to a held table, without picking one |
 | **Parking** | Multi-floor garage with zone grids and duration-based booking |
 
 Every demo uses a WebSocket for live updates. The hold-based ones follow a connection-lifecycle pattern: sending `{type: "hold", places, start, end}` places a hold or moves it, sending `{type: "confirm"}` turns it into the booking in one step (`holds.commitMany`), and closing the socket releases it.

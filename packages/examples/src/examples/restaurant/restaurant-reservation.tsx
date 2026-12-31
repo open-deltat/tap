@@ -19,16 +19,18 @@ import { newsOf } from "../../lib/live-news";
 import { BAND } from "../../lib/accent";
 import { daysFrom, within } from "../../lib/today";
 import { Evening } from "./evening";
-import { Floor } from "./floor";
 import { readService, type RestaurantView } from "./read";
-import { busynessOf, closest, fitting, groupWithLast, largestGroup, openNear, seatingsOf } from "./seatings";
+import { busynessOf, closest, hasRoom, largestGroup, openNear, placeFor, seatingsOf, type Place } from "./seatings";
 import { GUEST_DAYS } from "./structure";
-import { count, listOf, Ticket, TicketBar, type Choice } from "./ticket";
+import { Ticket } from "./ticket";
 
 /** What most people want. The page opens on the free time closest to it. */
 const DINNER = 19;
 const USUAL_GUESTS = 2;
 const MINUTE_MS = 60_000;
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const someOf = (n: number, one: string) => (n === 1 ? `a ${one}` : `${n} ${one}s`);
 
 export function RestaurantReservation({ first }: { first: RestaurantView }) {
   const { from } = first;
@@ -72,48 +74,40 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
   const wanted = pickedTime === null ? null : (seatings.find((s) => s.start - dayStart === pickedTime && s.start > now) ?? null);
   const dinner = new Date(dayStart).setHours(DINNER);
   const near = openNear(seatings, guests, wanted?.start ?? dinner, now);
-  // Whoever has not picked a time yet sees one with a choice of tables, if there is one.
-  const suggested = near.find((s) => fitting(s, guests).length >= 4) ?? near[0] ?? null;
-  const keptStart = useKept(`${dayStart} ${guests}`, suggested?.start ?? null, (start) => near.some((s) => s.start === start));
-  // A day without room for so many still shows what is taken and what is too small.
+  const keptStart = useKept(`${dayStart} ${guests}`, near[0]?.start ?? null, (start) => near.some((s) => s.start === start));
+  // A day without room for so many still shows how full it is.
   const seating = wanted ?? near.find((s) => s.start === keptStart) ?? closest(seatings.filter((s) => s.start > now), dinner)[0] ?? null;
-  const free = seating?.free ?? [];
   useAddress({
     at: pickedDay === null && pickedTime === null ? null : (seating?.start ?? dinner),
     people: guests === USUAL_GUESTS ? null : guests,
   });
 
-  /** Tables in the order they were picked, or the bar. */
-  const [pickedIds, setPickedIds] = useState<readonly string[]>([]);
-  const tablesOf = (ids: readonly string[]) => ids.flatMap((id) => free.find((t) => t.id === id) ?? []);
-  const group = groupWithLast(guests, tablesOf(pickedIds), free);
-  const more = useKept(`${seating?.start} ${guests} ${group?.picked.map((t) => t.id)}`, group?.more ?? [], (kept) =>
-    kept.length === 0 ? !group?.more.length : kept.every((t) => free.includes(t))
-  );
-  const choice = choose();
-  // Only what the visitor picked is held. What the page suggests stays free for others until they want it.
-  const mineIds = choice?.kind === "tables" ? choice.picked.map((t) => t.id) : choice?.isPicked ? [choice.bar.id] : [];
-
-  /** What was picked while it is still free, with the tables it takes for everybody. Without any, the bar. */
-  function choose(): Choice | null {
-    if (!seating) return null;
-    const hasStools = bar !== null && seating.stools >= guests;
-    if (hasStools && pickedIds[0] === bar.id) return { kind: "bar", bar, isPicked: true };
-    if (group) return { kind: "tables", picked: group.picked, more };
-    return hasStools ? { kind: "bar", bar, isPicked: false } : null;
-  }
-
-  function pick(id: string) {
-    if (mineIds.includes(id)) return setPickedIds(mineIds.filter((other) => other !== id));
-    if (id === bar?.id) return setPickedIds([id]);
-    const picked = choice?.kind === "tables" ? choice.picked : [];
-    setPickedIds(groupWithLast(guests, [...picked, ...tablesOf([id])], free)?.picked.map((t) => t.id) ?? []);
-  }
-
+  const place = useKept<Place | null>(`${seating?.start} ${guests}`, seating && placeFor(guests, seating), (kept) => {
+    if (!kept || !seating) return false;
+    return kept.kind === "bar" ? seating.stools >= guests : kept.tables.every((t) => seating.free.includes(t));
+  });
   /** A table is one booking. At the bar every guest has a seat of their own. All are booked or none. */
-  const at = (places: readonly string[]) => (seating && places.length > 0 ? { places, start: seating.start, end: seating.end } : null);
-  const seatsAtBar = (barId: string) => Array.from({ length: guests }, () => barId);
-  const { page, held, book } = useHold(at(choice?.kind === "bar" && choice.isPicked ? seatsAtBar(choice.bar.id) : mineIds), onLost);
+  const spots = !place ? [] : place.kind === "tables" ? place.tables : bar ? Array.from({ length: guests }, () => bar) : [];
+  const what = seating && spots.length > 0 ? { places: spots.map((s) => s.id), start: seating.start, end: seating.end } : null;
+  const whatKey = JSON.stringify(what);
+
+  /** The time the visitor clicked. A table for it is held from then on, but not for a time the page suggests or a link names. */
+  const [clicked, setClicked] = useState<number | null>(null);
+  /** What Δt refused to hold. Once the page has read what is still free it picks another table, and holds that. */
+  const [refused, setRefused] = useState<{ readonly start: number; readonly what: string } | null>(null);
+  const isClicked = seating !== null && clicked === seating.start;
+  const isHeld = isClicked && what !== null && refused?.what !== whatKey;
+  const { page, held, book } = useHold(isHeld ? what : null, onLost);
+
+  function onLost(why: LostHold) {
+    if (!seating) return;
+    if (why === "taken") setRefused({ start: seating.start, what: whatKey });
+    else {
+      setClicked(null);
+      toast.error(`Your table at ${formatTime(seating.start)} is no longer held. Pick the time again if you still want it.`);
+    }
+    void refresh();
+  }
 
   const freeNow = useMemo(() => {
     const levels = tables.map((t) => [t.id, seating?.free.includes(t) ? 2 : seating?.held.includes(t) ? 1 : 0] as const);
@@ -124,23 +118,24 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
   const [booked, setBooked] = useState<readonly string[]>([]);
   const isFreed = (id: string) => (changes.by.get(id) ?? 0) > 0;
   if (booked.some(isFreed)) setBooked(booked.filter((id) => !isFreed(id)));
-  const isHeld = (id: string) => (id === bar?.id ? (seating?.stoolsHeld ?? 0) > 0 : freeNow.get(id) === 1);
-  const news = newsOf(new Map([...changes.by].filter(([id, by]) => by > 0 || !booked.includes(id))), nameOf, isHeld);
+  const news = newsOfTables();
 
-  function nameOf(id: string): string {
-    if (id !== bar?.id) return tables.find((t) => t.id === id)?.name ?? "A table";
-    const seats = Math.abs(changes.by.get(id) ?? 0);
-    return seats === 1 ? "a seat at the bar" : `${seats} seats at the bar`;
-  }
-
-  function onLost(why: LostHold) {
-    // Somebody can only have been faster at what was picked last. The rest stays held.
-    const lost = why === "taken" ? mineIds.slice(-1) : mineIds;
-    const names = listOf(lost.map((id) => (id === bar?.id ? "The bar" : nameOf(id))));
-    const [is, it] = lost.length === 1 ? ["is", "it"] : ["are", "them"];
-    toast.error(why === "taken" ? `Somebody was faster. ${names} is taken.` : `${names} ${is} no longer held for you. Pick ${it} again if you still want ${it}.`);
-    setPickedIds(mineIds.filter((id) => !lost.includes(id)));
-    void refresh();
+  /** Which table it was says nothing to guests, so they are counted. */
+  function newsOfTables(): string | null {
+    const by = new Map<string, number>();
+    for (const [id, n] of changes.by) {
+      if (n < 0 && booked.includes(id)) continue;
+      if (id === bar?.id) by.set("bar", n);
+      else {
+        const kind = n > 0 ? "freed" : freeNow.get(id) === 1 ? "held" : "taken";
+        by.set(kind, (by.get(kind) ?? 0) + Math.sign(n));
+      }
+    }
+    return newsOf(
+      by,
+      (kind) => (kind === "bar" ? `${someOf(Math.abs(by.get(kind) ?? 0), "seat")} at the bar` : someOf(Math.abs(by.get(kind) ?? 0), "table")),
+      (kind) => (kind === "bar" ? (seating?.stoolsHeld ?? 0) > 0 : kind === "held")
+    );
   }
 
   // Somebody booked or cancelled, here or in another browser.
@@ -152,55 +147,54 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
 
   const [result, setResult] = useState<BookingResult | null>(null);
   function reserve() {
-    if (!choice) return;
-    const resources = choice.kind === "tables" ? [...choice.picked, ...choice.more] : [choice.bar];
-    const ids = resources.map((r) => r.id);
-    const names = listOf(resources.map((r) => r.name));
-    const what = at(choice.kind === "tables" ? ids : seatsAtBar(choice.bar.id));
-    if (!what) return;
-    const title =
-      choice.kind === "bar" ? (guests === 1 ? "Your seat at the bar" : `Your ${guests} seats at the bar`) : resources.length === 1 ? `Table ${names} is yours` : `Tables ${names} are yours`;
+    if (!what || !place) return;
+    const resources = place.kind === "tables" ? [...place.tables] : spots.slice(0, 1);
+    const title = place.kind === "bar" ? (guests === 1 ? "Your seat at the bar" : `Your ${guests} seats at the bar`) : resources.length === 1 ? "Your table is reserved" : `Your ${resources.length} tables are reserved`;
     startTransition(async () => {
-      setBooked(ids);
+      setBooked(what.places);
       try {
-        const bookings = await book(what, `${names} · ${count(guests, "guest")}`);
+        const bookings = await book(what, `${resources.map((r) => r.name).join(", ")} · ${count(guests, "guest")}`);
         const day = new Date(what.start).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
         setResult({ title, subtitle: `${day}, ${formatTime(what.start)} to ${formatTime(what.end)}, ${count(guests, "guest")}`, bookings, resources });
       } catch (err) {
         setBooked([]);
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
-      setPickedIds([]);
+      setClicked(null);
       await refresh();
     });
   }
 
-  const pickTime = (start: number) => setPickedTime(start - dayStart);
+  function pickTime(start: number) {
+    setPickedTime(start - dayStart);
+    setRefused(null);
+    const at = seatings.find((s) => s.start === start);
+    setClicked(at && hasRoom(at, guests) ? start : null);
+  }
   // The day was offered for its room, so it opens on a time that has some.
-  const pickOtherDay = (start: number) => {
+  function pickOtherDay(start: number) {
     setPickedDay(start);
     setPickedTime(null);
-  };
-  const instead = near.length > 0 ? near : closest(days.filter((d) => d.hasRoom), dayStart);
-  const booking = {
-    ...{ seating, choice, guests, held, isPending, onReserve: reserve },
-    instead: instead.slice(0, 2).map((s) => s.start).toSorted((a, b) => a - b),
-    hasRoom: near.length > 0,
-    onPickInstead: near.length > 0 ? pickTime : pickOtherDay,
-  };
+  }
+  function pickGuests(many: number) {
+    setGuests(many);
+    setRefused(null);
+  }
+  const isTimes = near.length > 0;
+  const closestOnes = isTimes ? near : closest(days.filter((d) => d.hasRoom), dayStart);
 
   return (
     <div className="relative h-full overflow-y-auto overflow-x-hidden bg-dt-canvas text-dt-ink">
-      {/* The band ends behind the cards, on a slant. */}
-      <div aria-hidden className={cn(BAND, "absolute inset-x-0 top-0 h-[37rem]")} />
-      <div className="relative pb-36 lg:pb-10">
-        <header className="dark mx-auto flex max-w-[76rem] flex-wrap items-end justify-between gap-x-8 gap-y-4 px-5 pb-5 pt-6 text-dt-ink sm:px-8 sm:pt-8">
+      {/* The band ends behind the card, on a slant. */}
+      <div aria-hidden className={cn(BAND, "absolute inset-x-0 top-0 h-[36rem] sm:h-[42rem]")} />
+      <div className="relative pb-10">
+        <header className="dark mx-auto flex max-w-[64rem] flex-wrap items-end justify-between gap-x-8 gap-y-5 px-5 pb-6 pt-6 text-dt-ink sm:px-8 sm:pt-10">
           <div>
             {/* h2: the page around the example has the h1. */}
             <h2 className="text-[2.5rem] font-bold leading-none tracking-[-0.04em] text-white sm:text-[3.25rem]">Bella Cucina</h2>
             <LiveLine status={status} news={news} newsId={changes.id} className="mt-3" />
           </div>
-          <Guests guests={guests} most={most} onChange={setGuests} />
+          <Guests guests={guests} most={most} onChange={pickGuests} />
         </header>
         <Days days={days} picked={dayStart} noRoom={`No room for ${guests}`} onPick={setPickedDay} />
         <div className="mt-2">
@@ -211,14 +205,23 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
           )}
         </div>
 
-        <div className="mx-auto mt-4 grid max-w-[76rem] items-start gap-4 px-5 sm:px-8 lg:grid-cols-[1fr_19rem]">
-          <div className="rounded-xl border border-dt-line-strong bg-dt-surface p-3 shadow-dt-surface sm:p-4">
-            <Floor tables={tables} bar={bar} seating={seating} guests={guests} choice={choice} changes={changes} onPick={pick} />
-          </div>
-          <Ticket {...booking} className="hidden lg:block" />
+        <div className="mx-auto mt-5 max-w-[64rem] px-5 sm:mt-8 sm:px-8">
+          <Ticket
+            {...{ seating, place, guests, isPending }}
+            hold={isHeld ? { held } : null}
+            isLost={isClicked && refused?.start === clicked}
+            instead={{
+              kind: isTimes ? "times" : "days",
+              starts: closestOnes
+                .slice(0, 2)
+                .map((s) => s.start)
+                .toSorted((a, b) => a - b),
+            }}
+            onPickInstead={isTimes ? pickTime : pickOtherDay}
+            onReserve={reserve}
+          />
         </div>
       </div>
-      <TicketBar {...booking} className="lg:hidden" />
 
       <BookingConfirmedModal result={result} onClose={() => setResult(null)} />
     </div>
@@ -226,17 +229,17 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
 }
 
 function Guests({ guests, most, onChange }: { guests: number; most: number; onChange: (guests: number) => void }) {
-  const step = "flex size-11 items-center justify-center rounded-full text-white outline-none transition-colors duration-150 enabled:hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white disabled:text-white/35";
+  const step = "flex size-12 items-center justify-center rounded-full text-white outline-none transition-colors duration-150 enabled:hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white disabled:text-white/35";
   return (
-    <div role="group" aria-label="Guests" className="flex items-center rounded-full border border-white/40 bg-white/10">
+    <div role="group" aria-label="Guests" className="flex w-full items-center justify-between rounded-full border border-white/40 bg-white/10 sm:w-auto">
       <button type="button" aria-label="One guest fewer" disabled={guests <= 1} onClick={() => onChange(guests - 1)} className={step}>
-        <Minus aria-hidden className="size-4" />
+        <Minus aria-hidden className="size-5" />
       </button>
-      <span aria-live="polite" className="w-20 text-center text-[15px] font-semibold tabular-nums text-white">
+      <span aria-live="polite" className="w-32 text-center text-[17px] font-semibold tabular-nums text-white">
         {count(guests, "guest")}
       </span>
       <button type="button" aria-label="One guest more" disabled={guests >= most} onClick={() => onChange(guests + 1)} className={step}>
-        <Plus aria-hidden className="size-4" />
+        <Plus aria-hidden className="size-5" />
       </button>
     </div>
   );

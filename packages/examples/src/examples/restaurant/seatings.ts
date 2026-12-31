@@ -1,4 +1,4 @@
-import { largestParty, seatsAt, tablesFor } from "../../lib/party";
+import { largestParty, tablesFor } from "../../lib/party";
 import type { AvailabilitySlot } from "../../lib/schemas";
 import type { Bar, Places, Service, Table } from "./read";
 import { SEATING_MINUTES, STEP_MINUTES, TABLES_TOGETHER } from "./structure";
@@ -46,36 +46,26 @@ export function stoolsFreeAt({ start, end }: AvailabilitySlot, { capacity, buffe
   return Math.max(0, capacity - Math.max(...moments.map(takenAt)));
 }
 
-export const fitting = (seating: Seating, guests: number): readonly Table[] => seating.free.filter((t) => t.maxGuests >= guests);
-
 const seatsFor = (tables: readonly Table[]) => tables.map((table) => ({ table, people: table.maxGuests }));
-export const seatsAtTables = (tables: readonly Table[]): number => seatsAt(seatsFor(tables));
 
 /** The most guests who can book at once. */
 export const largestGroup = (tables: readonly Table[], most = TABLES_TOGETHER): number => largestParty(seatsFor(tables), most);
 
-export interface Group {
-  readonly picked: readonly Table[];
-  /** What they still need to seat everybody. */
-  readonly more: readonly Table[];
+/** Where guests sit. They are not asked: nobody minds which table it is, as long as there is one. */
+export type Place = { readonly kind: "tables"; readonly tables: readonly Table[] } | { readonly kind: "bar" };
+
+/** The smallest table that is large enough, else as few as do together, else the bar. Null when it is full. */
+export function placeFor(guests: number, { free, stools }: Pick<Seating, "free" | "stools">, most = TABLES_TOGETHER): Place | null {
+  const group = tablesFor(guests, seatsFor(free), most);
+  if (group) return { kind: "tables", tables: group.map((g) => g.table) };
+  return stools >= guests ? { kind: "bar" } : null;
 }
 
-/** The picked tables with those that are still missing, or null when so many guests cannot sit that way. */
-export function groupWith(guests: number, picked: readonly Table[], free: readonly Table[], most = TABLES_TOGETHER): Group | null {
-  if (picked.length > most) return null;
-  const missing = guests - seatsAtTables(picked);
-  if (missing <= 0) return { picked, more: [] };
-  const more = tablesFor(missing, seatsFor(free.filter((t) => !picked.includes(t))), most - picked.length);
-  return more && { picked, more: more.map((m) => m.table) };
-}
+export const hasRoom = (seating: Seating, guests: number): boolean => placeFor(guests, seating) !== null;
 
-/** The same, but gives up the first picks until it works. With one table each, a second pick replaces the first. */
-export function groupWithLast(guests: number, picked: readonly Table[], free: readonly Table[], most = TABLES_TOGETHER): Group | null {
-  return groupWith(guests, picked, free, most) ?? (picked.length > 0 ? groupWithLast(guests, picked.slice(1), free, most) : null);
-}
-
-/** Tables for all of them, or enough seats at the bar. */
-export const hasRoom = (seating: Seating, guests: number): boolean => groupWith(guests, [], seating.free) !== null || seating.stools >= guests;
+/** Full, but only because somebody else is booking right now. It may be free again in a moment. */
+export const isOnlyHeld = (seating: Seating, guests: number): boolean =>
+  !hasRoom(seating, guests) && placeFor(guests, { free: [...seating.free, ...seating.held], stools: seating.stools + seating.stoolsHeld }) !== null;
 
 /** The closest to `at` first. */
 export const closest = <T extends { readonly start: number }>(all: readonly T[], at: number): T[] => all.toSorted((a, b) => Math.abs(a.start - at) - Math.abs(b.start - at));

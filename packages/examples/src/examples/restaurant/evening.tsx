@@ -5,7 +5,7 @@ import { formatTime } from "@open-deltat/shared/time";
 import { cn } from "@open-deltat/shared/utils";
 import { FadingRow } from "../../components/fading-row";
 import { useLiveChanges } from "../../hooks/use-live-changes";
-import { fitting, hasRoom, type Seating } from "./seatings";
+import { hasRoom, isOnlyHeld, type Seating } from "./seatings";
 
 /** 0 is an empty room and 1 a full one, which stays a little below the top. */
 const heightOf = (taken: number) => 96 - taken * 84;
@@ -32,22 +32,19 @@ const shortTime = (ms: number) =>
     .join("")
     .trim();
 
-/** One dot for each table, and no more than say "plenty". */
-const MOST_DOTS = 4;
-
-/** How full the day is, as a wave. A time is picked on it: bright with a dot for each free table, faded without one. */
+/** How full the day is, as a wave. A time is picked on it: bright with a green dot if there is room, amber if somebody is booking the last table, else faded. */
 export function Evening({ seatings, guests, now, pickedStart, onPick }: { seatings: readonly Seating[]; guests: number; now: number; pickedStart: number | null; onPick: (start: number) => void }) {
   const id = useId();
-  const freeAt = useMemo(() => new Map(seatings.map((s) => [String(s.start), fitting(s, guests).length])), [seatings, guests]);
-  const changes = useLiveChanges(`${seatings[0]?.start} ${guests}`, freeAt);
+  const freeAt = useMemo(() => new Map(seatings.map((s) => [String(s.start), s.free.length + s.stools])), [seatings]);
+  const changes = useLiveChanges(`${seatings[0]?.start}`, freeAt);
 
   const columns = seatings.length + 2 * ENDS;
   const line = waveOf(seatings);
   const area = (d: string) => `${d}V100H0Z`;
   return (
     <FadingRow label="Time" picked={String(pickedStart)} className="overflow-x-auto overflow-y-hidden">
-      <div className="relative grid w-max min-w-full auto-cols-[minmax(3.5rem,1fr)] grid-flow-col">
-        <svg aria-hidden viewBox={`0 0 ${columns} 100`} preserveAspectRatio="none" className="pointer-events-none absolute inset-x-0 top-0 h-28 w-full">
+      <div className="relative grid w-max min-w-full auto-cols-[minmax(3.5rem,1fr)] grid-flow-col [--wave:7rem] sm:[--wave:12rem]">
+        <svg aria-hidden viewBox={`0 0 ${columns} 100`} preserveAspectRatio="none" className="pointer-events-none absolute inset-x-0 top-0 h-(--wave) w-full">
           <defs>
             <linearGradient id={`${id}line`}>
               <stop offset="0" stopColor="#7dd3fc" />
@@ -66,11 +63,11 @@ export function Evening({ seatings, guests, now, pickedStart, onPick }: { seatin
         </svg>
         <span aria-hidden />
         {seatings.map((s) => {
-          const tables = fitting(s, guests).length;
           const isOpen = hasRoom(s, guests);
+          const isHeld = isOnlyHeld(s, guests);
           const isOver = s.start <= now;
           const isPicked = s.start === pickedStart;
-          const says = isOver ? "over" : !isOpen ? "full" : tables === 0 ? (s.stools >= guests ? "free at the bar" : "free at several tables") : `${tables} ${tables === 1 ? "table" : "tables"} free`;
+          const says = isOver ? "over" : isOpen ? "free" : isHeld ? "somebody is booking the last table" : "full";
           return (
             <button
               key={s.start}
@@ -81,17 +78,19 @@ export function Evening({ seatings, guests, now, pickedStart, onPick }: { seatin
               title={isOver ? undefined : says}
               onClick={() => onPick(s.start)}
               className={cn(
-                "relative flex flex-col items-center gap-1 rounded-lg pb-2.5 pt-28 tabular-nums outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
+                "relative flex flex-col items-center gap-1 rounded-lg pb-2.5 pt-(--wave) tabular-nums outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white",
                 isPicked ? "bg-white/15" : "enabled:hover:bg-white/8"
               )}
             >
               {isPicked && (
-                <span aria-hidden className="absolute left-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#047857]" style={{ top: `${heightOf(s.taken) * 0.07}rem` }} />
+                <span aria-hidden className="absolute left-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#047857]" style={{ top: `calc(var(--wave) * ${heightOf(s.taken) / 100})` }} />
               )}
               <span className={cn("text-[15px] leading-5", isPicked ? "font-bold text-white" : isOver ? "text-white/30" : isOpen ? "font-medium text-white" : "text-white/60")}>{shortTime(s.start)}</span>
-              <span key={changes.by.has(String(s.start)) ? changes.id : "still"} aria-hidden className={cn("flex h-1.5 gap-1", changes.by.has(String(s.start)) && "dt-tick")}>
-                {!isOver && isOpen && Array.from({ length: Math.min(MOST_DOTS, Math.max(1, tables)) }, (_, i) => <span key={i} className="size-1.5 rounded-full bg-[#6ee7b7]" />)}
-              </span>
+              <span
+                key={changes.by.has(String(s.start)) ? changes.id : "still"}
+                aria-hidden
+                className={cn("size-2 rounded-full", !isOver && (isOpen ? "bg-[#6ee7b7]" : isHeld && "bg-[#fbbf24]"), changes.by.has(String(s.start)) && "dt-tick")}
+              />
             </button>
           );
         })}
