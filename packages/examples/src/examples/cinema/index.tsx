@@ -3,5 +3,5 @@ import type { FirstView } from "../../components/connected";
 import { SeatBookingPage } from "../../components/seat-booking-page";
 
 export default function CinemaExample({ first }: { first: FirstView<SeatView> }) {
-  return <SeatBookingPage first={first} primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }} />;
+  return <SeatBookingPage first={first} primitive={{ label: "Hold a seat, then book it", specId: "AVAIL-02" }} curved />;
 }

@@ -1,8 +1,9 @@
 "use server";
 
 import { dt } from "../../lib/deltat";
-import { createVenue, createSeats, ensureSchedule, prebookSeats, findRootByName, baseMs } from "../../actions/seed-helpers";
-import { BUFFER_MINUTES, HOUSE_HOURS, NAME, RUNTIME, SCREENS, SEAT_NUMBERS, SEAT_ROWS, showtimes } from "./structure";
+import { createVenue, createSeats, ensureSchedule, findRootByName } from "../../actions/seed-helpers";
+import { seatGuests, type GuestScreen } from "./guests";
+import { BUFFER_MINUTES, HOUSE_HOURS, NAME, SCREENS, SEAT_NUMBERS, SEAT_ROWS, showtimes } from "./structure";
 
 // The screens, seating and showtimes are in ./structure, which the hosted MCP's modelling guide
 // reads too; this file only builds them.
@@ -20,24 +21,23 @@ export async function seedCinema(): Promise<string[]> {
     // Roof before rooms: extend the cinema's umbrella window before the screens that sit under it.
     await ensureSchedule(existing, HOUSE_HOURS);
     await Promise.all(screens.map(({ id, firstShow }) => ensureSchedule(id, showtimes(firstShow))));
+    await seatGuests(screens);
     return screens.map((s) => s.id);
   }
 
-  const base = baseMs();
   const cinema = await createVenue(NAME, BUFFER_MINUTES);
 
   await ensureSchedule(cinema.id, HOUSE_HOURS);
 
-  const screenIds: string[] = [];
+  const screens: GuestScreen[] = [];
   for (let i = 0; i < SCREENS.length; i++) {
     const { film, firstShow } = SCREENS[i];
     const screen = await createVenue(`Screen ${i + 1} · ${film}`, BUFFER_MINUTES, cinema.id);
-    screenIds.push(screen.id);
-    const seats = await createSeats(screen.id, SEAT_ROWS, SEAT_NUMBERS, BUFFER_MINUTES);
+    screens.push({ id: screen.id, firstShow });
+    await createSeats(screen.id, SEAT_ROWS, SEAT_NUMBERS, BUFFER_MINUTES);
     await ensureSchedule(screen.id, showtimes(firstShow));
-    // Each screen's first showtime opens partly sold.
-    await prebookSeats(seats, 6 + i * 2, base + firstShow * 3_600_000, RUNTIME, "Sold");
   }
+  await seatGuests(screens);
 
-  return screenIds;
+  return screens.map((s) => s.id);
 }

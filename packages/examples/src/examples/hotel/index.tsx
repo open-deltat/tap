@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition, useCallback, useMemo } from "react";
+import { useState, useTransition, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import { Loader2, X, CalendarRange, Wand2 } from "lucide-react";
 import type { DateRange } from "react-day-picker";
@@ -16,6 +16,8 @@ import type { HotelView } from "./read";
 import { CHECK_IN_HOUR, CHECK_OUT_HOUR } from "./policy";
 import { batchBookSlots, getMultiResourceBookings, cancelBooking } from "../../actions/bookings";
 import { Connected, type FirstView } from "../../components/connected";
+import type { Asked } from "../../lib/asked";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 import { tellMyBookingsChanged } from "../../lib/my-bookings-changed";
@@ -40,6 +42,21 @@ const addDays = (ms: number, n: number) => {
   return x;
 };
 
+interface Stay {
+  readonly from: Date;
+  /** The day of check-out, once it is picked. */
+  readonly to?: Date;
+}
+
+/** The stay a link asks for, if it is among the nights that can be booked. */
+function askedStay({ at, until }: Asked, today: number): Stay | null {
+  if (at === null || at < today || at >= addDays(today, HORIZON).getTime()) return null;
+  const from = new Date(midnight(new Date(at)));
+  // A day more than here, for a link from where it is tomorrow already.
+  const isAfter = until !== null && until < addDays(today, HORIZON + 2).getTime() && midnight(new Date(until)) > from.getTime();
+  return isAfter ? { from, to: new Date(midnight(new Date(until))) } : { from };
+}
+
 export default function HotelPage({ first }: { first: FirstView<HotelView> }) {
   return <Connected first={first}>{(view) => <Hotel first={view} />}</Connected>;
 }
@@ -49,12 +66,13 @@ function Hotel({ first }: { first: HotelView }) {
     ...now,
     bookings: await getMultiResourceBookings(now.rooms.map((r) => r.id)),
   }));
-  const [selTypeId, setSelTypeId] = useState<string | null>(types[0]?.id ?? null);
-  const [range, setRange] = useState<DateRange | undefined>();
+  const asked = useAsked();
+  const [selTypeId, setSelTypeId] = useState<string | null>(asked.on);
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<BookingResult | null>(null);
 
   const todayMs = useMemo(() => midnight(new Date()), []);
+  const [picked, setPicked] = useState(() => askedStay(asked, todayMs));
 
   // Live: every type bubbles to the hotel root, so one subscription re-reads occupancy whenever
   // anyone books or cancels.
@@ -100,17 +118,19 @@ function Hotel({ first }: { first: HotelView }) {
     [isFull]
   );
 
-  const fromMs = range?.from ? midnight(range.from) : null;
-  const toMs = range?.to ? midnight(range.to) : null;
+  // Without a pick, check-in is the first open night for the chosen room (today, usually).
+  const range = picked ?? { from: new Date(firstOpenFrom(todayMs)) };
+  const fromMs = midnight(range.from);
+  const toMs = range.to ? midnight(range.to) : null;
   // The amber check-out boundary for the current check-in: the first booked night after it.
-  const checkoutMs = fromMs != null ? firstFullFrom(fromMs) : null;
+  const checkoutMs = firstFullFrom(fromMs);
 
-  // Default check-in to the first open night for the chosen room (today, usually).
-  useEffect(() => {
-    if (!selType) return;
-    setRange({ from: new Date(firstOpenFrom(todayMs)) });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selTypeId]);
+  // The hours, so that the days are the same in a time zone further west.
+  useAddress({
+    on: selType && selType.id !== types[0]?.id ? selType.id : null,
+    at: picked ? new Date(fromMs).setHours(CHECK_IN_HOUR) : null,
+    until: picked && toMs !== null ? new Date(toMs).setHours(CHECK_OUT_HOUR) : null,
+  });
 
   // Two-anchor selection driven by the clicked day (not react-day-picker's range cycle, which
   // would keep `from` fixed when you click a later day and so freeze the amber boundary). While a
@@ -119,25 +139,21 @@ function Hotel({ first }: { first: HotelView }) {
   // "last bookable night" recomputes live on every pick.
   function onSelectRange(_sel: DateRange | undefined, triggerDate: Date) {
     const c = midnight(triggerDate);
-    if (range?.from && !range.to) {
-      const from = midnight(range.from);
-      if (c > from) {
-        const ff = firstFullFrom(from);
-        const to = ff != null && c > ff ? ff : c;
-        setRange({ from: new Date(from), to: new Date(to) });
-        return;
-      }
+    if (!range.to && c > fromMs) {
+      const to = checkoutMs !== null && c > checkoutMs ? checkoutMs : c;
+      setPicked({ from: new Date(fromMs), to: new Date(to) });
+      return;
     }
     if (isFull(c)) {
       toast.error("That night is booked, pick an open night to check in");
       return;
     }
-    setRange({ from: new Date(c) }); // fresh check-in → amber boundary recomputes
+    setPicked({ from: new Date(c) }); // fresh check-in → amber boundary recomputes
   }
 
   // Nights actually slept: check-in date .. the night before check-out (DST-safe date cursor).
   const nightTs = useMemo(() => {
-    if (fromMs == null || toMs == null || toMs <= fromMs) return [];
+    if (toMs == null || toMs <= fromMs) return [];
     const out: number[] = [];
     const c = new Date(fromMs);
     while (c.getTime() < toMs) {
@@ -161,11 +177,11 @@ function Hotel({ first }: { first: HotelView }) {
     const pick = kind === "longest" ? ops.reduce((a, b) => (b.nights > a.nights ? b : a)) : ops[0];
     // Soonest defaults to a 2-night stay (capped to the opening); longest takes the whole run.
     const n = kind === "longest" ? pick.nights : Math.min(2, pick.nights);
-    setRange({ from: new Date(pick.start), to: addDays(pick.start, n) });
+    setPicked({ from: new Date(pick.start), to: addDays(pick.start, n) });
   }
 
   function book() {
-    if (!selType || fromMs == null || nights < 1 || !spanValid) return;
+    if (!selType || nights < 1 || !spanValid) return;
     const rt = selType;
     const start = fromMs + CHECK_IN_HOUR * HOUR;
     const end = fromMs + nights * DAY + CHECK_OUT_HOUR * HOUR;
@@ -179,7 +195,7 @@ function Hotel({ first }: { first: HotelView }) {
           bookings: created,
           resources: [{ ...rt, bufferMinutes: 0 }],
         });
-        setRange(undefined);
+        setPicked(null);
         await refresh();
       } catch (err) {
         toast.error(formatError((err as Error).message) ?? "Those dates just filled up");
@@ -201,7 +217,7 @@ function Hotel({ first }: { first: HotelView }) {
   }
 
   const tray =
-    nights > 0 && fromMs != null && toMs != null ? (
+    nights > 0 && toMs != null ? (
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0 text-sm">
           <div className="truncate font-semibold text-dt-ink">{selType?.name}</div>
@@ -232,7 +248,11 @@ function Hotel({ first }: { first: HotelView }) {
             ),
           }))}
           value={selType?.id ?? null}
-          onChange={(id) => setSelTypeId(id)}
+          onChange={(id) => {
+            setSelTypeId(id);
+            // Its free nights are others.
+            setPicked(null);
+          }}
           ariaLabel="Room type"
         />
       </div>

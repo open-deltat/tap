@@ -1,13 +1,35 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, type CSSProperties } from "react";
+import { Check, Clock } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { FitToWidth } from "./fit-to-width";
+import { Ping } from "./ping";
+import type { LiveChanges } from "../hooks/use-live-changes";
 import type { SeatInfo, SeatSection } from "../lib/seat-sections";
 import type { AvailabilitySlot, Booking } from "../lib/schemas";
 import type { Hold } from "@open-deltat/client";
 
-type SeatStatus = "available" | "booked" | "held" | "unavailable";
+export type SeatStatus = "available" | "booked" | "held" | "unavailable";
+
+/** What the seats were read with. A booking or a hold that overlaps the show decides before the open hours. */
+export interface SeatReads {
+  availability: ReadonlyMap<string, AvailabilitySlot[]>;
+  bookings: ReadonlyMap<string, Booking[]>;
+  holds?: ReadonlyMap<string, Hold[]>;
+}
+
+export const bookingAt = ({ bookings }: SeatReads, seatId: string, { start, end }: AvailabilitySlot) =>
+  bookings.get(seatId)?.find((b) => b.start < end && b.end > start);
+
+const holdAt = ({ holds }: SeatReads, seatId: string, { start, end }: AvailabilitySlot) =>
+  holds?.get(seatId)?.find((h) => h.start < end && h.end > start && h.expiresAt > Date.now());
+
+export function seatStatusAt(reads: SeatReads, seatId: string, slot: AvailabilitySlot): SeatStatus {
+  if (bookingAt(reads, seatId, slot)) return "booked";
+  if (holdAt(reads, seatId, slot)) return "held";
+  return reads.availability.get(seatId)?.some((a) => a.start <= slot.start && a.end >= slot.end) ? "available" : "unavailable";
+}
 
 interface SeatMapProps {
   sections: SeatSection[];
@@ -20,6 +42,14 @@ interface SeatMapProps {
   onToggle: (seatId: string) => void;
   onBookingClick: (booking: Booking) => void;
   onHoldClick?: (hold: Hold) => void;
+  /** A cinema: the rows curve round the screen, which the page draws above, and rise at their ends. */
+  curved?: boolean;
+  /** What somebody else just took (below zero) or gave back: those seats turn. */
+  changes?: LiveChanges;
+  /** A section of this name is not named again, because the page's title already says it. */
+  title?: string;
+  /** The ids of the bookings the visitor made here: those seats stay theirs to look at. */
+  myBookings?: ReadonlySet<string>;
 }
 
 /** Parse seat name like "1A" or "A1" into { row, col }.
@@ -41,7 +71,7 @@ function sortMixed(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-interface Grid {
+export interface Grid {
   rows: (SeatInfo | null)[][];
   columns: string[];
   rowLabels: string[];
@@ -49,7 +79,7 @@ interface Grid {
 
 type ParsedSeat = SeatInfo & { parsed: { row: string; col: string } };
 
-function buildGrid(seats: SeatInfo[]): Grid {
+export function buildGrid(seats: SeatInfo[]): Grid {
   const parsed = seats.map((s) => ({ ...s, parsed: parseSeatName(s.name) }));
   const resolved = parsed.filter((p): p is ParsedSeat => p.parsed !== null);
 
@@ -92,163 +122,168 @@ function formatPrice(price: number): string {
   return price % 1 === 0 ? `$${price}` : `$${price.toFixed(2)}`;
 }
 
-function SectionGrid({
-  section,
-  grid,
-  seatStatus,
-  selectedIds,
-  bookingsByResource,
-  holdsByResource,
-  slotStart,
-  slotEnd,
-  onToggle,
-  onBookingClick,
-  onHoldClick,
-}: {
-  section: SeatSection;
-  grid: Grid;
-  seatStatus: Map<string, SeatStatus>;
-  selectedIds: Set<string>;
-  bookingsByResource: Map<string, Booking[]>;
-  holdsByResource?: Map<string, Hold[]>;
-  slotStart: number;
-  slotEnd: number;
-  onToggle: (seatId: string) => void;
-  onBookingClick: (booking: Booking) => void;
-  onHoldClick?: (hold: Hold) => void;
-}) {
-  const aisleAfter = getAisleAfter(grid.columns);
+/** "mine" is held for the visitor, "bought" is booked by them. */
+type Look = "mine" | "bought" | SeatStatus;
 
-  const stats = useMemo(() => {
-    let available = 0;
-    let booked = 0;
-    let held = 0;
-    for (const seat of section.seats) {
-      const st = seatStatus.get(seat.id);
-      if (st === "available") available++;
-      else if (st === "booked") booked++;
-      else if (st === "held") held++;
-    }
-    return { available, booked, held };
-  }, [section.seats, seatStatus]);
+/** Told apart by shape as well as colour: outlined is free, dark is the visitor's, a clock is held, faint is gone. */
+const SEAT_LOOK: Record<Look, string> = {
+  available: "border-2 border-dt-accent bg-dt-accent-soft text-dt-accent-ink group-hover:bg-dt-accent group-hover:text-dt-on-action",
+  mine: "bg-dt-ink text-dt-on-ink shadow-[0_0_0_3px_var(--dt-accent)]",
+  bought: "bg-dt-ink text-dt-on-ink",
+  held: "border-2 border-dt-held bg-dt-held-soft text-dt-held-ink",
+  booked: "bg-dt-ink/25 opacity-35 group-hover:opacity-70",
+  unavailable: "border border-dashed border-dt-line-strong text-transparent",
+};
 
+/** What the picture shows, in words, for the sentence about a seat. */
+const SAYS: Record<Look, string> = {
+  available: "Free",
+  mine: "Yours",
+  bought: "Yours, booked",
+  held: "Someone is choosing",
+  booked: "Taken",
+  unavailable: "Not available",
+};
+
+/** A seat seen from above, with its back away from the screen. */
+const SEAT_SHAPE = "rounded-b-[5px] rounded-t-[10px]";
+
+/** The sentence about a seat or a show, on hover and keyboard focus. The control says it in its label too. */
+export function Tip({ children }: { children: string }) {
   return (
-    <div className="flex flex-col items-center">
-      <div className="mb-2 text-center">
-        <div className="text-[15px] font-semibold tracking-tight text-dt-ink">{section.name}</div>
-        <div className="mt-0.5 text-xs tabular-nums text-dt-ink-3">
-          {section.price !== null && (
-            <span className="font-medium text-dt-ink-2">{formatPrice(section.price)}</span>
-          )}
-          {section.price !== null && " · "}
-          {stats.available} available{stats.held > 0 && ` · ${stats.held} held`} · {stats.booked} booked
-        </div>
-      </div>
-
-      <div className="flex items-center gap-0.5">
-        <div className="w-7" />
-        {grid.columns.map((col, ci) => (
-          <div
-            key={col}
-            className={cn(
-              "w-8 text-center text-[10px] font-medium text-dt-ink-3",
-              ci === aisleAfter && "mr-4"
-            )}
-          >
-            {col}
-          </div>
-        ))}
-      </div>
-
-      {grid.rows.map((row, ri) => (
-        <div key={ri} className="flex items-center gap-0.5">
-          <div className="w-7 pr-1 text-right text-[10px] font-medium text-dt-ink-3">
-            {grid.rowLabels[ri]}
-          </div>
-          {row.map((seat, ci) => {
-            if (!seat) {
-              return (
-                <div
-                  key={`empty-${ri}-${ci}`}
-                  className={cn("w-8 h-8", ci === aisleAfter && "mr-4")}
-                />
-              );
-            }
-
-            const st = seatStatus.get(seat.id) ?? "unavailable";
-            const isSelected = selectedIds.has(seat.id);
-            const booking = (bookingsByResource.get(seat.id) ?? []).find(
-              (b) => b.start < slotEnd && b.end > slotStart
-            );
-            const now = Date.now();
-            const hold = (holdsByResource?.get(seat.id) ?? []).find(
-              (h) => h.start < slotEnd && h.end > slotStart && h.expiresAt > now
-            );
-
-            // A selected seat is one YOU are holding right now. Your own hold removes the seat's
-            // availability and is filtered out of holdsByResource, so its recomputed status would
-            // otherwise read "unavailable". isSelected therefore wins: always show it as your hold
-            // (ink, the selection colour) and keep it clickable so you can release it. A seat someone
-            // else holds is keyed by its hold, so it flashes once (dt-ping) the moment it changes.
-            return (
-              <button
-                key={st === "held" && hold ? `${seat.id}-${hold.id}` : seat.id}
-                className={cn(
-                  "h-8 w-8 rounded-b-[6px] rounded-t-[11px] border text-[10px] font-medium tabular-nums transition-[background-color,border-color,color,transform] duration-150 active:scale-90",
-                  isSelected && "cursor-pointer border-transparent bg-dt-ink text-dt-on-ink shadow-[0_0_0_3px_var(--dt-accent-soft)]",
-                  !isSelected &&
-                    st === "unavailable" &&
-                    "cursor-not-allowed border-dashed border-dt-line bg-transparent text-dt-ink-3/40",
-                  !isSelected &&
-                    st === "available" &&
-                    "cursor-pointer border-dt-line-strong bg-dt-surface text-dt-ink-2 hover:border-dt-ink hover:text-dt-ink",
-                  !isSelected &&
-                    st === "held" &&
-                    "dt-ping cursor-pointer border-dt-held bg-dt-held-soft text-dt-held-ink",
-                  !isSelected &&
-                    st === "booked" &&
-                    "cursor-pointer border-transparent bg-dt-taken text-dt-ink-3/60 line-through decoration-dt-ink-3/40",
-                  ci === aisleAfter && "mr-4"
-                )}
-                disabled={!isSelected && st === "unavailable"}
-                onClick={() => {
-                  if (isSelected) {
-                    onToggle(seat.id);
-                  } else if (st === "booked" && booking) {
-                    onBookingClick(booking);
-                  } else if (st === "held" && hold && onHoldClick) {
-                    onHoldClick(hold);
-                  } else if (st === "available") {
-                    onToggle(seat.id);
-                  }
-                }}
-                title={
-                  isSelected
-                    ? `${seat.name}, holding`
-                    : st === "booked"
-                      ? `${seat.name}, ${booking?.label || "booked"}`
-                      : st === "held"
-                        ? `${seat.name}, on hold`
-                        : st === "available"
-                          ? `${seat.name}, free`
-                          : `${seat.name}, not available`
-                }
-              >
-                {seat.name}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-    </div>
+    <span
+      aria-hidden
+      className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-1 hidden w-max -translate-x-1/2 rounded-md bg-dt-ink px-2 py-1 font-sans text-[12px] font-medium leading-4 tracking-normal text-dt-on-ink shadow-dt-float ring-1 ring-white/25 group-hover:block group-focus-visible:block"
+    >
+      {children}
+    </span>
   );
 }
 
-function Legend({ swatch, label }: { swatch: string; label: string }) {
+interface SectionGridProps {
+  section: SeatSection;
+  grid: Grid;
+  reads: SeatReads;
+  slot: AvailabilitySlot;
+  selectedIds: Set<string>;
+  onToggle: (seatId: string) => void;
+  onBookingClick: (booking: Booking) => void;
+  onHoldClick?: (hold: Hold) => void;
+  curved: boolean;
+  changes?: LiveChanges;
+  isNamed: boolean;
+  myBookings?: ReadonlySet<string>;
+}
+
+function SectionGrid({ section, grid, reads, slot, selectedIds, onToggle, onBookingClick, onHoldClick, curved, changes, isNamed, myBookings }: SectionGridProps) {
+  const aisleAfter = getAisleAfter(grid.columns);
+  const lookOf = (seatId: string): Look => {
+    if (selectedIds.has(seatId)) return "mine";
+    const booking = bookingAt(reads, seatId, slot);
+    return booking && myBookings?.has(booking.id) ? "bought" : seatStatusAt(reads, seatId, slot);
+  };
+  const looks = section.seats.map((s) => lookOf(s.id));
+  const free = looks.filter((l) => l === "available" || l === "mine").length;
+  const booked = looks.filter((l) => l === "booked" || l === "bought").length;
+  const turning = [...(changes?.by.keys() ?? [])];
+  /** From -1 at the left end of a row to 1 at the right end. */
+  const across = (column: number) => (curved && grid.columns.length > 1 ? (column / (grid.columns.length - 1)) * 2 - 1 : 0);
+  /** Rows of a cinema curve up towards the screen at both ends. */
+  const lift = (x: number): CSSProperties | undefined => (curved ? { translate: `0 calc(var(--rise) * ${-(x * x)})` } : undefined);
+  const cell = curved ? "h-11 w-9 sm:h-12 sm:w-14" : "h-11 w-9 sm:h-10 sm:w-10";
+  const rowLabel = "w-3 text-center font-mono text-[11px] text-dt-ink-3 sm:w-5";
+
   return (
-    <div className="flex items-center gap-1.5">
-      <div className={cn("h-3.5 w-3.5 rounded-b-[3px] rounded-t-[5px] border", swatch)} />
-      <span>{label}</span>
+    <div className="flex flex-col items-center">
+      {/* A curved room needs the space: the ends of its front row rise into it. */}
+      <div className={cn("flex items-center justify-center gap-3 text-[13px] tabular-nums text-dt-ink-2", curved ? "mb-5 sm:mb-7" : "mb-3")}>
+        <h3 className={cn("font-mono text-[11px] uppercase tracking-[0.06em]", !isNamed && "sr-only")}>{section.name}</h3>
+        {section.price !== null && <span className="font-semibold text-dt-ink">{formatPrice(section.price)}</span>}
+        <span className="flex items-center gap-1.5" title={`${free} seats free, ${booked} booked`}>
+          {/* The seat beside the number recedes like a taken one when there is none left. */}
+          <span aria-hidden className={cn("size-3.5 rounded-b-[2px] rounded-t-[5px]", free > 0 ? "border-2 border-dt-accent bg-dt-accent-soft" : "bg-dt-ink/[0.12]")} />
+          <span aria-hidden>{free}</span>
+          <span className="sr-only">
+            {free} seats free, {booked} booked
+          </span>
+        </span>
+      </div>
+
+      {!curved && (
+        <div className="flex items-center">
+          <div className={rowLabel} />
+          {grid.columns.map((col, ci) => (
+            <div key={col} className={cn("text-center font-mono text-[11px] text-dt-ink-3", "w-9 sm:w-10", ci === aisleAfter && "mr-3 sm:mr-4")}>
+              {col}
+            </div>
+          ))}
+          <div className={rowLabel} />
+        </div>
+      )}
+
+      {grid.rows.map((row, ri) => (
+        <div key={ri} className={cn("flex items-center", curved && "dt-rise")} style={curved ? { animationDelay: `${ri * 60}ms` } : undefined}>
+          <div className={rowLabel} style={lift(across(0))}>
+            {grid.rowLabels[ri]}
+          </div>
+          {row.map((seat, ci) => {
+            const gap = ci === aisleAfter && "mr-3 sm:mr-4";
+            if (!seat) return <div key={`empty-${ri}-${ci}`} className={cn(cell, gap)} />;
+
+            const look = lookOf(seat.id);
+            const booking = bookingAt(reads, seat.id, slot);
+            const hold = look === "held" ? holdAt(reads, seat.id, slot) : undefined;
+            const changedBy = changes?.by.get(seat.id) ?? 0;
+            const x = across(ci);
+            const sentence = `Row ${grid.rowLabels[ri]}, seat ${grid.columns[ci]}. ${SAYS[look]}.`;
+
+            return (
+              <button
+                key={seat.id}
+                type="button"
+                aria-label={sentence}
+                aria-pressed={look === "mine"}
+                disabled={look === "unavailable"}
+                style={lift(x)}
+                className={cn(
+                  "group relative flex items-center justify-center outline-none",
+                  cell,
+                  gap,
+                  look === "unavailable" ? "cursor-not-allowed" : "cursor-pointer"
+                )}
+                onClick={() => {
+                  if (look === "mine" || look === "available") onToggle(seat.id);
+                  else if (booking) onBookingClick(booking);
+                  else if (hold) onHoldClick?.(hold);
+                }}
+              >
+                {/* Keyed by the change, so that it swings round once for each one. */}
+                <span
+                  key={changedBy === 0 ? "still" : changes?.id}
+                  style={{ rotate: `${-x * 7}deg`, animationDelay: changedBy === 0 ? undefined : `${turning.indexOf(seat.id) * 70}ms` }}
+                  className={cn(
+                    "relative flex items-center justify-center font-mono text-[11px] font-semibold tabular-nums transition-[background-color,color,box-shadow,scale] duration-150 group-active:scale-90 group-focus-visible:outline-2 group-focus-visible:outline-offset-4 group-focus-visible:outline-dt-ink",
+                    curved ? "size-8 sm:h-10 sm:w-11" : "size-8",
+                    SEAT_SHAPE,
+                    SEAT_LOOK[look],
+                    changedBy !== 0 && "dt-turn"
+                  )}
+                >
+                  {look === "held" && <Clock aria-hidden className="size-4" strokeWidth={2.75} />}
+                  {look === "mine" && seat.name}
+                  {look === "bought" && <Check aria-hidden className="size-4" strokeWidth={3} />}
+                  {/* A seat somebody else starts to hold rings once, as does one that was just taken or given back. */}
+                  <Ping key={hold?.id ?? (changedBy === 0 ? "still" : changes?.id)} changedBy={look === "held" ? -1 : changedBy} />
+                </span>
+                <Tip>{sentence}</Tip>
+              </button>
+            );
+          })}
+          <div aria-hidden className={rowLabel} style={lift(across(grid.columns.length - 1))}>
+            {grid.rowLabels[ri]}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -264,71 +299,44 @@ export function SeatMap({
   onToggle,
   onBookingClick,
   onHoldClick,
+  curved = false,
+  changes,
+  title,
+  myBookings,
 }: SeatMapProps) {
   const grids = useMemo(
     () => sections.map((s) => buildGrid(s.seats)),
     [sections]
   );
-
-  const seatStatus = useMemo(() => {
-    const now = Date.now();
-    const status = new Map<string, SeatStatus>();
-    for (const section of sections) {
-      for (const seat of section.seats) {
-        const avail = availabilityByResource.get(seat.id) ?? [];
-        const bks = bookingsByResource.get(seat.id) ?? [];
-
-        const hasBooking = bks.some((b) => b.start < slotEnd && b.end > slotStart);
-        if (hasBooking) {
-          status.set(seat.id, "booked");
-          continue;
-        }
-
-        const holds = holdsByResource?.get(seat.id) ?? [];
-        const hasHold = holds.some((h) => h.start < slotEnd && h.end > slotStart && h.expiresAt > now);
-        if (hasHold) {
-          status.set(seat.id, "held");
-          continue;
-        }
-
-        const isAvailable = avail.some((a) => a.start <= slotStart && a.end >= slotEnd);
-        status.set(seat.id, isAvailable ? "available" : "unavailable");
-      }
-    }
-    return status;
-  }, [sections, availabilityByResource, bookingsByResource, holdsByResource, slotStart, slotEnd]);
+  const reads: SeatReads = { availability: availabilityByResource, bookings: bookingsByResource, holds: holdsByResource };
 
   return (
-    <div className="flex flex-col items-center gap-6">
+    <div className="flex flex-col items-center">
       {/* On phones the fixed-size grid is uniformly scaled down to fit the width (all seats keep the
           same shape); desktop is wide enough that the scale is 1, a no-op. */}
       <FitToWidth>
-        <div className="flex flex-col items-center gap-6">
+        {/* Room above for the ends of curved rows, and for the sentence over the top row. Keyed by the show,
+            so that the rows of another one rise in. */}
+        <div key={`${sections[0]?.id} ${slotStart}`} className={cn("flex flex-col items-center gap-6 px-1 pb-1 pt-2", curved && "[--rise:10px] sm:[--rise:22px]")}>
           {sections.map((section, i) => (
             <SectionGrid
               key={section.id}
               section={section}
               grid={grids[i]}
-              seatStatus={seatStatus}
+              reads={reads}
+              slot={{ start: slotStart, end: slotEnd }}
               selectedIds={selectedIds}
-              bookingsByResource={bookingsByResource}
-              holdsByResource={holdsByResource}
-              slotStart={slotStart}
-              slotEnd={slotEnd}
               onToggle={onToggle}
               onBookingClick={onBookingClick}
               onHoldClick={onHoldClick}
+              curved={curved}
+              changes={changes}
+              isNamed={section.name !== title}
+              myBookings={myBookings}
             />
           ))}
         </div>
       </FitToWidth>
-
-      <div className="mt-1 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs text-dt-ink-3">
-        <Legend swatch="border-dt-line-strong bg-dt-surface" label="Free" />
-        <Legend swatch="border-transparent bg-dt-ink" label="Yours" />
-        <Legend swatch="border-dt-held bg-dt-held-soft" label="Someone is choosing" />
-        <Legend swatch="border-transparent bg-dt-taken" label="Taken" />
-      </div>
     </div>
   );
 }

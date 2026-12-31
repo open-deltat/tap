@@ -8,12 +8,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { DeltaT } from "@open-deltat/client";
 import { FLIGHTS } from "../src/examples/airline/structure";
 import { SCREENS } from "../src/examples/cinema/structure";
 import { COURSES } from "../src/examples/gym/structure";
 import { ROOM_TYPES } from "../src/examples/hotel/structure";
 import { FRIENDS } from "../src/examples/meet/structure";
 import { FLOORS } from "../src/examples/parking/structure";
+import { seatingsOf } from "../src/examples/restaurant/seatings";
 import { BAR, SECTIONS as ROOMS } from "../src/examples/restaurant/structure";
 import { TIERS } from "../src/examples/stadium/structure";
 import { SECTIONS } from "../src/examples/theater/structure";
@@ -61,7 +63,31 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
     expect(tables.filter((t) => t.maxGuests >= 8).map((t) => t.name)).toEqual(["D6", "VIP1", "VIP2"]);
     expect(bar?.capacity).toBe(BAR.capacity);
     expect(service.hours.length).toBeGreaterThan(0);
-    expect(tables.some((t) => service.tables[t.id].length > 0)).toBe(true);
+    expect(tables.some((t) => service.tables[t.id].free.length > 0)).toBe(true);
+  });
+
+  test("whatever the restaurant shows as free can be booked, all of it at once, and nothing else can", async () => {
+    const { tables, bar, service } = views.restaurant;
+    if (!bar) throw new Error("the restaurant has no bar");
+    const dt = new DeltaT({
+      host: process.env.DELTAT_INTEGRATION_HOST ?? "127.0.0.1",
+      port: Number(PORT_ENV),
+      database: tenant,
+      password: process.env.DELTAT_INTEGRATION_PASSWORD ?? "deltat",
+    });
+    // The later days are made the same way as the first two.
+    const seatings = seatingsOf(service.hours.slice(0, 2), tables, bar, service);
+    expect(seatings.some((s) => s.free.length < tables.length)).toBe(true);
+    for (const { start, end, free, stools } of seatings) {
+      const places = [...free.map((t) => t.id), ...Array.from({ length: stools }, () => bar.id)];
+      const booked = places.length > 0 ? await dt.bookings.create(places.map((resourceId) => ({ resourceId, start, end }))) : [];
+      expect(booked).toHaveLength(places.length);
+      // Now everything is taken, so nothing was left out either.
+      const more = await Promise.allSettled([bar, ...tables].map((place) => dt.bookings.create([{ resourceId: place.id, start, end }])));
+      expect(more.filter((m) => m.status === "fulfilled")).toEqual([]);
+      await Promise.all(booked.map((b) => dt.bookings.cancel(b.id)));
+    }
+    await dt.close();
   });
 
   test("every seat has its price", () => {

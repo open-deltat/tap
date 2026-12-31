@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { isExampleEnabled } from "@open-deltat/examples/config";
+import { readAsked, withAsked, type SearchParams } from "@open-deltat/examples/lib/asked";
 import { EmbedSnippet } from "@/components/embed-snippet";
+import { ExampleFrame } from "@/components/example-frame";
 import { JsonLd } from "@/components/json-ld";
 import { pageMetadata, webPageLd, breadcrumbLd } from "@/lib/seo";
 
@@ -20,7 +22,7 @@ const SEO = {
 
 export const metadata = pageMetadata({ ...SEO, ogType: "article" });
 
-export default function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   if (!isExampleEnabled("gym")) notFound();
 
   return (
@@ -46,7 +48,7 @@ export default function Page() {
 
       {/* The real widget in a real iframe. No frame of its own: the widget already brings its card,
           so it sits on the page exactly like every other example. */}
-      <iframe src="/embed/gym" width="100%" height={EMBED_HEIGHT} style={{ border: 0 }} loading="lazy" title="Class schedule" className="block" />
+      <ExampleFrame src={`/embed/gym${withAsked("", readAsked(await searchParams))}`} height={EMBED_HEIGHT} title="Class schedule" />
 
       <div className="mx-auto max-w-3xl px-4 pb-14 sm:px-6">
         <EmbedSnippet example="gym" height={EMBED_HEIGHT} />

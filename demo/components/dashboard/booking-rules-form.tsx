@@ -9,14 +9,15 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { MAX_QUESTIONS, MAX_QUESTION_LENGTH, type FieldErrors, type QuestionKind } from "@open-deltat/examples/lib/booking-questions";
 import { CEILINGS, DEFAULT_RULES, changeRules, personLimit } from "@open-deltat/examples/lib/booking-rules";
-import { isListed } from "@open-deltat/examples/lib/place-times";
+import { mostTogetherAt } from "@open-deltat/examples/lib/floor-plan";
+import { isListed, isPlace } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Field, TextArea, type Described } from "@/components/form-fields";
 import { Select } from "@/components/search/fields";
 import { cn } from "@/lib/utils";
 import { changeOf, draftOf, moreRules, newQuestion, NOTICE_UNITS, shownFromStart, type Limit, type MoreRule, type NoticeUnit, type QuestionDraft, type RulesDraft } from "./rules-draft";
 
-// Everything an owner decides about how people book, in one place: the six rules most owners look at,
+// Everything an owner decides about how people book, in one place: the rules most owners look at,
 // and the rest behind "more" until it is set. Checked with the server's own schema, first on saving and
 // then with every key.
 
@@ -35,7 +36,6 @@ const MORE_IN_WORDS = [
   ["requireLoginToBook", "sign-in"],
   ["bookingsPerDay", "limits"],
   ["bookingsPerWeek", "limits"],
-  ["mostTogether", "limits"],
 ] as const satisfies readonly (readonly [MoreRule, string])[];
 
 const NOT_REACHED = { ok: false, error: "We could not reach the server. Try again." } as const;
@@ -46,6 +46,8 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
   const [tried, setTried] = useState(false);
   /** Only ever more: a limit somebody empties stays where it is until the page is loaded again. */
   const [shown, setShown] = useState(() => shownFromStart(record));
+  /** Of its own, because whoever types a 10 has typed a 1 first. */
+  const [isSeveral, setIsSeveral] = useState(() => isPlace(record) && mostTogetherAt(record) > 1);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const router = useRouter();
@@ -90,6 +92,7 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
       }
       // As the server has it: a new question has its id now.
       setDraft(draftOf(saved.value));
+      setIsSeveral(isPlace(saved.value) && mostTogetherAt(saved.value) > 1);
       setTried(false);
       toast.success("Saved. Bookings already made stay as they are.");
       router.refresh();
@@ -212,7 +215,31 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
         <QuestionsEditor questions={draft.questions} errors={errors} onChange={(questions) => set({ questions })} />
       </Group>
 
-      {shown.length > 0 ? (
+      {isPlace(record) ? (
+        <Group legend="In one booking">
+          <label className="flex min-h-11 cursor-pointer items-start gap-3 py-2 sm:min-h-0 sm:py-1">
+            <input
+              type="checkbox"
+              checked={isSeveral}
+              onChange={(e) => {
+                setIsSeveral(e.target.checked);
+                // Empty is what the site takes: one person or room, and several tables or seats.
+                set({ mostTogether: e.target.checked ? (isListed(record) ? "2" : "") : isListed(record) ? "" : "1" });
+              }}
+              className="accent-primary mt-0.5 size-4 shrink-0"
+            />
+            <span className="text-sm font-medium">{isListed(record) ? "People can book several people or rooms together" : "People can book several tables or seats together"}</span>
+          </label>
+          {isSeveral
+            ? limit("mostTogether", "At most", {
+                empty: String(mostTogetherAt({ rules: DEFAULT_RULES, floor: record.floor })),
+                className: "w-24 pl-7 sm:w-40",
+              })
+            : null}
+        </Group>
+      ) : null}
+
+      {shown.some((name) => name !== "mostTogether") ? (
         <div ref={more} tabIndex={-1} className="flex flex-col gap-8 outline-none">
           {shown.includes("mode") ? (
             <Group legend="When somebody picks a time">
@@ -250,18 +277,11 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
               </label>
             </Group>
           ) : null}
-          {shown.some((name) => name !== "mode" && name !== "requireLoginToBook") ? (
+          {shown.includes("bookingsPerDay") || shown.includes("bookingsPerWeek") ? (
             <Group legend="At most">
               <div className="grid gap-4 sm:grid-cols-2">
                 {limit("bookingsPerDay", "Bookings on one day")}
                 {limit("bookingsPerWeek", "Bookings in one week")}
-                {isListed(record)
-                  ? limit("mostTogether", "People or rooms one person can have at the same time", { note: "Left empty: one.", empty: "One", className: "sm:col-span-2" })
-                  : limit("mostTogether", "Tables or seats one person can have at the same time", {
-                      note: "Left empty: a quarter of the plan, at least 2 and at most 10.",
-                      empty: "A quarter of the plan",
-                      className: "sm:col-span-2",
-                    })}
               </div>
             </Group>
           ) : null}

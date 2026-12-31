@@ -50,7 +50,7 @@ describe('what stands behind "more"', () => {
 
   test("all of it on a new calendar, and only what the calendar can have", () => {
     expect(shownFromStart(NEW)).toEqual([]);
-    expect(shownFromStart({ ...NEW, floor: PLAN })).toEqual([]);
+    expect(shownFromStart({ ...NEW, floor: PLAN })).toEqual(["mostTogether"]);
     expect(moreRules(false)).toEqual(["mode", "requireLoginToBook", "bookingsPerDay", "bookingsPerWeek"]);
     expect(moreRules(true)).toEqual(["requireLoginToBook", "bookingsPerDay", "bookingsPerWeek", "mostTogether"]);
   });
@@ -61,7 +61,6 @@ describe('what stands behind "more"', () => {
     for (const name of ["bookingsPerDay", "bookingsPerWeek"] as const) {
       expect(shownFromStart({ ...NEW, rules: { ...DEFAULT_RULES, [name]: 3 } })).toEqual([name]);
     }
-    expect(shownFromStart({ ...NEW, floor: PLAN, rules: { ...DEFAULT_RULES, mostTogether: 1 } })).toEqual(["mostTogether"]);
   });
 
   test("nothing is, once a rule could not be read, because the owner has to check all of them", () => {

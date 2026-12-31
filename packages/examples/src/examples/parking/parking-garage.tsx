@@ -13,16 +13,17 @@ import { toLocalDateString, formatTime } from "@open-deltat/shared/time";
 import { formatError } from "../../lib/format-error";
 
 import { bookSlot } from "../../actions/bookings";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useView } from "../../hooks/use-view";
 import { readSpots, type ParkingView } from "./read";
 
-function nowTime(): string {
-  const now = new Date();
-  const totalMin = now.getHours() * 60 + Math.ceil(now.getMinutes() / 15) * 15;
-  const h = Math.floor(totalMin / 60) % 24;
-  const m = totalMin % 60;
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-}
+const USUAL_MINUTES = 120;
+
+const QUARTER_MS = 15 * 60_000;
+
+/** As the time field writes it. */
+const clock = (at: Date) => [at.getHours(), at.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+const nextQuarter = () => new Date(Math.ceil(Date.now() / QUARTER_MS) * QUARTER_MS);
 
 export function ParkingGarage({ first }: { first: ParkingView }) {
   const [{ floors, open, bookings }, refresh] = useView(first, async (now) => ({
@@ -31,11 +32,16 @@ export function ParkingGarage({ first }: { first: ParkingView }) {
   }));
   const [isPending, startTransition] = useTransition();
 
+  const asked = useAsked();
   const [date] = useState(toLocalDateString(new Date()));
-  const [startTime, setStartTime] = useState(nowTime());
-  const [duration, setDuration] = useState(120);
+  const [arrival, setArrival] = useState(() => {
+    const at = asked.at === null ? null : new Date(asked.at);
+    return at && toLocalDateString(at) === date ? { time: clock(at), isPicked: true } : { time: clock(nextQuarter()), isPicked: false };
+  });
+  const startTime = arrival.time;
+  const [duration, setDuration] = useState(DURATIONS.find((d) => d.minutes === asked.minutes)?.minutes ?? USUAL_MINUTES);
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState(asked.on);
   const [result, setResult] = useState<BookingResult | null>(null);
 
   const [hour, minute] = startTime.split(":").map(Number);
@@ -63,6 +69,8 @@ export function ParkingGarage({ first }: { first: ParkingView }) {
   const zoneTiles = grouped.flatMap((f) => f.zones);
 
   const selected = zoneTiles.find((z) => z.id === selectedId) ?? null;
+  // A zone has room for hundreds and nothing is held here yet, so the link may name it.
+  useAddress({ at: arrival.isPicked && startTime !== "" ? start : null, minutes: duration === USUAL_MINUTES ? null : duration, on: selected?.id ?? null });
   const totalCapacity = zoneTiles.reduce((n, z) => n + z.capacity, 0);
   const totalRemaining = zoneTiles.reduce((n, z) => n + z.remaining, 0);
   const durLabel = DURATIONS.find((d) => d.minutes === duration)?.label ?? `${duration}m`;
@@ -91,7 +99,7 @@ export function ParkingGarage({ first }: { first: ParkingView }) {
   const ribbon = (
     <ParkingControls
       startTime={startTime}
-      onStartTimeChange={(time) => changeWindow(() => setStartTime(time))}
+      onStartTimeChange={(time) => changeWindow(() => setArrival({ time, isPicked: true }))}
       duration={duration}
       onDurationChange={(minutes) => changeWindow(() => setDuration(minutes))}
       summary={`${totalRemaining.toLocaleString()} of ${totalCapacity.toLocaleString()} spots free for ${formatTime(start)} – ${formatTime(end)} across ${zoneTiles.length} zones`}

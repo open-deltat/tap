@@ -10,7 +10,6 @@ import { PILL_ACTIVE } from "../../lib/accent";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 import { NextAvailability } from "../../components/next-availability";
 import { formatTime, dayBounds } from "@open-deltat/shared/time";
-import { askedOrFirst } from "../../lib/asked-time";
 import { formatError } from "../../lib/format-error";
 import { within } from "../../lib/today";
 import type { AvailabilitySlot } from "../../lib/schemas";
@@ -20,10 +19,12 @@ import { DAYS_SHOWN, NAME, SLOT_MINUTES } from "./structure";
 import { getAvailability } from "../../actions/availability";
 import { bookSlot } from "../../actions/bookings";
 import { Connected, type FirstView } from "../../components/connected";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 
 const SLOT_MS = SLOT_MINUTES * 60_000;
+const NOON_MS = 12 * 3_600_000;
 const midnight = (d: Date) => {
   const x = new Date(d);
   x.setHours(0, 0, 0, 0);
@@ -39,17 +40,17 @@ export default function AvailabilityExample({ first }: { first: FirstView<Appoin
 }
 
 function Appointments({ first }: { first: AppointmentsView }) {
-  const { asked } = first;
+  const asked = useAsked();
   const [{ id: resourceId, open }, refresh] = useView(first, async (now) => ({
     ...now,
     open: await getAvailability(now.id, now.span.start, now.span.end),
   }));
   // Today, unless a link asked for another day. If it has nothing open, the slot panel shows an
   // explicit "next opening" action rather than silently moving the date.
-  const [date, setDate] = useState<Date>(() => new Date(midnight(new Date(asked?.at ?? Date.now()))));
+  const [date, setDate] = useState<Date>(() => new Date(midnight(new Date(Math.max(asked.at ?? 0, Date.now())))));
   // Controlled calendar month, so jumping to a future opening also moves the visible month.
   const [month, setMonth] = useState<Date>(date);
-  const [pickedStart, setPickedStart] = useState<number | null>(null);
+  const [pickedStart, setPickedStart] = useState(asked.at);
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<BookingResult | null>(null);
 
@@ -74,7 +75,10 @@ function Appointments({ first }: { first: AppointmentsView }) {
   const { dayStart, dayEnd } = dayBounds(date);
   const slots = useMemo(() => within(open, { start: dayStart, end: dayEnd }).flatMap(appointmentsIn), [open, dayStart, dayEnd]);
   // Without a pick the first slot, so the day never reads as empty.
-  const selected = slots.find((s) => s.start === pickedStart) ?? askedOrFirst(slots, asked);
+  const selected = slots.find((s) => s.start === pickedStart) ?? slots[0] ?? null;
+  // A day without an open time is named by its noon, which is the same day in most time zones.
+  const isPicked = selected?.start === pickedStart || dayStart !== windowStartMs;
+  useAddress({ at: isPicked ? (selected?.start ?? dayStart + NOON_MS) : null });
 
   useWebSocket({ type: "subscribe", resourceId, onChange: () => void refresh() });
 

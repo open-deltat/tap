@@ -5,12 +5,22 @@ import { daily } from "../../actions/schedule-window";
 
 export const NAME = "Bella Cucina";
 
-/** Open 11:00 to 22:00 every day. */
-export const SERVICE_HOURS = daily([{ h: 11, m: 0, dur: 660 }]);
+/** Every day, in hours. */
+export const OPENS = 11;
+export const CLOSES = 22;
+export const SERVICE_HOURS = daily([{ h: OPENS, m: 0, dur: (CLOSES - OPENS) * 60 }]);
 
 /** One seating, and the time to reset a table after it. */
 export const SEATING_MINUTES = 90;
 export const TURNOVER_MINUTES = 30;
+/** How often a seating can begin. */
+export const STEP_MINUTES = 30;
+
+/** How many tables one party can book together, which the owner decides. With 1, a party gets one table. */
+export const TABLES_TOGETHER = 12;
+
+/** How many days have other guests (guests.ts), and can be picked. */
+export const GUEST_DAYS = 14;
 
 /** The dining table closed for tonight's service, to demo "block a table tonight". */
 export const BLOCKED_TABLE = "D1";
