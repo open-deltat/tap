@@ -2,22 +2,22 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
-import { FadingRow } from "../../components/fading-row";
+import { FadingRow } from "./fading-row";
 
 export interface Day {
   /** Midnight there. */
   readonly start: number;
   /** From 0 to 1. */
   readonly busy: number;
-  /** Whether as many guests as the visitor brings still fit in at some time. */
+  /** Whether the visitor can still have what they are after at some time of it. */
   readonly hasRoom: boolean;
 }
 
 /** The nights people go out. One tint holds the three together and apart from the week. */
 const WEEKEND: Record<number, string> = { 5: "rounded-l-xl bg-white/10", 6: "bg-white/10", 0: "rounded-r-xl bg-white/10" };
 
-/** The days that can be picked. Each fills up like a glass, as full as the restaurant is. */
-export function Days({ days, picked, guests, onPick }: { days: readonly Day[]; picked: number; guests: number; onPick: (start: number) => void }) {
+/** The days that can be picked. Each fills up like a glass, as full as that day is. `noRoom` says why one has faded. */
+export function Days({ days, picked, noRoom, onPick }: { days: readonly Day[]; picked: number; noRoom: string; onPick: (start: number) => void }) {
   const at = days.findIndex((d) => d.start === picked);
   const step = (by: -1 | 1) => {
     const day = days[at + by];
@@ -53,8 +53,8 @@ export function Days({ days, picked, guests, onPick }: { days: readonly Day[]; p
                 <button
                   type="button"
                   aria-pressed={isPicked}
-                  aria-label={`${name}, ${hasRoom ? `${percent} percent full` : `no room for ${guests}`}`}
-                  title={hasRoom ? `${percent}% full` : `No room for ${guests}`}
+                  aria-label={`${name}, ${hasRoom ? `${percent} percent full` : noRoom.toLowerCase()}`}
+                  title={hasRoom ? `${percent}% full` : noRoom}
                   onClick={() => onPick(start)}
                   className={cn(
                     "relative flex h-16 w-full flex-col items-center justify-center overflow-hidden rounded-lg outline-none transition-[background-color,opacity] duration-200 focus-visible:ring-2 focus-visible:ring-white",

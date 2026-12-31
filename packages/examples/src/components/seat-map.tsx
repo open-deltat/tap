@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, type CSSProperties } from "react";
-import { Check, User } from "lucide-react";
+import { Check, Clock } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { FitToWidth } from "./fit-to-width";
 import { Ping } from "./ping";
@@ -125,13 +125,13 @@ function formatPrice(price: number): string {
 /** "mine" is held for the visitor, "bought" is booked by them. */
 type Look = "mine" | "bought" | SeatStatus;
 
-/** Every state differs in fill and outline, not only in colour: outlined is free, solid is somebody's, faint is gone. */
+/** Told apart by shape as well as colour: outlined is free, dark is the visitor's, a clock is held, faint is gone. */
 const SEAT_LOOK: Record<Look, string> = {
   available: "border-2 border-dt-accent bg-dt-accent-soft text-dt-accent-ink group-hover:bg-dt-accent group-hover:text-dt-on-action",
   mine: "bg-dt-ink text-dt-on-ink shadow-[0_0_0_3px_var(--dt-accent)]",
   bought: "bg-dt-ink text-dt-on-ink",
-  held: "bg-dt-held text-dt-on-ink",
-  booked: "bg-dt-ink/[0.06] text-transparent group-hover:bg-dt-ink/20",
+  held: "border-2 border-dt-held bg-dt-held-soft text-dt-held-ink",
+  booked: "bg-dt-ink/25 opacity-35 group-hover:opacity-70",
   unavailable: "border border-dashed border-dt-line-strong text-transparent",
 };
 
@@ -269,7 +269,7 @@ function SectionGrid({ section, grid, reads, slot, selectedIds, onToggle, onBook
                     changedBy !== 0 && "dt-turn"
                   )}
                 >
-                  {look === "held" && <User aria-hidden className="size-4" strokeWidth={2.75} />}
+                  {look === "held" && <Clock aria-hidden className="size-4" strokeWidth={2.75} />}
                   {look === "mine" && seat.name}
                   {look === "bought" && <Check aria-hidden className="size-4" strokeWidth={3} />}
                   {/* A seat somebody else starts to hold rings once, as does one that was just taken or given back. */}

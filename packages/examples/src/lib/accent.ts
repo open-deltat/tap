@@ -6,8 +6,8 @@
 export const ACCENT_CTA =
   "rounded-full bg-dt-action text-dt-on-action shadow-none hover:bg-dt-action/90 active:scale-[0.97] transition-[transform,background-color,opacity] duration-150 disabled:opacity-40";
 
-/** The dark band at the top of a page with something live in it (docs/look.md). The page cuts its slant. */
-export const BAND = "bg-[linear-gradient(115deg,#0a2540_25%,#0b4556_62%,#065f46)]";
+/** The dark band at the top of a page with something live in it (docs/look.md), with its slanted foot. */
+export const BAND = "bg-[#0a2540] bg-[url(/band.webp)] bg-cover bg-center [clip-path:polygon(0_0,100%_0,100%_82%,0_100%)]";
 
 /** A rounded-full selector pill (ribbon chips, duration/party toggles, slot chips). */
 export const PILL_BASE =

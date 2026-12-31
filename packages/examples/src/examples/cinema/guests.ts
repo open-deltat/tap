@@ -3,13 +3,12 @@ import { addLocalDays, baseMs, toDateStr } from "../../actions/seed-helpers";
 import { scheduleOccurrences } from "../../actions/schedule-window";
 import { dt } from "../../lib/deltat";
 import { demandAt, takenSeats } from "./audience";
-import { SEAT_NUMBERS, SEAT_ROWS, showtimes } from "./structure";
+import { GUEST_DAYS, SEAT_NUMBERS, SEAT_ROWS, showtimes } from "./structure";
 
 // Other guests, so that the cinema has a quiet afternoon and full evening shows. Their bookings are
 // ordinary ones. Only what a visitor books is cleared again (lib/session-bookings.ts).
 
 const RESERVED = "Reserved";
-const GUEST_DAYS = 7;
 
 export interface GuestScreen {
   readonly id: string;

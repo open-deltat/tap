@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { Minus, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { dayBounds, formatTime } from "@open-deltat/shared/time";
+import { formatTime } from "@open-deltat/shared/time";
+import { cn } from "@open-deltat/shared/utils";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
+import { Days } from "../../components/days";
 import { LiveLine } from "../../components/live-line";
 import { useHold, type LostHold } from "../../hooks/use-hold";
 import { useKept } from "../../hooks/use-kept";
@@ -13,8 +15,8 @@ import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 import { formatError } from "../../lib/format-error";
 import { newsOf } from "../../lib/live-news";
-import { within } from "../../lib/today";
-import { Days } from "./days";
+import { BAND } from "../../lib/accent";
+import { daysFrom, within } from "../../lib/today";
 import { Evening } from "./evening";
 import { Floor } from "./floor";
 import { readService, type RestaurantView } from "./read";
@@ -25,14 +27,6 @@ import { count, Ticket, TicketBar, type Choice } from "./ticket";
 /** What most people want. The page opens on the free time closest to it. */
 const DINNER = 19;
 const MINUTE_MS = 60_000;
-
-/** The visitor's midnights, the first of them before `at`. */
-const daysFrom = (at: number) =>
-  Array.from({ length: GUEST_DAYS }, (_, i) => {
-    const day = new Date(at);
-    day.setDate(day.getDate() + i);
-    return dayBounds(day);
-  });
 
 export function RestaurantReservation({ first }: { first: RestaurantView }) {
   const { asked, from } = first;
@@ -54,7 +48,7 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
     ),
   }));
   const { id: restaurantId, tables, bar, service } = view;
-  const [bounds] = useState(() => daysFrom(from));
+  const [bounds] = useState(() => daysFrom(from, GUEST_DAYS));
   const days = useMemo(
     () =>
       bounds.map(({ dayStart, dayEnd }) => {
@@ -172,7 +166,7 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
   return (
     <div className="relative h-full overflow-y-auto overflow-x-hidden bg-dt-canvas text-dt-ink">
       {/* The band ends behind the cards, on a slant. */}
-      <div aria-hidden className="absolute inset-x-0 top-0 h-[37rem] bg-[#0a2540] bg-[url(/band.webp)] bg-cover bg-center [clip-path:polygon(0_0,100%_0,100%_82%,0_100%)]" />
+      <div aria-hidden className={cn(BAND, "absolute inset-x-0 top-0 h-[37rem]")} />
       <div className="relative pb-36 lg:pb-10">
         <header className="dark mx-auto flex max-w-[76rem] flex-wrap items-end justify-between gap-x-8 gap-y-4 px-5 pb-5 pt-6 text-dt-ink sm:px-8 sm:pt-8">
           <div>
@@ -182,7 +176,7 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
           </div>
           <Guests guests={guests} most={most} onChange={setGuests} />
         </header>
-        <Days days={days} picked={dayStart} guests={guests} onPick={setPickedDay} />
+        <Days days={days} picked={dayStart} noRoom={`No room for ${guests}`} onPick={setPickedDay} />
         <div className="mt-2">
           {seatings.length > 0 ? (
             <Evening seatings={seatings} guests={guests} now={now} pickedStart={seating?.start ?? null} onPick={pickTime} />

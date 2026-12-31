@@ -3,18 +3,22 @@
 import { Loader2 } from "lucide-react";
 import { formatTime } from "@open-deltat/shared/time";
 import { cn } from "@open-deltat/shared/utils";
+import type { HeldFor } from "../hooks/use-hold";
 import { ACCENT_CTA } from "../lib/accent";
+import { HeldForYou } from "./held-for-you";
 import { Button } from "./ui/button";
 
 export interface TicketProps {
   slot: { start: number; end: number } | null;
   /** The names of the seats held for the visitor. */
   seats: readonly string[];
+  /** Null until Δt has confirmed a hold. */
+  held: HeldFor | null;
   total: number;
   /** Nothing is free at this time. */
   isFull: boolean;
-  /** Other times with a free seat. */
-  others: readonly number[];
+  /** The closest other times with a free seat, each with what it is called here. */
+  others: readonly { readonly start: number; readonly label: string }[];
   isPending: boolean;
   onPickTime: (start: number) => void;
   onBook: () => void;
@@ -58,9 +62,9 @@ function Full({ others, onPickTime }: Pick<TicketProps, "others" | "onPickTime">
     <>
       <p className="text-[15px] font-semibold">Full</p>
       <div className="mt-3 flex gap-2">
-        {others.slice(0, 2).map((start) => (
+        {others.map(({ start, label }) => (
           <Button key={start} onClick={() => onPickTime(start)} className={cn("h-11 flex-1 text-[15px] font-semibold tabular-nums", ACCENT_CTA)}>
-            {formatTime(start)}
+            {label}
           </Button>
         ))}
       </div>
@@ -68,48 +72,54 @@ function Full({ others, onPickTime }: Pick<TicketProps, "others" | "onPickTime">
   );
 }
 
-export function Ticket({ slot, seats, total, isFull, others, isPending, onPickTime, onBook, className }: TicketProps) {
+export function Ticket({ slot, seats, held, total, isFull, others, isPending, onPickTime, onBook, className }: TicketProps) {
   return (
-    <aside aria-label="Your ticket" className={cn("rounded-xl border border-dt-line bg-dt-surface p-5 shadow-dt-float", className)}>
-      {slot && (
-        <>
-          <p className="text-[14px] text-dt-ink-2">{new Date(slot.start).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p>
-          <p className="mt-1 flex items-baseline gap-2 tabular-nums">
-            <span className="text-[2.5rem] font-bold leading-none tracking-[-0.04em]">{formatTime(slot.start)}</span>
-            <span className="text-[15px] text-dt-ink-3">to {formatTime(slot.end)}</span>
-          </p>
-        </>
-      )}
-      <div className="mt-5 border-t border-dt-line pt-5">
-        {isFull && seats.length === 0 ? (
-          <Full others={others} onPickTime={onPickTime} />
-        ) : (
+    <aside aria-label="Your ticket" className={cn("overflow-hidden rounded-xl border border-dt-line-strong bg-dt-surface shadow-dt-float", className)}>
+      {seats.length > 0 && <HeldForYou held={held} className="px-5 py-3" />}
+      <div className="p-5">
+        {slot && (
           <>
-            <Held seats={seats} />
-            <Book seats={seats} total={total} isPending={isPending} onBook={onBook} className="mt-5 w-full" />
+            <p className="text-[14px] text-dt-ink-2">{new Date(slot.start).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</p>
+            <p className="mt-1 flex items-baseline gap-2 tabular-nums">
+              <span className="text-[2.5rem] font-bold leading-none tracking-[-0.04em]">{formatTime(slot.start)}</span>
+              <span className="text-[15px] text-dt-ink-3">to {formatTime(slot.end)}</span>
+            </p>
           </>
         )}
+        <div className="mt-5 border-t border-dt-line pt-5">
+          {isFull && seats.length === 0 ? (
+            <Full others={others} onPickTime={onPickTime} />
+          ) : (
+            <>
+              <Held seats={seats} />
+              <Book seats={seats} total={total} isPending={isPending} onBook={onBook} className="mt-5 w-full" />
+            </>
+          )}
+        </div>
       </div>
     </aside>
   );
 }
 
 /** The ticket on a phone, at the foot of the screen once there is something to do. */
-export function TicketBar({ slot, seats, total, isFull, others, isPending, onPickTime, onBook, className }: TicketProps) {
+export function TicketBar({ slot, seats, held, total, isFull, others, isPending, onPickTime, onBook, className }: TicketProps) {
   if (!slot || (seats.length === 0 && !isFull)) return null;
   return (
-    <div className={cn("dt-rise fixed inset-x-0 bottom-0 z-30 border-t border-dt-line bg-dt-raised px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 shadow-dt-float backdrop-blur-xl", className)}>
-      {seats.length === 0 ? (
-        <Full others={others} onPickTime={onPickTime} />
-      ) : (
-        <div className="flex items-center justify-between gap-4">
-          <p className="min-w-0 leading-tight">
-            <span className="block text-[17px] font-semibold tabular-nums">{formatTime(slot.start)}</span>
-            <span className="block truncate text-[13px] text-dt-ink-2">{seats.join(", ")}</span>
-          </p>
-          <Book seats={seats} total={total} isPending={isPending} onBook={onBook} className="shrink-0 px-6" />
-        </div>
-      )}
+    <div className={cn("dt-rise fixed inset-x-0 bottom-0 z-30 border-t border-dt-line-strong bg-dt-raised shadow-dt-float backdrop-blur-xl", className)}>
+      {seats.length > 0 && <HeldForYou held={held} className="px-5 py-2" />}
+      <div className="px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+        {seats.length === 0 ? (
+          <Full others={others} onPickTime={onPickTime} />
+        ) : (
+          <div className="flex items-center justify-between gap-4">
+            <p className="min-w-0 leading-tight">
+              <span className="block text-[17px] font-semibold tabular-nums">{formatTime(slot.start)}</span>
+              <span className="block truncate text-[13px] text-dt-ink-2">{seats.join(", ")}</span>
+            </p>
+            <Book seats={seats} total={total} isPending={isPending} onBook={onBook} className="shrink-0 px-6" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

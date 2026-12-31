@@ -103,7 +103,8 @@ export function useWebSocket(options: SubscribeOptions | null): StreamControl {
       connect();
     };
 
-    setStatus("connecting");
+    // Nothing is said about it: watching something else instead, as the visitor picks another screen,
+    // is not the page dropping out.
     connect();
     for (const sign of SIGNS_OF_LIFE) window.addEventListener(sign, onSeen, { passive: true });
     document.addEventListener("visibilitychange", onSeen);

@@ -6,17 +6,19 @@ import { bookingAt, buildGrid, SeatMap, seatStatusAt, type SeatReads } from "./s
 import { CancelBookingDialog } from "./booking-dialog";
 import type { StagePrimitive } from "./stage";
 import { BookingConfirmedModal, type BookingResult } from "./booking-confirmed-modal";
+import { Days } from "./days";
+import { FadingRow } from "./fading-row";
 import { LiveLine } from "./live-line";
 import { Screen } from "./screen";
 import { Shows, type Show } from "./shows";
 import { Ticket, TicketBar, type TicketProps } from "./seat-ticket";
 import type { AvailabilitySlot, Booking } from "../lib/schemas";
 import type { Hold } from "@open-deltat/client";
-import { dayBounds, formatTime } from "@open-deltat/shared/time";
+import { formatTime } from "@open-deltat/shared/time";
 import { cn } from "@open-deltat/shared/utils";
 import { BAND } from "../lib/accent";
 import { allSeatIds, type SeatSection } from "../lib/seat-sections";
-import { within } from "../lib/today";
+import { daysFrom } from "../lib/today";
 import { tellMyBookingsChanged } from "../lib/my-bookings-changed";
 import { newsOf } from "../lib/live-news";
 import { Connected, type FirstView } from "./connected";
@@ -34,6 +36,7 @@ import { formatError } from "../lib/format-error";
 const PRIMITIVE: StagePrimitive = { label: "Hold a seat, then book it", specId: "AVAIL-02" };
 /** A room of more seats than this is shown as a bar, not as a picture of itself. */
 const DRAWABLE_SEATS = 60;
+const MINUTE_MS = 60_000;
 
 interface SeatBookingProps {
   first: FirstView<SeatView>;
@@ -61,10 +64,16 @@ function withoutLetGo(seats: SeatStateMaps, letGo: ReadonlySet<string>) {
   return { availability, bookings: new Map(Object.entries(seats.bookings)), holds } satisfies SeatReads;
 }
 
+const dayName = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+
 function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: StagePrimitive; curved: boolean }) {
   const { venues, asked } = first;
   const [isPending, startTransition] = useTransition();
-  const [now] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   // The one picked. Until its seats are here, the page keeps showing the venue before it.
   const [pickedId, setPickedId] = useState(first.venue.id);
@@ -78,10 +87,7 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
     if (pickedId !== venueId) void refresh();
   }, [pickedId, venueId, refresh]);
 
-  const [day] = useState(() => dayBounds(new Date(asked?.at ?? Date.now())));
-  const venueSlots = useMemo(() => within(shown.showtimes, { start: day.dayStart, end: day.dayEnd }), [shown.showtimes, day]);
-
-  const { selectedSeats, toggleSeat, clearSelection } = useSeatHolds();
+  const { selectedSeats, held, toggleSeat, clearSelection } = useSeatHolds(onOver);
   useEffect(() => clearSelection(), [venueId, clearSelection]);
   const [letGo, setLetGo] = useState<ReadonlySet<string>>(new Set());
   const reads = useMemo(() => withoutLetGo(shown.seats, letGo), [shown.seats, letGo]);
@@ -91,13 +97,29 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
 
   const seatIds = allSeatIds(sections);
   const freeIds = (slot: AvailabilitySlot) => seatIds.filter((id) => seatStatusAt(seen, id, slot) === "available");
+  const isBookable = (slot: AvailabilitySlot) => slot.start > now && freeIds(slot).length > 0;
 
+  const [bounds] = useState(() => daysFrom(first.from, first.days));
+  const days = bounds.map(({ dayStart, dayEnd }) => {
+    // A show belongs to the day it begins on. Cutting it at midnight would make a second one of it.
+    const slots = shown.showtimes.filter((s) => s.start >= dayStart && s.start < dayEnd);
+    const free = slots.reduce((sum, s) => sum + freeIds(s).length, 0);
+    const places = slots.length * seatIds.length;
+    return { start: dayStart, slots, busy: places === 0 ? 0 : 1 - free / places, hasRoom: slots.some(isBookable) };
+  });
+
+  // The day and, counted from its midnight, the time: so that another day keeps the time.
+  const [picked, setPicked] = useState(() => {
+    const askedDay = days.find((d) => d.slots.some((s) => s.start === asked?.at));
+    const day = askedDay ?? days.find((d) => d.hasRoom) ?? days[0];
+    return { day: day.start, time: askedDay && asked ? asked.at - askedDay.start : null };
+  });
+  const day = days.find((d) => d.start === picked.day) ?? days[0];
+  const wanted = picked.time === null ? null : (day.slots.find((s) => s.start - day.start === picked.time && s.start > now) ?? null);
   // Whoever has not picked a time sees the next show with a free seat. It stays while it has one.
-  const [pickedStart, setPickedStart] = useState<number | null>(null);
-  const suggested = venueSlots.find((s) => s.start > now && freeIds(s).length > 0) ?? venueSlots[0] ?? null;
-  const keptStart = useKept(venueId, suggested?.start ?? null, (start) => venueSlots.some((s) => s.start === start && freeIds(s).length > 0));
-  const slotAt = (start: number | null | undefined) => venueSlots.find((s) => s.start === start);
-  const selectedSlot = slotAt(pickedStart) ?? slotAt(asked?.at) ?? slotAt(keptStart) ?? venueSlots[0] ?? null;
+  const suggested = day.slots.find(isBookable) ?? day.slots.find((s) => s.start > now) ?? day.slots[0] ?? null;
+  const keptStart = useKept(`${venueId} ${day.start}`, suggested?.start ?? null, (start) => day.slots.some((s) => s.start === start && isBookable(s)));
+  const selectedSlot = wanted ?? day.slots.find((s) => s.start === keptStart) ?? suggested;
 
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
@@ -109,7 +131,7 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
     // stale state and momentarily re-show the just-booked seats as free.
     if (!isPending) void refresh();
   }, [refresh, isPending]);
-  const stream = useWebSocket({ type: "subscribe", resourceId: venueId, onChange: onWsEvent });
+  const { status } = useWebSocket({ type: "subscribe", resourceId: venueId, onChange: onWsEvent });
 
   // Somebody else booked or cancelled a seat of the show in view. Holds are not in here: they only ring.
   const soldAt = (seatId: string) => (selectedSlot ? bookingAt(reads, seatId, selectedSlot) : undefined);
@@ -119,16 +141,28 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
   const others = { id: changes.id, by: new Map([...changes.by].filter(([id, by]) => by > 0 || !myBookings.has(soldAt(id)?.id ?? ""))) };
   const news = newsOf(others.by, seatName);
 
+  function onOver(seatId: string) {
+    toast.error(`${seatName(seatId)} is no longer held for you. Pick it again if you still want it.`);
+    void refresh();
+  }
+
   function handleToggleSeat(seatId: string) {
-    if (!selectedSlot) return;
+    if (!selectedSlot || selectedSlot.start <= now) return;
     // Picking a seat picks its show too, so that the page does not move to another one.
-    setPickedStart(selectedSlot.start);
+    setPicked({ day: day.start, time: selectedSlot.start - day.start });
     if (selectedSeats.has(seatId)) setLetGo(new Set([...letGo, ...(shown.seats.holds[seatId] ?? []).map((h) => h.id)]));
     toggleSeat(seatId, selectedSlot);
   }
 
-  function pickTime(start: number) {
-    setPickedStart(start);
+  function pickShow(start: number) {
+    const its = days.find((d) => d.slots.some((s) => s.start === start));
+    if (!its) return;
+    setPicked({ day: its.start, time: start - its.start });
+    clearSelection();
+  }
+
+  function pickDay(start: number) {
+    setPicked(({ time }) => ({ day: start, time }));
     clearSelection();
   }
 
@@ -166,7 +200,7 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
         // Success → the shared modal: human receipt + the verbatim deltat rows.
         setBookingResult({
           title: `${seatList.length} seat${seatList.length > 1 ? "s" : ""} · ${venueName}`,
-          subtitle: `${formatTime(slotStart)} to ${formatTime(slotEnd)}`,
+          subtitle: `${dayName(slotStart)}, ${formatTime(slotStart)} to ${formatTime(slotEnd)}`,
           bookings: created,
           resources: bookedSeats,
         });
@@ -207,23 +241,41 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
   const rooms = useMemo(() => (curved && seatIds.length <= DRAWABLE_SEATS ? sections.flatMap((s) => buildGrid(s.seats).rows) : null), [curved, seatIds.length, sections]);
   /** The visitor's own seats count as free in the pictures of the shows: their own pick is no news. */
   const isOpen = (id: string, slot: AvailabilitySlot) => (slot.start === selectedSlot?.start && selectedSeats.has(id)) || seatStatusAt(seen, id, slot) === "available";
-  const shows: Show[] = venueSlots.map((slot) => ({
+  const shows: Show[] = day.slots.map((slot) => ({
     start: slot.start,
     free: seatIds.filter((id) => isOpen(id, slot)).length,
     total: seatIds.length,
+    isOver: slot.start <= now,
     room: rooms && rooms.map((row) => row.flatMap((seat) => (seat ? [isOpen(seat.id, slot)] : []))),
   }));
+
+  /** The two closest times with a free seat: of this day, or else of the other days. */
+  function instead(): TicketProps["others"] {
+    if (!selectedSlot) return [];
+    const withRoom = days.flatMap((d) => d.slots).filter((s) => s.start !== selectedSlot.start && isBookable(s));
+    const today = withRoom.filter((s) => day.slots.includes(s));
+    const distance = (s: AvailabilitySlot) => Math.abs(s.start - selectedSlot.start);
+    return (today.length > 0 ? today : withRoom)
+      .toSorted((a, b) => distance(a) - distance(b))
+      .slice(0, 2)
+      .toSorted((a, b) => a.start - b.start)
+      .map(({ start }) => ({
+        start,
+        label: today.length > 0 ? formatTime(start) : `${new Date(start).toLocaleDateString(undefined, { weekday: "short" })} ${formatTime(start)}`,
+      }));
+  }
 
   const ticket: TicketProps = {
     slot: selectedSlot,
     seats: Array.from(selectedSeats)
       .map(seatName)
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+    held,
     total: selectedTotal,
-    isFull: shows.some((s) => s.start === selectedSlot?.start && s.free === 0),
-    others: shows.filter((s) => s.free > 0 && s.start !== selectedSlot?.start).map((s) => s.start),
+    isFull: shows.some((s) => s.start === selectedSlot?.start && !s.isOver && s.free === 0),
+    others: instead(),
     isPending,
-    onPickTime: pickTime,
+    onPickTime: pickShow,
     onBook: handleBookSelected,
   };
 
@@ -233,37 +285,38 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
     <div className="relative h-full overflow-y-auto overflow-x-hidden bg-dt-canvas text-dt-ink">
       <div className="relative">
         {/* The band ends behind the cards, on a slant. */}
-        <div aria-hidden className={cn(BAND, "absolute inset-x-0 -bottom-28 top-0 [clip-path:polygon(0_0,100%_0,100%_calc(100%_-_5rem),0_100%)]")} />
-        <div className="relative mx-auto max-w-[76rem] px-5 pt-6 sm:px-8 sm:pt-8">
-          <header className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3 pb-5">
+        <div aria-hidden className={cn(BAND, "absolute inset-x-0 -bottom-28 top-0")} />
+        <div className="relative pt-6 sm:pt-8">
+          <header className="dark mx-auto flex max-w-[76rem] flex-wrap items-end justify-between gap-x-8 gap-y-3 px-5 pb-4 text-dt-ink sm:px-8">
             <div className="min-w-0">
               {/* h2: the page around the example has the h1. */}
-              <h2 className="text-balance text-[2.5rem] font-bold leading-none tracking-[-0.04em] text-white sm:text-[3.25rem]">{venueName}</h2>
-              {/* The live line is drawn for a white card. On the band it takes the band's colours. */}
-              <div className="mt-3 w-fit max-w-full [--dt-accent:#34d399] [--dt-ink-2:rgb(255_255_255/0.85)] [--dt-ink:#ffffff]">
-                <LiveLine {...stream} news={news} newsId={changes.id} />
-              </div>
+              {/* A name with a dot in it breaks after the dot, never before. */}
+              <h2 className="text-balance text-[2.5rem] font-bold leading-none tracking-[-0.04em] text-white sm:text-[3.25rem]">{venueName.replace(" · ", "\u00a0· ")}</h2>
+              <LiveLine status={status} news={news} newsId={changes.id} className="mt-3" />
             </div>
-            <p className="flex items-center gap-2 text-[13px] text-white/85">
+            <p className="flex items-center gap-2 text-[13px] text-white">
               {primitive.label}
               {primitive.specId && <span className="rounded-full border border-white/30 px-2 py-px font-mono text-[11px]">{primitive.specId}</span>}
             </p>
           </header>
 
-          {venues.length > 1 && <Venues venues={venues} picked={pickedId} onPick={setPickedId} />}
-          {shows.length > 0 && <Shows about={venueId} shows={shows} picked={selectedSlot?.start ?? null} onPick={pickTime} />}
+          <div className="flex flex-col gap-2">
+            {venues.length > 1 && <Venues venues={venues} picked={pickedId} onPick={setPickedId} />}
+            {first.days > 1 && <Days days={days} picked={day.start} noRoom="No seats left" onPick={pickDay} />}
+            {shows.length > 0 && <Shows about={`${venueId} ${day.start}`} shows={shows} picked={selectedSlot?.start ?? null} onPick={pickShow} />}
+          </div>
 
           {curved && (
-            <div className={cn("mt-6 grid gap-4", columns)}>
+            <div className={cn("mx-auto mt-5 grid max-w-[76rem] gap-4 px-5 sm:px-8", columns)}>
               <Screen />
             </div>
           )}
         </div>
       </div>
 
-      <div className="relative mx-auto max-w-[76rem] px-5 pb-36 sm:px-8 lg:pb-10">
+      <div className="relative mx-auto max-w-[76rem] px-5 pb-44 sm:px-8 lg:pb-10">
         <div className={cn("grid items-start gap-4", columns, curved ? "-mt-1" : "mt-5")}>
-          <div className="min-w-0 rounded-xl border border-dt-line bg-dt-surface px-2 py-4 shadow-dt-surface sm:p-5">
+          <div className="min-w-0 rounded-xl border border-dt-line-strong bg-dt-surface px-2 py-4 shadow-dt-surface sm:p-5">
             {!selectedSlot || sections.length === 0 ? (
               <p className="py-16 text-center text-[15px] text-dt-ink-2">No availability right now.</p>
             ) : (
@@ -309,24 +362,26 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
   );
 }
 
-/** The screens or flights to choose from, side by side over the whole width. */
+/** The screens or flights to choose from, in one row as wide as the page. */
 function Venues({ venues, picked, onPick }: { venues: SeatView["venues"]; picked: string; onPick: (id: string) => void }) {
   return (
-    <div role="group" aria-label="Venue" className="-mx-5 mb-2 grid auto-cols-[minmax(13rem,1fr)] grid-flow-col gap-2 overflow-x-auto px-5 py-1 [scrollbar-width:none] sm:-mx-8 sm:px-8">
-      {venues.map((venue) => (
-        <button
-          key={venue.id}
-          type="button"
-          aria-pressed={venue.id === picked}
-          onClick={() => onPick(venue.id)}
-          className={cn(
-            "flex min-h-11 items-center justify-center rounded-lg px-3 py-2 text-center text-[14px] font-semibold leading-tight outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-white",
-            venue.id === picked ? "bg-white text-[#0a2540]" : "border border-white/25 text-white hover:bg-white/10"
-          )}
-        >
-          {venue.name}
-        </button>
-      ))}
-    </div>
+    <FadingRow label="Venue" picked={picked} className="overflow-x-auto overflow-y-hidden">
+      <div className="flex w-max min-w-full justify-center gap-2 px-16 py-1">
+        {venues.map((venue) => (
+          <button
+            key={venue.id}
+            type="button"
+            aria-pressed={venue.id === picked}
+            onClick={() => onPick(venue.id)}
+            className={cn(
+              "flex min-h-11 min-w-52 flex-1 items-center justify-center rounded-lg px-4 py-2 text-center text-[14px] font-semibold leading-tight outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white sm:max-w-80",
+              venue.id === picked ? "bg-white text-[#0a2540]" : "border border-white/30 text-white hover:bg-white/10"
+            )}
+          >
+            {venue.name}
+          </button>
+        ))}
+      </div>
+    </FadingRow>
   );
 }
