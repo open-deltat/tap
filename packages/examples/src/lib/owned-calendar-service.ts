@@ -51,6 +51,8 @@ const hasHours = (week: WeekHours): boolean => Object.values(week).some((r) => r
 export interface CalendarView {
   record: BookableRecord;
   turnoverMinutes: number;
+  /** How many bookings it takes at the same time. */
+  places: number;
   /** Each booking's time and who booked it (booking-details; a legacy label for old bookings). */
   bookings: BookingWithWho[];
   /** Entries of an old calendar that are several bookings, or none because something else has their time. */
@@ -301,19 +303,20 @@ export async function getOwnedCalendar(
   const record = deps.registry.authorizeOwner(input.id, input.owner);
   if (!record) return { ok: false, error: "You do not own this calendar." };
   const ids = resourceIdsOf(record);
-  const [booked, held, closed, turnoverMinutes] = await Promise.all([
+  const [booked, held, closed, resource] = await Promise.all([
     deps.dt.bookings.getMany(ids),
     deps.dt.holds.getMany(ids),
     closedTimes(deps.dt, record, (deps.now ?? Date.now)()),
-    turnoverOf(deps.dt, record),
+    deps.dt.resources.find(record.id),
   ]);
+  const [turnoverMinutes, places] = [Math.round((resource?.bufferAfter ?? 0) / 60_000), resource?.capacity ?? 1];
   const kernelBookings = Object.values(booked).flat();
   // The id is left behind on purpose: it is what release and commit accept as authority.
   const holds = Object.values(held)
     .flat()
     .map(({ resourceId, start, end, expiresAt }) => ({ resourceId, start, end, expiresAt }));
   const [bookings, oldEntries] = await Promise.all([withWho(deps.details, kernelBookings), oldEntriesWithWho(deps.details, ids, kernelBookings)]);
-  return { ok: true, value: { record, turnoverMinutes, bookings, oldEntries, holds, closed } };
+  return { ok: true, value: { record, turnoverMinutes, places, bookings, oldEntries, holds, closed } };
 }
 
 export async function renameOwnedCalendar(

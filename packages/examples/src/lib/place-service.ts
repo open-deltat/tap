@@ -4,7 +4,7 @@ import { NOTHING_OPEN, ownsAll, type OpenTime, type Outcome } from "./bookable-s
 import { openingNow } from "./booking-limits";
 import { isOpenAt, openingOf } from "./booking-rules";
 import { calendarWrites } from "./calendar-writes";
-import { inUse, whileClosing } from "./closing";
+import { inUse, isHeld, whileClosing } from "./closing";
 import { checkOwnWeeks } from "./check-week";
 import { checkFloorPlan, matchItems, type ReadFloorPlanInput } from "./floor-plan";
 import { freeTime } from "./free-time";
@@ -122,7 +122,8 @@ async function savePlan(
     if (refusedAtOnce) return refusedAtOnce;
     const resource = await deps.dt.resources.find(id);
     if (!resource) return fail(NOT_SAVED);
-    if (plan && !current && resource.capacity !== 1) {
+    const isFirst = plan !== null && !current;
+    if (isFirst && !isDrawn && resource.capacity !== 1) {
       return fail(`This calendar takes several bookings at the same time. Set its capacity to 1 first: each of its ${things} is booked by itself.`);
     }
 
@@ -131,16 +132,24 @@ async function savePlan(
     if (!matched.ok) return matched;
     const kept = new Set(matched.value.flatMap((m) => (m ? [m.id] : [])));
     const leaving = there.filter((i) => !kept.has(i.id));
-    // A calendar's first plan ends booking the calendar itself, so that has to be free of bookings too.
-    const mustBeFree = [...leaving.map((i) => i.id), ...(plan && !current ? [id] : [])];
-    return whileClosing(mustBeFree, async (): Promise<Outcome<BookableRecord>> => {
+    // A first plan or list ends booking the calendar itself. Under a drawn plan the bookings it already
+    // has can stay: nothing drawn is offered at their times (placeTimes reads the calendar's own free
+    // time). On a list each has times of its own, so there it has to be free of bookings too.
+    const mustBeFree = [...leaving.map((i) => i.id), ...(isFirst && !isDrawn ? [id] : [])];
+    return whileClosing([...mustBeFree, ...(isFirst && isDrawn ? [id] : [])], async (): Promise<Outcome<BookableRecord>> => {
       const busy = await inUse(deps.dt, mustBeFree, now());
+      if (busy?.why === "held" || (isFirst && (await isHeld(deps.dt, id, now())))) {
+        return fail(`Someone is booking ${leaving.find((i) => i.id === busy?.id)?.name ?? record.name} right now. Try again in a few minutes.`);
+      }
       if (busy) {
         const name = leaving.find((i) => i.id === busy.id)?.name ?? record.name;
-        return busy.why === "held"
-          ? fail(`Someone is booking ${name} right now. Try again in a few minutes.`)
-          : fail(`${name} has bookings that are still to come, so nothing was changed: nobody's booking should disappear without a word. Cancel them first, or keep it.`);
+        return fail(`${name} has bookings that are still to come, so nothing was changed: nobody's booking should disappear without a word. Cancel them first, or keep it.`);
       }
+      // With a plan the calendar itself takes one booking at a time: that is what makes an earlier
+      // booking on it close its time for everything drawn.
+      const placesBefore = current && !isList(current) ? current.placesBefore : isFirst && resource.capacity > 1 ? resource.capacity : undefined;
+      const places = plan ? 1 : (placesBefore ?? resource.capacity);
+      const changesPlaces = places !== resource.capacity;
 
       const fresh = (plan?.items ?? []).flatMap(({ name }, i) => (matched.value[i] ? [] : [{ name, at: i }]));
       const made = await deps.dt.resources.createMany(fresh.map(({ name }) => ({ parentId: id, name, capacity: 1, bufferAfter: resource.bufferAfter })));
@@ -150,7 +159,8 @@ async function savePlan(
       const withIds = (): Plan | null => {
         if (!plan) return null;
         if ("kind" in plan) return { kind: "list", items: plan.items.map((item, i) => ({ ...item, id: idAt(i) })), ...saving };
-        return { width: plan.width, height: plan.height, marks: plan.marks, items: plan.items.map((item, i) => ({ ...item, id: idAt(i) })), ...saving };
+        const { width, height, marks } = plan;
+        return { width, height, marks, items: plan.items.map((item, i) => ({ ...item, id: idAt(i) })), ...(placesBefore !== undefined && { placesBefore }), ...saving };
       };
       const floor = withIds();
       // Before the record, as every change of hours: should this stop halfway, people are offered less
@@ -163,11 +173,14 @@ async function savePlan(
           return written;
         }
       }
+      // Before the record as well, while nobody can hold any of it.
+      if (changesPlaces) await deps.dt.resources.update(id, { capacity: places });
       // Asked again with nothing in between: while these were made, another of the owner's plans may
       // have been saved, or requests turned on.
       const refused = refusal();
       const saved = refused ? undefined : deps.registry.updateOwned(id, owner, { floor });
       if (!saved) {
+        if (changesPlaces) await deps.dt.resources.update(id, { capacity: resource.capacity });
         await tidy(deps, id);
         return refused ?? fail(NOT_YOURS);
       }

@@ -20,7 +20,7 @@ export type ListedPlace = BookableRecord & { readonly floor: PeopleList };
 export const isDrawn = (record: BookableRecord | undefined): record is DrawnPlace => isPlace(record) && !isList(record.floor);
 export const isListed = (record: BookableRecord | undefined): record is ListedPlace => isPlace(record) && isList(record.floor);
 
-/** The place itself, which nobody books, so its free time is its opening hours. */
+/** The place itself, which nobody books. Its free time is its opening hours without what was booked on it before it had a plan. */
 const placeShape = (place: Place): Shape => ({ id: place.id, capacity: 1, bufferAfter: null });
 /** The place and these of its tables, to read their free time. */
 export const placeShapes = (place: Place, ids: readonly string[]): Shape[] => [
