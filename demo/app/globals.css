@@ -251,6 +251,10 @@
 @keyframes dt-tick { from { opacity: 0; transform: translateY(0.5em); } to { opacity: 1; transform: none; } }
 .dt-tick { animation: dt-tick 280ms var(--ease-dt) both; }
 
+/* A seat that somebody else took or gave back swings round to its new state. */
+@keyframes dt-turn { from { transform: perspective(160px) rotateY(-90deg); } to { transform: none; } }
+.dt-turn { animation: dt-turn 420ms var(--ease-dt) both; }
+
 /* The booked tick draws itself once: the peak of every example. */
 @keyframes dt-draw { to { stroke-dashoffset: 0; } }
 .dt-draw-ring { stroke-dasharray: 152; stroke-dashoffset: 152; animation: dt-draw 520ms var(--ease-dt) forwards; }
@@ -286,7 +290,7 @@
 .dt-dot { animation: dt-dot 1.4s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .dt-rise, .dt-ping, .dt-tick, .dt-breathe, .dt-breathe-soft, .dt-clash, .dt-dot { animation: none; }
+  .dt-rise, .dt-ping, .dt-tick, .dt-turn, .dt-breathe, .dt-breathe-soft, .dt-clash, .dt-dot { animation: none; }
   .dt-draw-ring, .dt-draw-tick { animation: none; stroke-dashoffset: 0; }
 }
 

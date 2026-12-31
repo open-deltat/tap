@@ -6,6 +6,9 @@
 export const ACCENT_CTA =
   "rounded-full bg-dt-action text-dt-on-action shadow-none hover:bg-dt-action/90 active:scale-[0.97] transition-[transform,background-color,opacity] duration-150 disabled:opacity-40";
 
+/** The dark band at the top of a page with something live in it (docs/look.md). The page cuts its slant. */
+export const BAND = "bg-[linear-gradient(115deg,#0a2540_25%,#0b4556_62%,#065f46)]";
+
 /** A rounded-full selector pill (ribbon chips, duration/party toggles, slot chips). */
 export const PILL_BASE =
   "inline-flex h-10 items-center justify-center rounded-full border px-4 text-[13px] font-medium tabular-nums transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] sm:h-9 disabled:opacity-40 disabled:pointer-events-none";
