@@ -61,9 +61,11 @@ function openSite(now: () => number = Date.now) {
   const details = openBookingDetailsStore(file("details"), { now });
   const stillTaken = createStillTaken({ dt, details, registry, now });
   const cancelling = openCancelling(file("cancelling"), { dt, details, stillTaken });
-  const meetings = createMeetingService({ dt, registry, store: openMeetingRequestStore(file("requests"), { now }), details, notify: async () => {}, mail: noGuestMail, now });
+  const requests = openMeetingRequestStore(file("requests"), { now });
+  const openHolds = openOpenHolds(file("holds"));
+  const meetings = createMeetingService({ dt, registry, store: requests, openHolds, details, notify: async () => {}, mail: noGuestMail, now });
   const calendars = createMyCalendars({ dt, registry, payments: noPayments, cancelling, stillTaken, details, meetings, mail: noGuestMail, bookingBase: null, revokePasses: async () => ({ ok: true, value: 0 }), now });
-  const booking = { dt, registry, openHolds: openOpenHolds(file("holds")), details, payments: noPayments, cancelling, mail: noGuestMail };
+  const booking = { dt, registry, openHolds, requests, details, payments: noPayments, cancelling, mail: noGuestMail };
   const examples = createExamples({ dt, registry, details, calendars, meetings, now });
   const calendar = async (owner: string, name: string) => {
     const record: BookableRecord = the(registry.listOwned(owner).find((r) => r.name === name));

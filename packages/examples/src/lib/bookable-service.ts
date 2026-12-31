@@ -2,7 +2,7 @@ import { ulid } from "ulid";
 import { classifyRefusal, counterOffer, type DeltaT } from "@open-deltat/client";
 import { isOwnersOnly, normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
-import { NOT_BOOKED_UNSAVED, NOT_HELD_UNSAVED, bookHeld } from "./book-held";
+import { NOT_HELD_UNSAVED, bookHeld } from "./book-held";
 import { calendarUid, opaqueRef, withWho, type BookingDetailsStore, type BookingWithWho } from "./booking-details";
 import { fullMeanwhile, inTurn, limitRefusal, openingNow, type CountDeps } from "./booking-limits";
 import {
@@ -24,12 +24,14 @@ import {
 import { takenAway } from "./closing";
 import { releaseForSure } from "./commit-outcome";
 import { describeInstant } from "./describe-time";
+import { withinShares } from "./fair-share";
 import { mostTogetherAt } from "./floor-plan";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import type { OpenHold, OpenHolds } from "./open-holds";
 import { isList } from "./people-list";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
+import { LIMITS } from "./site-limits";
 import type { Slot } from "./slots";
 
 // Everything the public bookable feature does once a bookable exists, with its two dependencies
@@ -53,7 +55,7 @@ export const HOLD_TTL_MS = 5 * 60_000;
 /** Where a card has to be typed and the bank may ask for a confirmation. */
 export const PAID_HOLD_TTL_MS = 10 * 60_000;
 
-export const ALLOWED_SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120, 150, 180];
+export const ALLOWED_SLOT_MINUTES = LIMITS.slotMinutes;
 
 /** Six blocks a day, a cinema screen with its showings. Uncapped, one form post becomes tens of thousands of rules. */
 const MAX_WEEK_RANGES = 42;
@@ -252,7 +254,7 @@ function holdLimitRefusal(refused: Extract<ReturnType<OpenHolds["open"]>, { ok: 
 /**
  * Write a hold down if the calendar's limits leave room for it, or say why not. In the calendar's turn,
  * and by the rules as they are when that comes. The owner fills their own calendar for the guests who
- * phone, so only what one account can hold on the site stops them.
+ * phone, so only what one account can hold and one calendar can keep on the site stops them.
  */
 const openWithinLimits = (deps: LimitedHoldDeps, calendarId: string, hold: OpenHold, isOwner: boolean): Promise<{ ok: true } | Refusal> =>
   inTurn(calendarId, async () => {
@@ -263,8 +265,9 @@ const openWithinLimits = (deps: LimitedHoldDeps, calendarId: string, hold: OpenH
       if (refused) return refused;
     }
     const plan = !isOwner && isPlace(calendar) ? { ids: resourceIdsOf(calendar), together: mostTogetherAt(calendar) } : undefined;
-    const opened = deps.openHolds.open(hold, plan);
-    return opened.ok ? opened : holdLimitRefusal(opened, nowOf(deps));
+    const opened = await withinShares(deps, calendar, isOwner ? null : hold.account, nowOf(deps), () => deps.openHolds.open(hold, plan)).catch(() => NOT_CHECKED);
+    if (!opened.ok) return opened;
+    return opened.value.ok ? opened.value : holdLimitRefusal(opened.value, nowOf(deps));
   });
 
 /**
@@ -495,7 +498,7 @@ async function commitNow(
     const guestUntold = !message.willSend && (byOwner || deps.mail.ownersOnly === true);
     const who = { account: hold.account, name, email: mail, note: null, answers: told.answers, cancel, source: "web", createdAt: nowOf(deps), guestUntold, holdId } as const;
     const outcome = await bookHeld(deps, { resourceId: id, holdId, start, end, label, more }, who);
-    if (outcome.kind === "not_written") return NOT_BOOKED_UNSAVED;
+    if (outcome.kind === "not_written") return outcome.refusal;
     if (outcome.kind === "unknown") {
       // deltat may still have the hold, so it keeps counting, and confirming again can still succeed.
       return { ok: false, error: MAYBE_BOOKED };

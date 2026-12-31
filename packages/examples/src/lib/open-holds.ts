@@ -69,6 +69,8 @@ export interface OpenHolds {
     | { readonly ok: false; readonly why: "not_written" };
   /** Every hold on any of these that is open or just being booked. */
   on(ids: readonly string[]): OpenHold[];
+  /** The same for one account, on any calendar. */
+  by(account: string): OpenHold[];
   /** The hold, or undefined once it is closed or has run out. */
   get(holdId: string): OpenHold | undefined;
   /**
@@ -103,11 +105,12 @@ export function openOpenHolds(
   const counts = (hold: OpenHold): boolean => live(hold) || beingBooked.has(hold.holdId);
 
   const all = () => [...rows.now().values()];
+  const by = (account: string) => all().filter((h) => counts(h) && h.account === account);
 
   return {
     open(hold, plan) {
       const over = all().filter((h) => !counts(h)).map((h) => h.holdId);
-      const mine = hold.account === null ? [] : all().filter((h) => counts(h) && h.account === hold.account);
+      const mine = hold.account === null ? [] : by(hold.account);
       if (mine.length >= CEILINGS.holdsPerAccount) return { ok: false, why: "site", freeAt: Math.min(...mine.map((h) => h.expiresAt)) };
       if (plan) {
         const here = mine.filter((h) => plan.ids.includes(h.calendarId));
@@ -118,6 +121,7 @@ export function openOpenHolds(
       return { ok: true };
     },
     on: (ids) => all().filter((h) => counts(h) && ids.includes(h.calendarId)),
+    by,
     get(holdId) {
       const hold = rows.now().get(holdId);
       return hold && live(hold) ? hold : undefined;

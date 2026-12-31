@@ -6,7 +6,9 @@ import { createBookingPassService, type BookingPassService } from "./booking-pas
 import { guestMail } from "./guest-mail-live";
 import { createRateLimiter } from "./rate-limit";
 import { ownerNotifier } from "./owner-notifier";
+import { blocks } from "./blocks-live";
 import { bookingDetails } from "./booking-details-live";
+import { passesUnlessBlocked } from "./while-blocked";
 
 // The one process-wide booking-pass service, beside the registry it reads (public-registry.ts) and
 // on the same data volume: the same single-container limit applies, and more so here, because the
@@ -17,7 +19,7 @@ const shared = globalThis as typeof globalThis & { __deltatBookingPasses?: Booki
 /** A pass takes a handful of calls to use; this bounds a caller presenting passes, real or guessed. */
 const PASS_LOOKUPS_PER_HOUR = 120;
 
-export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ??= createBookingPassService({
+export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ??= passesUnlessBlocked(blocks, createBookingPassService({
   dt: dtPublic,
   registry: publicRegistry,
   store: openBookingPassStore(process.env.BOOKING_PASSES_PATH?.trim() || "./data/booking-passes.json", { canonicalAccount: (account) => canonicalPrincipalId(account) }),
@@ -26,4 +28,4 @@ export const bookingPasses: BookingPassService = (shared.__deltatBookingPasses ?
   notify: ownerNotifier,
   mail: guestMail,
   canonicalOwner: (owner) => canonicalPrincipalId(owner),
-}));
+})));

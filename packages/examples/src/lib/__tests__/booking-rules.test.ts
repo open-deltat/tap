@@ -328,7 +328,8 @@ describe("what a guest has to tell", () => {
 });
 
 test("the rules in words", () => {
-  expect(rulesInWords({ rules: DEFAULT_RULES, hasPlan: true })).toEqual(["Can be booked up to 60 days ahead."]);
+  expect(rulesInWords({ rules: DEFAULT_RULES, hasPlan: true })).toEqual(["Can be booked up to 60 days ahead.", "One person can have 5 bookings ahead here."]);
+  expect(rulesInWords({ rules: { ...DEFAULT_RULES, bookingsPerPerson: "none" }, hasPlan: true })).toEqual(["Can be booked up to 60 days ahead."]);
   const { rules } = calendar({ ahead: { kind: "days", days: 1 }, noticeMinutes: 90, bookingsPerPerson: 1, mostTogether: 4, bookingsPerDay: 8, cancel: { kind: "until", hours: 48 } });
   expect(rulesInWords({ rules, hasPlan: true })).toEqual([
     "Can be booked up to 1 day ahead.",

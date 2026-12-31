@@ -257,7 +257,7 @@ export function createDeltatMcpServer(dt: DeltaT): McpServer {
       inputSchema: {
         name: z.string().min(1).max(60),
         timezone: z.string().default("UTC").describe("IANA timezone, e.g. Europe/Berlin"),
-        slot_minutes: z.number().int().refine((n) => [15, 30, 60, 90, 120].includes(n)).default(30),
+        slot_minutes: z.number().int().refine((n) => [5, 10, 15, 20, 30, 45, 60, 90, 120].includes(n)).default(30),
         hours: HOURS_SHAPE.optional(),
       },
     },

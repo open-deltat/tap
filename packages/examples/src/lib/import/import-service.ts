@@ -14,6 +14,7 @@ import { resourceIdsOf, type BookableRecord, type BookableRegistry } from "../pu
 import type { PublicFetch } from "../public-fetch";
 import type { Purchases } from "../purchase-service";
 import type { RateLimiter } from "../rate-limit";
+import { LIMITS } from "../site-limits";
 import { notPlaced, readTaken, stillFree } from "./audit";
 import { applyChanges, beforeOn, SAID_PARTS, closeLeftOpen, compare, entryIdOf, entryIn, inWords, keptTogether, keyOf, placesOf, planChange, readPresent, whereBefore, whoIs, type Before, type Said, type Target, type Wanted } from "./copy-bookings";
 import { calendarUrl, readLink } from "./calendar-link";
@@ -173,6 +174,8 @@ export interface ImportDeps {
   readonly imports: Imports;
   readonly underway: Underway;
   readonly limiter: RateLimiter;
+  /** Imports made in a day, for each owner. Reading and looking is `limiter`'s. */
+  readonly perDay: RateLimiter;
   readonly fetchPublic: PublicFetch;
   readonly now?: () => number;
 }
@@ -213,11 +216,13 @@ const NOT_YOURS = "You have no import like that.";
 const BAD_ZONE = "Use a place-based time zone such as Europe/Berlin.";
 const TOO_SLOW = "That calendar takes too long to work out. Export a shorter period, or one calendar at a time.";
 const NO_ROOM = "This server has no room for that many bookings right now, so none were copied. Export a shorter period, or ask whoever runs it for more room.";
+const NO_SHARE = `One calendar can have ${LIMITS.recordsPerCalendar.toLocaleString("en")} bookings on this site, and one owner ${LIMITS.recordsPerOwner.toLocaleString("en")} on all calendars. With this it would be more, so none were copied. Export a shorter period, or delete a calendar you no longer need.`;
 const NOT_READ = "Something broke while reading that calendar. Try again.";
 const NOT_MADE = "Something broke on the way, and nothing was created. Try again.";
 const NOT_FINISHED = "Something broke on the way. Nothing is lost: do the same again and it goes on where it stopped.";
 const OPENS_BY_ITSELF = "Your yes is saved, and every booking is in. Something broke while opening, so the rest opens by itself, usually within a minute. There is nothing more to do: look again in a moment.";
 const TOO_MANY = `One account can bring over ${MAX_BOOKINGS.toLocaleString("en")} bookings in all, and with this it would be more. Delete a calendar you brought over and no longer need, export a shorter period, or choose an earlier last day for repeating bookings.`;
+const TOO_OFTEN = `One account can bring over ${LIMITS.importsPerDay} old calendars a day, and yours has. Try again tomorrow.`;
 const BAD_UNTIL = "Repeating bookings can be copied for any day from today to a year ahead.";
 const NO_LATER = "To copy repeating bookings for longer, give us an export of your old calendar again.";
 const NO_OTHER_ROOM = "To put a booking into another room, give us your old calendar again as a file.";
@@ -290,9 +295,9 @@ export function createImportService(deps: ImportDeps): ImportService {
     work().catch((err: unknown) => {
       if (err instanceof TooMuchWork) return fail(TOO_SLOW);
       if (err instanceof DetailsFull) {
-        // The one limit all owners share, so whoever runs the site has to hear of it.
+        // The site's limit is shared by all owners, so whoever runs it has to hear of it.
         console.error(`import refused: ${err.message}`);
-        return fail(NO_ROOM);
+        return fail(err.full === "site" ? NO_ROOM : NO_SHARE);
       }
       // Never the entry itself: it can hold somebody's name.
       console.error("import failed:", err instanceof Error ? err.message : "unknown error");
@@ -526,6 +531,9 @@ export function createImportService(deps: ImportDeps): ImportService {
     const same = allOf(owner).find((r) => r.fingerprint === fingerprint && r.createdAt > now() - SAME_AGAIN_MS);
     if (same) return ok({ import: view(same), summary });
     if ((await storedFor(owner)) + layout.writes > MAX_BOOKINGS) return fail(TOO_MANY);
+
+    // Also what is taken back or fails: each writes thousands of rows, whatever becomes of them.
+    if (!deps.perDay.check(owner).allowed) return fail(TOO_OFTEN);
 
     const made = await makeCalendars(owner, layout, contact);
     if (!made.ok) return made;

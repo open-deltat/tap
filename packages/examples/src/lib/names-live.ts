@@ -1,5 +1,6 @@
 import { createAccountNames } from "./account-names";
 import { authConfig, canonicalPrincipalId } from "./auth-config";
+import { blocks } from "./blocks-live";
 import { bookingDetails } from "./booking-details-live";
 import { cancelling } from "./cancelling-live";
 import { dtPublic } from "./deltat";
@@ -58,7 +59,7 @@ export async function startName(): Promise<void> {
     siteName: () => ownSite()?.name ?? name,
     from: site,
     // An account at delt.at takes a real email address, unlike one on a site that signs people in by itself.
-    budget: createHoldBudget({ anybodySignsUp: () => false }),
+    budget: createHoldBudget({ anybodySignsUp: () => false, blocks }),
   });
   // The pages read how it stands with it in own-name.ts.
   shared.__deltatNameLink = startNameLink({ site, name, key: await signingKey(), answer: desk.answer });

@@ -88,7 +88,7 @@ describe("checking hours and time zones, at create and at update", () => {
     expect(await about({ name: " " })).toBe("name");
     expect(await about({ capacity: 0 })).toBe("capacity");
     expect(await about({ bufferMinutes: -1 })).toBe("bufferMinutes");
-    expect(await about({ slotMinutes: 45 })).toBe("slotMinutes");
+    expect(await about({ slotMinutes: 7 })).toBe("slotMinutes");
     expect(await about({ price: { cents: 2_000_000 } })).toBe("price");
   });
 });
