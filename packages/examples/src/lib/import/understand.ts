@@ -210,6 +210,8 @@ export interface OwnSummary extends Pick<GuessedSummary, "name" | "zone" | "book
     readonly week: WeekHours;
     /** On its plan, or 0 where it has none. */
     readonly tables: number;
+    /** The names on its list, or none. */
+    readonly people: readonly string[];
     readonly bookings: number;
     /** How many times it is closed for once. */
     readonly closed: number;

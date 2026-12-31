@@ -15,6 +15,8 @@ export interface CalendarRow {
   waiting: number | null;
   /** False while its owner still takes bookings in the calendar it came from. */
   open: boolean;
+  /** Made for somebody else and closed until its owner opens it. `open` is false then too. */
+  prepared: boolean;
 }
 
 const waitingLabel = (n: number) => (n === 0 ? "No requests waiting" : `${n} ${n === 1 ? "request" : "requests"} waiting`);
@@ -50,9 +52,9 @@ export function CalendarList({ calendars }: { calendars: readonly CalendarRow[] 
           </div>
           {c.open ? null : (
             <p className="flex flex-wrap items-center gap-x-4 px-5 pb-3 text-[14px] leading-relaxed text-dt-held-ink sm:px-6">
-              Nobody can book here yet. People still book in your old calendar.
-              <Link href={`/dashboard/c/${c.id}#switch-over`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
-                Switch over
+              {c.prepared ? "Nobody can book here yet." : "Nobody can book here yet. People still book in your old calendar."}
+              <Link href={`/dashboard/c/${c.id}${c.prepared ? "" : "#switch-over"}`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
+                {c.prepared ? "See what comes next" : "Switch over"}
               </Link>
             </p>
           )}

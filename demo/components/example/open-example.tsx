@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ChevronRight, Loader2 } from "lucide-react";
 import { openExample } from "@open-deltat/examples/actions/example";
 
-/** The card on the dashboard that puts a made-up restaurant into the account and goes there. */
+/** The card on the dashboard that puts the made-up businesses into the account and goes to the first. */
 export function OpenExample({ picture }: { picture: ReactNode }) {
   const router = useRouter();
   const [state, setState] = useState<{ readonly opening: boolean; readonly refused: string | null }>({ opening: false, refused: null });
@@ -37,9 +37,9 @@ export function OpenExample({ picture }: { picture: ReactNode }) {
           {picture}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-balance text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">Open an example restaurant</span>
+          <span className="block text-balance text-[1.25rem] font-semibold tracking-[-0.01em] text-dt-ink">Open two example businesses</span>
           <span aria-live="polite" className="mt-1 block text-[14.5px] leading-relaxed text-pretty text-dt-ink-2">
-            {state.opening ? "Seating the guests" : "With guests, requests and a closed evening. Only you see it."}
+            {state.opening ? "Seating the guests" : "A restaurant and a practice with three doctors, full of bookings. Only you see them."}
           </span>
         </span>
         {state.opening ? (

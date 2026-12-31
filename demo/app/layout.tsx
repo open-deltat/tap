@@ -10,6 +10,7 @@ import { NAME_PAGE_HEADER } from "@open-deltat/examples/lib/name-address";
 import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { authEnabled, getDisplayProfile } from "@open-deltat/examples/lib/auth-session";
 import { JsonLd } from "@/components/json-ld";
+import { SiteUpdated } from "@/components/site-updated";
 import { ANALYTICS_FILTER, ANALYTICS_FILTER_SCRIPT } from "@/lib/analytics";
 import { SITE, TITLE_TEMPLATE, organizationLd, websiteLd, softwareApplicationLd } from "@/lib/seo";
 import "./globals.css";
@@ -110,6 +111,7 @@ export default async function RootLayout({
             <div className="flex-1 min-h-0">{children}</div>
           </div>
           <Toaster />
+          <SiteUpdated />
         </ThemeProvider>
         {own || ofName ? null : <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />}
         {process.env.NODE_ENV === "production" && !own && !ofName && (

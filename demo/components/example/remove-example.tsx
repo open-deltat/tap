@@ -8,9 +8,9 @@ export function RemoveExample() {
   const router = useRouter();
   return (
     <AskFirst
-      label="Remove example"
-      question="Remove the example with everything in it? Your own calendars stay as they are."
-      yes="Yes, remove it"
+      label="Remove the examples"
+      question="Remove both example businesses with everything in them? Your own calendars stay as they are."
+      yes="Yes, remove them"
       run={async () => {
         const result = await removeExample();
         if (result.ok) {

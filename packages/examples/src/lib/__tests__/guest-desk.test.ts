@@ -96,6 +96,16 @@ describe("what a guest sees", () => {
     expect((await tried(requests, 0)).ok).toBe(false);
     expect(state.placed).toEqual([]);
   });
+
+  test("one where a person or room is picked says so, and holds neither it nor anybody on it", async () => {
+    const { add, ask, hold, state, registry } = setup();
+    const [id, ada] = [add(true), ulid()];
+    registry.updateOwned(id, OWNER, { floor: { kind: "list", turnoverMinutes: 0, revision: 1, items: [{ id: ada, name: "Ada", people: 1, priceCents: null, week: null }] } });
+    state.resources.set(ada, { id: ada, parentId: id, name: null, capacity: 1, bufferAfter: null });
+    expect(await ask({ kind: "calendar", id })).toMatchObject({ id, through: "people" });
+    for (const one of [id, ada]) expect(await hold(one, 0)).toMatchObject({ ok: false });
+    expect(state.placed).toEqual([]);
+  });
 });
 
 describe("holding and booking", () => {
@@ -151,7 +161,8 @@ describe("the owner's booking rules", () => {
     const id = add(true, { rules: { ...DEFAULT_RULES, email: "required", questions: [people], mostTogether: 3, bookingsPerPerson: 43, bookingsPerDay: 43, cancel: { kind: "until", hours: 5 } } });
     const calendar = await ask({ kind: "calendar", id });
     expect(calendar).toMatchObject({ asked: { email: "required", questions: [people] }, mostTogether: 3 });
-    expect(JSON.stringify(calendar)).not.toContain("43");
+    // With the colon, because a random id can have a 43 in it.
+    expect(JSON.stringify(calendar)).not.toContain(":43");
     expect(await hold(id, 0)).toMatchObject({ ok: true, value: { cancel: { kind: "until", hours: 5 } } });
   });
 

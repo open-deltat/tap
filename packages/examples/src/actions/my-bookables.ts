@@ -21,7 +21,8 @@ import type { CreateCalendarInput } from "../lib/my-calendars";
 import { createCalendarOnce, myCalendars } from "../lib/my-calendars-live";
 import * as closing from "../lib/closed-times";
 import type { ClosedTime, CloseInput } from "../lib/closed-times";
-import { setFloorPlan } from "../lib/place-service";
+import type { ListChange } from "../lib/people-list";
+import * as places from "../lib/place-service";
 import { PLACE_NOT_KNOWN, placeFrom } from "../lib/places";
 import { createRateLimiter } from "../lib/rate-limit";
 import { getSessionPrincipal } from "../lib/auth-session";
@@ -50,6 +51,7 @@ const FIELD: Record<keyof CreateCalendarInput, CreateField | null> = {
   bufferMinutes: "buffer_minutes",
   price: "price",
   floor: "floor_plan",
+  people: "people_or_rooms",
   display: "display",
   notOpenYet: null,
   example: null,
@@ -145,7 +147,15 @@ export async function removeFloorPlan(id: string, revision: number): Promise<Out
   const o = await owner();
   if (!o) return { ok: false, error: "Sign in to change the plan." };
   if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
-  return setFloorPlan(deps, { id, owner: o, plan: null, revision });
+  return places.setFloorPlan(deps, { id, owner: o, plan: null, revision });
+}
+
+/** Add people or rooms to a calendar, change some, or take some off it: a ListChange (lib/people-list.ts). */
+export async function changePeople(id: string, change: ListChange): Promise<Outcome<BookableRecord>> {
+  const o = await owner();
+  if (!o) return { ok: false, error: "Sign in to change this." };
+  if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
+  return places.changePeople(deps, { id, owner: o, change });
 }
 
 /** Save the drawing of the tables or seats, a FloorPlanInput (lib/floor-plan.ts). */
@@ -155,7 +165,7 @@ export async function saveFloorPlan(id: string, plan: unknown): Promise<Outcome<
   if (!perPrincipalSaves.check(o).allowed) return { ok: false, error: "That was a lot of saving. Try again in a while." };
   // Null would take the plan away, which removeFloorPlan does with the revision it needs.
   if (plan === null) return { ok: false, error: "That is not a plan." };
-  return setFloorPlan(deps, { id, owner: o, plan });
+  return places.setFloorPlan(deps, { id, owner: o, plan });
 }
 
 /** Let search find the calendar: what it is, the words for its place, and where that is (a city or coordinates). */

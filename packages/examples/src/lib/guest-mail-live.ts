@@ -4,6 +4,7 @@ import { dtPublic } from "./deltat";
 import { noGuestMail, openGuestMail, type GuestMail } from "./guest-mail";
 import { mailServerFrom } from "./mail-server";
 import { publicBaseUrl } from "./public-base-url";
+import { publicRegistry } from "./public-registry";
 
 // The one process-wide outbox for messages to guests and owners. On globalThis for the registry's
 // reason (public-registry.ts): two copies would send everything twice.
@@ -18,6 +19,7 @@ function open(): GuestMail {
     site: publicBaseUrl,
     typedAddressOf,
     canonicalAccount: (account) => canonicalPrincipalId(account),
+    ownerOf: publicRegistry.ownerOf,
   });
 }
 

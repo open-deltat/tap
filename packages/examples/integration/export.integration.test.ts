@@ -183,6 +183,31 @@ describe.skipIf(!enabled)("taking calendars along", () => {
     expect(JSON.stringify(after).includes(the(before[0]).id)).toBe(false);
   }, 60_000);
 
+  test("a practice comes along with everybody on it: own hours, prices, days off and whose booking is whose", async () => {
+    const [here, there] = [site(), elsewhere()];
+    const mornings = Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, [{ start: "06:00", end: "10:00" }]]));
+    const { id, floor } = await here.make({ name: "Practice", timezone: "UTC", week: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, [{ start: "09:00", end: "17:00" }]])), people: [{ name: "Ada", week: mornings, priceCents: 4_000 }, { name: "Ben" }, { name: "Room 1", people: 8 }] });
+    const [ada, ben] = the(floor).items;
+    await here.put(id, [{ on: [the(ada).id], start: at(3, 6), end: at(3, 7), name: "Early" }, { on: [the(ben).id], start: at(3, 9), end: at(3, 10), name: "Nine" }]);
+    const day = new Date(at(4, 12)).toISOString().slice(0, 10);
+    must(await closeForOnce({ dt: here.dt, registry: here.registry }, { id, owner: OWNER, close: { items: [the(ada).id], fromDay: day, toDay: day, hours: null } }));
+
+    const before = await here.saved();
+    expect(before[0]).toMatchObject({ plan: null, people: [{ name: "Ada", week: mornings, priceCents: 4_000 }, { name: "Ben", week: null }, { name: "Room 1", people: 8 }], closed: [{ table: "Ada" }] });
+    expect(before[0]?.bookings.map((b) => [b.name, b.tables]).toSorted()).toEqual([["Early", ["Ada"]], ["Nine", ["Ben"]]]);
+    const { bytes } = await here.take();
+    const made = must(await there.copy(bytes, OTHER));
+    expect(made.summary).toMatchObject({ kind: "ours", calendars: [{ tables: 0, people: ["Ada", "Ben", "Room 1"] }] });
+    must(await there.imports.undo(OTHER, made.import.id));
+
+    const arrived = the((await there.bring(bytes, OTHER)).import.calendars[0]).id;
+    expect(same(await there.saved(null, OTHER))).toEqual(same(before));
+    const named = new Map(the(there.registry.get(arrived)?.floor).items.map((i) => [i.name, i.id]));
+    const hold = (name: string, d: number, hour: number) => holdSlot(there.booking, the(named.get(name)), at(d, hour), at(d, hour) + HOUR / 2, `https://issuer.test#${randomUUID()}`);
+    expect([(await hold("Ada", 5, 6)).ok, (await hold("Ben", 5, 6)).ok, (await hold("Ada", 5, 12)).ok, (await hold("Ben", 5, 12)).ok]).toEqual([true, false, false, true]);
+    expect([(await hold("Ada", 3, 6)).ok, (await hold("Ada", 4, 6)).ok]).toEqual([false, false]);
+  }, 30_000);
+
   test("times that were taken cannot be sold where it arrives, before or after opening", async () => {
     const [here, there] = [site(), elsewhere()];
     const { court } = await busyOwner(here);

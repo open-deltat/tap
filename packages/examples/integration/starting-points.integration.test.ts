@@ -20,8 +20,10 @@ import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { createMyCalendars, type MyCalendarsService } from "../src/lib/my-calendars";
 import { timesIn } from "../src/lib/offered-times";
 import { openOpenHolds } from "../src/lib/open-holds";
+import { weekOf } from "../src/lib/own-hours";
 import { getOwnedCalendar, saveAvailability } from "../src/lib/owned-calendar-service";
-import { readPlaceDay } from "../src/lib/place-service";
+import { readListTimes, readPlaceDay } from "../src/lib/place-service";
+import { isListed } from "../src/lib/place-times";
 import { openBookableRegistry } from "../src/lib/public-bookables";
 import { startingPoints } from "../src/lib/starting-points";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
@@ -77,12 +79,16 @@ describe.skipIf(!enabled)("the starting points on a live deltat", () => {
       const record = registry.get(made.id);
       if (!record) throw new Error(`${id} is not in the registry`);
 
-      // A table or seat where there is a plan, else the calendar itself.
+      // A table, seat or person where there are some, else the calendar itself.
       const seat = record.floor?.items[0]?.id ?? null;
       const bookable = seat ?? made.id;
       const free = async (): Promise<{ start: number; end: number }[]> => {
-        if (seat !== null) return (await readPlaceDay(booking, made.id, TOMORROW)).filter((time) => time.free.includes(seat));
         const window = { start: Date.now(), end: Date.now() + 14 * 86_400_000 };
+        if (seat !== null && isListed(record)) {
+          const read = await readListTimes(booking, made.id, GUEST);
+          return timesIn(read.free[seat] ?? [], { ...record, week: weekOf(record, seat) }, read.turnoverMinutes, window);
+        }
+        if (seat !== null) return (await readPlaceDay(booking, made.id, TOMORROW)).filter((time) => time.free.includes(seat));
         const { spans, turnoverMinutes } = await openTime(booking, made.id, window.start, window.end);
         return timesIn(spans, record, turnoverMinutes, window);
       };

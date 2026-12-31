@@ -18,10 +18,11 @@ export const MAX_FLOOR_ITEMS = 300;
 /**
  * How many tables or seats one account may hold at once, over all its holds, and have for the same
  * time, held or booked. Where the owner has not said: a quarter of the plan, so that nobody takes a
- * place off sale for free, but always two.
+ * place off sale for free, but always two. On a list of people or rooms (people-list.ts) it is one:
+ * nobody sees two doctors at once.
  */
-export const mostTogetherAt = ({ rules, floor }: { readonly rules: Pick<BookingRules, "mostTogether">; readonly floor: Pick<FloorPlan, "items"> }): number =>
-  rules.mostTogether ?? Math.min(CEILINGS.together, Math.max(2, Math.floor(floor.items.length / 4)));
+export const mostTogetherAt = ({ rules, floor }: { readonly rules: Pick<BookingRules, "mostTogether">; readonly floor: { readonly items: readonly unknown[]; readonly kind?: "list" } }): number =>
+  rules.mostTogether ?? (floor.kind === "list" ? 1 : Math.min(CEILINGS.together, Math.max(2, Math.floor(floor.items.length / 4))));
 
 type Seats = Pick<FloorItem, "people">;
 
@@ -64,11 +65,11 @@ export const TURN_STEP = 15;
 export const FLOOR_SHAPES = ["rect", "round"] as const;
 export type FloorShape = (typeof FLOOR_SHAPES)[number];
 
-const whole = (what: string, min: number, max: number) => {
+export const whole = (what: string, min: number, max: number) => {
   const error = `${what} is a whole number from ${min} to ${max}.`;
   return z.number(error).int(error).min(min, error).max(max, error);
 };
-const text = (what: string, maxLength: number) =>
+export const text = (what: string, maxLength: number) =>
   z
     .string(`A ${what} is text.`)
     .transform(collapseDisplayText)
@@ -109,7 +110,7 @@ export const FloorPlanInputSchema = z.strictObject({
   revision: z.number().int().optional(),
 });
 export type FloorPlanInput = z.input<typeof FloorPlanInputSchema>;
-type ReadFloorPlanInput = z.output<typeof FloorPlanInputSchema>;
+export type ReadFloorPlanInput =z.output<typeof FloorPlanInputSchema>;
 
 const StoredFloorPlan = z.object({
   ...size,
@@ -169,7 +170,7 @@ export function overlap(a: FloorBox, b: FloorBox): boolean {
   });
 }
 
-const sameName = (name: string) => name.toLocaleLowerCase("en");
+export const sameName = (name: string) => name.toLocaleLowerCase("en");
 
 /** Shape and sense of a plan from outside, before anything is written. The error names what to move. */
 export function checkFloorPlan(input: unknown): Outcome<ReadFloorPlanInput> {
@@ -199,7 +200,7 @@ export function checkFloorPlan(input: unknown): Outcome<ReadFloorPlanInput> {
 }
 
 /** The item already on the plan that each new one stands for, or null for one that has to be made. */
-export function matchItems(current: readonly FloorItem[], next: ReadFloorPlanInput["items"]): Outcome<readonly (FloorItem | null)[]> {
+export function matchItems<T extends Pick<FloorItem, "id" | "name">>(current: readonly T[], next: readonly { readonly id?: string; readonly name: string }[]): Outcome<readonly (T | null)[]> {
   const byId = new Map(current.map((i) => [i.id, i]));
   const named = new Set(next.flatMap((i) => (i.id === undefined ? [] : [i.id])));
   const byName = new Map(current.filter((i) => !named.has(i.id)).map((i) => [sameName(i.name), i]));

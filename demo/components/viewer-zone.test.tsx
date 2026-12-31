@@ -59,13 +59,14 @@ test("the booking page marks the calendar's today, not the visitor's", async () 
       <SearchParamsContext.Provider value={new URLSearchParams()}>
         <AppointmentsBooker
           record={record}
+          pickedId={null}
           prefill={{ name: "", email: "" }}
           signedIn={false}
           signInOn
           isOwner={false}
           contact={null}
           initialRequests={[]}
-          paidByCard={false}
+          paidIds={[]}
           autoPayCard={null}
           mailOn={false}
         />

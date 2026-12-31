@@ -1,5 +1,6 @@
 // The analytics script records each page's address and the one before it. A search address says where
-// somebody is looking, often where they are, so it is recorded as /search and nothing more.
+// somebody is looking, often where they are, and the address of /claim ends in the code that gives a
+// calendar away. So of these two only the page is recorded and nothing more.
 
 export const ANALYTICS_FILTER = "withoutSearchedPlace";
 
@@ -7,7 +8,8 @@ export const ANALYTICS_FILTER = "withoutSearchedPlace";
 export const ANALYTICS_FILTER_SCRIPT = `window.${ANALYTICS_FILTER} = function (type, payload) {
   function plain(address) {
     if (!address) return address;
-    return new URL(address, location.origin).pathname === "/search" ? address.split("?")[0] : address;
+    var page = new URL(address, location.origin).pathname;
+    return page === "/search" || page === "/claim" ? address.split("#")[0].split("?")[0] : address;
   }
   return Object.assign({}, payload, { url: plain(payload.url), referrer: plain(payload.referrer) });
 };`;

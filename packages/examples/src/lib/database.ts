@@ -37,7 +37,7 @@ export interface Database {
   /** All of it or none. A row that is there is replaced and keeps its place. Returns how many were removed. */
   change(store: string, put: readonly Entry[], remove: readonly string[]): number;
   /** All that `work` changes, or none. Other processes wait. */
-  inOneGo(work: () => void): void;
+  inOneGo<T>(work: () => T): T;
   /** Higher after every change to this store, by one, and after any change that another process makes. */
   stamp(store: string): number;
   /**

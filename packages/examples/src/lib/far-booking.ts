@@ -1,5 +1,6 @@
+import type { Held } from "./anyone-free";
 import { SIGN_IN_REQUIRED, type OpenTime, type Outcome } from "./bookable-service";
-import { DEFAULT_RULES, type CancelRule } from "./booking-rules";
+import { DEFAULT_RULES } from "./booking-rules";
 import { DEFAULT_DISPLAY } from "./calendar-displays";
 import { farId, isDeltatId, type FarId } from "./far-id";
 import type { FloorPlan } from "./floor-plan";
@@ -101,7 +102,7 @@ export function createFarBookings({ hub, budget, reads }: FarDeps) {
       return { ok: true, value: reply.value.times.map(({ start, end, free }) => ({ start, end, free: free.flatMap((i) => ids[i] ?? []) })) };
     },
 
-    async hold(name: string, ids: readonly string[], start: number, end: number, caller: HoldCaller): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
+    async hold(name: string, ids: readonly string[], start: number, end: number, caller: HoldCaller): Promise<Outcome<Held & { mail: MailReach }>> {
       const who = guestAt(name, caller.account);
       if ("ok" in who) return who;
       const question = Ask.safeParse({ kind: "hold", guest: who.guest, ids, start, end }).data;
@@ -111,7 +112,7 @@ export function createFarBookings({ hub, budget, reads }: FarDeps) {
       const reply = await who.asked.ask(name, question);
       if (reply.ok && reply.value.ok) {
         const { holdId, forMs, cancel } = reply.value.value;
-        return { ok: true, value: { holdId, expiresAt: Date.now() + forMs, cancel, mail: { kind: "only", email: null } } };
+        return { ok: true, value: { holdId, expiresAt: Date.now() + forMs, cancel, ids: ids.map((id) => farId(name, id)), mail: { kind: "only", email: null } } };
       }
       budget.refused(caller, ids.length);
       // Lost: their server may hold it until the hold runs out, and nobody can use that hold any more.

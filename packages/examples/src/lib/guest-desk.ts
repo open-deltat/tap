@@ -5,8 +5,9 @@ import { booksAtOnceFrom, CEILINGS } from "./booking-rules";
 import { ownersOnly } from "./guest-mail";
 import type { HoldBudget } from "./hold-budget";
 import { cancelMyBooking, listMyBookings, type MyBookingsDeps } from "./my-bookings";
+import { isList } from "./people-list";
 import { readPlaceDay } from "./place-service";
-import { isPlace } from "./place-times";
+import { isDrawn, isListed } from "./place-times";
 import { isOwnersOnly, nameTogether, type BookableRecord } from "./public-bookables";
 import { slotReadStart } from "./slots";
 import { placeOf, showsUnderName } from "./under-name";
@@ -34,6 +35,7 @@ export interface GuestDesk {
 export const guestAccount = (from: string, guest: string): string => `${from}#guest-${guest}`;
 
 const PAID_ELSEWHERE = "This is paid by card when it is booked, and that does not work through this address yet. Ask them directly.";
+const PICKED_ELSEWHERE = "Here you pick a person or room, and that does not work through this address yet. Ask them directly.";
 const GONE = { kind: "refused", error: HOLD_GONE.error, isLost: true } as const satisfies AnswerTo<"book">;
 
 const DAY_MS = 86_400_000;
@@ -51,6 +53,7 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
 
   const through = (record: BookableRecord): (typeof THROUGH)[number] => {
     if (record.bookingMode === "request") return "requests";
+    if (isListed(record)) return "people";
     return [record.id, ...(record.floor?.items ?? []).map((i) => i.id)].some((id) => payments.takesPayment(id)) ? "card" : "here";
   };
 
@@ -60,13 +63,14 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
     if (!asked || !record) return null;
     const { name, slotMinutes, timezone, priceCents, currency, week, floor } = record;
     const { email, questions, mostTogether } = record.rules;
-    return {
-      ...{ id: record.id, pickedId: asked.partOf ? id : null, name, slotMinutes, timezone, priceCents, currency, week, floor },
-      ...{ asked: { email, questions }, mostTogether, through: through(record) },
-    };
+    const about = { name, slotMinutes, timezone, priceCents, currency, week, asked: { email, questions }, mostTogether, through: through(record) };
+    // Its list is not said, so the link of one of them is answered for itself.
+    if (isList(floor)) return { ...about, id, pickedId: null, floor: null };
+    return { ...about, id: record.id, pickedId: asked.partOf ? id : null, floor };
   }
 
   // What the owner approves cannot be asked for through this address, so it is not offered here either.
+  // Nor can anybody on a list of people or rooms be picked: delt.at would have to know each one's hours.
 
   async function open(id: string): Promise<AnswerTo<"open">> {
     const now = deps.now();
@@ -82,7 +86,7 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
 
   async function day(id: string, on: string): Promise<AnswerTo<"day">> {
     const place = shown(id);
-    if (!isPlace(place)) return { ids: [], times: [] };
+    if (!isDrawn(place)) return { ids: [], times: [] };
     const ids = place.floor.items.map((i) => i.id);
     const at = new Map(ids.map((itemId, i) => [itemId, i]));
     const from = booksAtOnceFrom(place, deps.now());
@@ -140,6 +144,7 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
         case "hold": {
           const records = ask.ids.flatMap((id) => registry.get(id) ?? []);
           if (records.some((r) => r.bookingMode === "request")) return { ok: false, error: REQUESTS_ONLY };
+          if (records.some((r) => isListed(r.partOf === null ? r : registry.get(r.partOf)))) return { ok: false, error: PICKED_ELSEWHERE };
           if (ask.ids.some((id) => payments.takesPayment(id))) return { ok: false, error: PAID_ELSEWHERE };
           // delt.at says who the guest is and never where they are, and there an account takes a real address.
           const held = await holdPicked({ ...deps, canSignIn: false }, { account: guestAccount(from, ask.guest), address: from }, ask.ids, ask.start, ask.end);

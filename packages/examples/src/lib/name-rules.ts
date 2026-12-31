@@ -26,7 +26,7 @@ const RESERVED: ReadonlySet<string> = new Set([
   ...["noreply", "notifications", "notify", "ns1", "ns2", "ns3", "pop", "pop3", "postmaster", "preview", "proxy", "sandbox", "server", "smtp", "ssh", "ssl"],
   ...["staging", "static", "test", "vpn", "webhook", "webhooks", "webmail", "webmaster", "wpad", "www", "www1", "www2"],
   // This site's own addresses.
-  ...["actions", "api", "apple-icon", "auth", "bookings", "calendar", "callback", "compare", "dashboard", "demo", "demos", "docs", "embed", "embed-test"],
+  ...["actions", "api", "apple-icon", "auth", "bookings", "calendar", "callback", "claim", "compare", "dashboard", "demo", "demos", "docs", "embed", "embed-test"],
   ...["icon", "impressum", "llms", "mcp", "new", "opengraph-image", "robots", "search", "sign-in", "sitemap", "templates", "tools", "welcome"],
 ]);
 

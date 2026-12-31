@@ -4,6 +4,9 @@ import { useMemo, useState } from "react";
 import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
 import type { StartingPoint } from "@open-deltat/examples/lib/starting-points";
 import { Calendar } from "@open-deltat/examples/components/ui/calendar";
+import type { WeekHours } from "@open-deltat/examples/builder/schedule";
+import type { Who } from "@/components/booking/list-days";
+import { WhoPicker } from "@/components/booking/who-picker";
 import { dayKeyIn, keyOfPickerDate, pickerDateOf, type DayKey } from "@/components/booking/open-days";
 import { formatPrice } from "@/components/booking/price";
 import { FloorSurface, ItemShape, MarkShape } from "@/components/floor/floor-drawing";
@@ -32,7 +35,7 @@ export function BookingPreview({
   settings: Settings;
   plan: StartingPoint["plan"];
 }) {
-  const { slotMinutes, week, currency, asksFirst } = settings;
+  const { slotMinutes, week, currency, asksFirst, people } = settings;
   // Not a number while it is being typed: the preview then shows the times without a break.
   const turnoverMinutes = Number(settings.freeAfter) || 0;
   const priceCents = priceCentsOf(settings);
@@ -40,20 +43,38 @@ export function BookingPreview({
   const today = dayKeyIn(now, timezone);
   const [picked, setPicked] = useState<DayKey | null>(null);
 
-  // The week repeats, so its seven days say which days of the month are open.
-  const byWeekday = useMemo(() => {
-    const days = Array.from({ length: 7 }, (_, i) => plusDays(today, i + 1));
-    return new Map(days.map((day) => [weekdayOf(day), offeredTimes({ week, timezone, slotMinutes, turnoverMinutes, fromDay: day, toDay: day })]));
-  }, [today, week, timezone, slotMinutes, turnoverMinutes]);
-  const isOpen = (day: DayKey) => (byWeekday.get(weekdayOf(day))?.length ?? 0) > 0;
+  const [wanted, setWanted] = useState<Who>(null);
+  /** Null for anybody, and once they are taken off the list. */
+  const who = people?.some((p) => p.key === wanted) ? wanted : null;
 
-  const first = Array.from({ length: 7 }, (_, i) => plusDays(today, i + 1)).find(isOpen) ?? null;
+  const nextDays = useMemo(() => Array.from({ length: 7 }, (_, i) => plusDays(today, i + 1)), [today]);
+  // The week repeats, so its seven days say which days of the month are open. By who is picked: each
+  // on the list, and under null anybody, or the calendar itself.
+  const timesOf = useMemo(() => {
+    const inWeek = (own: WeekHours) => new Map(nextDays.map((day) => [weekdayOf(day), offeredTimes({ week: own, timezone, slotMinutes, turnoverMinutes, fromDay: day, toDay: day })]));
+    const each = (people ?? []).map((p) => [p.key, inWeek(p.week ?? week)] as const);
+    const anybody = new Map(
+      nextDays.map(weekdayOf).map((dow) => [dow, [...new Map(each.flatMap(([, times]) => (times.get(dow) ?? []).map((t) => [t.start, t]))).values()].sort((a, b) => a.start - b.start)])
+    );
+    return new Map<Who, ReturnType<typeof inWeek>>([[null, people ? anybody : inWeek(week)], ...each]);
+  }, [nextDays, week, people, timezone, slotMinutes, turnoverMinutes]);
+  const byWeekday = timesOf.get(who);
+  const isOpen = (day: DayKey) => (byWeekday?.get(weekdayOf(day))?.length ?? 0) > 0;
+
+  const first = nextDays.find(isOpen) ?? null;
   const day = picked !== null && isOpen(picked) ? picked : first;
-  const times = day ? (byWeekday.get(weekdayOf(day)) ?? []) : [];
+  const times = day ? (byWeekday?.get(weekdayOf(day)) ?? []) : [];
 
   const locale = useLocale();
   const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: plan ? "h23" : undefined, timeZone: timezone });
   const longDay = new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric" });
+  const shortDay = new Intl.DateTimeFormat(locale, { weekday: "short", day: "numeric", month: "short" });
+  const nextOf = (one: Who): string => {
+    const on = nextDays.find((d) => (timesOf.get(one)?.get(weekdayOf(d))?.length ?? 0) > 0);
+    const start = on && timesOf.get(one)?.get(weekdayOf(on))?.[0]?.start;
+    if (!on || !start) return "nothing free";
+    return `${on === nextDays[0] ? "tomorrow" : shortDay.format(pickerDateOf(on))}, ${clock.format(start)}`;
+  };
   // A table that costs nothing goes without saying, as on the page itself.
   const facts = [`${slotMinutes} min`, plan && !priceCents ? null : formatPrice(priceCents, currency), asksFirst ? "You confirm each one" : null];
 
@@ -67,6 +88,17 @@ export function BookingPreview({
             {facts.filter(Boolean).join(" · ")}
           </p>
         </div>
+        {people ? (
+          <WhoPicker
+            choices={[
+              { who: null, name: "No preference", about: null, next: nextOf(null) },
+              ...people.map((p) => ({ who: p.key, name: p.name.trim() || "No name yet", about: null, next: nextOf(p.key) })),
+            ]}
+            chosen={who}
+            disabled={false}
+            onChoose={setWanted}
+          />
+        ) : null}
         {day === null ? (
           <p className="py-10 text-center text-sm text-dt-ink-2">No times yet. Open at least one day.</p>
         ) : plan ? (

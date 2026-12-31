@@ -21,6 +21,8 @@ import type { ExportService } from "./export/export-service";
 import { EXPORT_INSTRUCTIONS, registerExportTool } from "./export/exports-mcp";
 import type { ImportService } from "./import/import-service";
 import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
+import { registerHandoverTool } from "./handover-mcp";
+import type { Handovers } from "./handover-service";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
 import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
@@ -124,6 +126,7 @@ export function createMeetingsMcpServer(
   direct: DirectBookings,
   imports: ImportService,
   exports: ExportService,
+  handovers: Handovers,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
   bookingBase: string | null,
   names?: AccountNames
@@ -147,6 +150,7 @@ export function createMeetingsMcpServer(
   registerSearchTool(server, search, bookingBase);
   registerImportTools(server, imports, askedOnce, bookingBase);
   registerExportTool(server, exports, caller, bookingBase);
+  registerHandoverTool(server, handovers, caller.principalId, bookingBase);
   registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
   if (names?.on()) registerNameTools(server, names, caller.principalId);
@@ -177,7 +181,7 @@ export function createMeetingsMcpServer(
           record.bookingMode === "soon"
             ? `The owner approves what starts before ${describeInstant(booksAtOnceFrom(record, Date.now()), record.timezone)}. Later times are booked at once: use find_free_times and hold_time.`
             : "The owner approves every time.",
-        good_to_know: rulesView(record.rules, record.floor !== null),
+        good_to_know: rulesView(record.rules, record.floor),
         asks_for: askedView(record.rules),
         free: slots.map((s) => ({
           start: new Date(s.start).toISOString(),

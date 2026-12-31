@@ -1,12 +1,13 @@
+import { busyDay, restaurantDemand } from "@open-deltat/shared/busy-hours";
 import * as restaurant from "../examples/restaurant/structure";
 import type { Answer } from "./booking-questions";
 import type { CreateCalendarArgs } from "./calendars-mcp";
 import type { Listing, ListingKind } from "./listings";
 import { startingPoints } from "./starting-points";
 
-// The made-up business somebody opens from their dashboard to see what a calendar here can do: each
-// feature stands where it lives, in a place with guests, an evening closed for a party and people who
-// wait for an answer. A new feature gets its example here, as a line on the calendar that shows it:
+// The made-up businesses somebody opens from their dashboard to see what a calendar here can do: each
+// feature stands where it lives, in a restaurant with guests, an evening closed for a party and people
+// who wait for an answer, and in a practice whose doctors each have days of their own. A new feature gets its example here, as a line on the calendar that shows it:
 // what create_calendar takes belongs in `args`, what happens on it afterwards in the lists below. If
 // it is not seen by opening that calendar, it also gets a line on the dashboard (example-group.tsx).
 //
@@ -21,7 +22,10 @@ export interface When {
 export interface ExampleBooking extends When {
   /** Null is the person who opened the example, so that Your bookings has one as well. */
   readonly guest: string | null;
-  /** Tables or seats by name, booked in one go. Left out where people book the calendar itself. */
+  /**
+   * Tables, seats, people or rooms by name, booked in one go. Left out where people book the calendar
+   * itself. Whoever isn't there then, because it is their day off, has no such booking.
+   */
   readonly tables?: readonly string[];
   /** To what the calendar's booking rules ask. */
   readonly answers?: readonly Answer[];
@@ -34,6 +38,7 @@ export interface ExampleRequest extends When {
   readonly approved?: true;
 }
 
+/** Moved on together to the first day on which it would have been open: nobody is away on their day off. */
 export interface ExampleClosing {
   readonly fromDay: number;
   readonly toDay: number;
@@ -60,40 +65,43 @@ const GUESTS = [
 ] as const;
 const guest = (n: number): string => GUESTS[n % GUESTS.length] ?? GUESTS[0];
 
-/** How a full day at the restaurant is seated. The two tables in one line are one large party. */
-const FULL_DAY: readonly { readonly at: string; readonly tables: readonly string[] }[] = [
-  { at: "11:00", tables: ["P1"] },
-  { at: "11:00", tables: ["D3"] },
-  { at: "13:00", tables: ["P2"] },
-  { at: "13:00", tables: ["P4"] },
-  { at: "13:00", tables: ["D2"] },
-  { at: "13:00", tables: ["B1", "B2"] },
-  { at: "15:00", tables: ["P3"] },
-  { at: "15:00", tables: ["D4"] },
-  { at: "17:00", tables: ["P2"] },
-  { at: "17:00", tables: ["D2"] },
-  { at: "17:00", tables: ["VIP1"] },
-  { at: "19:00", tables: ["P2"] },
-  { at: "19:00", tables: ["P4"] },
-  { at: "19:00", tables: ["D3"] },
-  { at: "19:00", tables: ["D5", "D6"] },
-  { at: "19:00", tables: ["B3", "B4", "B5"] },
-];
+/** Who sits together at the restaurant. The two tables in one are one large party. */
+const PARTIES = ["P1", "P2", "P3", "P4", "D1", "D2", "D3", "D4", "D5 D6", "VIP1", "VIP2", "B1 B2", "B3 B4 B5", "B6 B7", "B8", "B9 B10"] as const;
+
+/** How much of what a day will have is booked already, by how many days ahead it is. */
+const BOOKED_AHEAD = [1, 1, 0.9, 0.6, 0.45, 0.35, 0.25] as const;
 
 /** The evening the place is closed for once, for the party in the private room, and who had booked before that. */
 const PARTY = { inDays: 1, from: "17:00", stillComes: "D3" } as const;
+
+/** The table that is broken, until it is mended. */
+const BROKEN = { fromDay: 0, toDay: 2, hours: null, tables: [restaurant.BLOCKED_TABLE] } as const;
+
+/** Where the person who opened the example sits. */
+const YOURS = { inDays: 2, at: "19:00", table: "P1" } as const;
 
 /** Times at the restaurant the dashboard points to: two tables booked as one, and the evening nobody new can come. */
 export const LARGE_PARTY: When & { readonly table: string } = { inDays: 0, at: "19:00", table: "D5" };
 export const CLOSED_EVENING: When = { inDays: PARTY.inDays, at: "19:00" };
 
-/** Today is full, and every day after it a little emptier, as days ahead are. */
-const dinners: readonly ExampleBooking[] = Array.from({ length: EXAMPLE_DAYS }, (_, inDays) =>
-  FULL_DAY.flatMap(({ at, tables }, i): ExampleBooking[] => {
-    const comes = inDays === PARTY.inDays && at >= PARTY.from ? at === "19:00" && tables.includes(PARTY.stillComes) : (i * 5 + inDays) % 8 >= inDays;
-    return comes ? [{ inDays, at, tables, guest: guest(inDays * 3 + i) }] : [];
+/** Full at seven, as a restaurant is, quiet in the afternoon, and emptier the further ahead the day is. */
+const dinners: readonly ExampleBooking[] = BOOKED_AHEAD.flatMap((share, inDays) =>
+  busyDay(PARTIES, {
+    key: `day ${inDays}`,
+    opens: 11,
+    closes: 22,
+    every: 120,
+    takes: restaurant.SEATING_MINUTES + restaurant.TURNOVER_MINUTES,
+    demand: (hour, weekday) => restaurantDemand(hour, weekday) * share,
+  }).flatMap(({ place: party, hour }, i): ExampleBooking[] => {
+    const at = `${hour}:00`;
+    const tables = party.split(" ");
+    const isShut = (tables.includes(restaurant.BLOCKED_TABLE) && inDays <= BROKEN.toDay) || (inDays === PARTY.inDays && at >= PARTY.from);
+    const stillComes = inDays === PARTY.inDays && at === CLOSED_EVENING.at && tables.includes(PARTY.stillComes);
+    const isYours = inDays === YOURS.inDays && at === YOURS.at && tables.includes(YOURS.table);
+    return isShut && !stillComes ? [] : [{ inDays, at, tables, guest: isYours ? null : guest(inDays * 3 + i) }];
   })
-).flat();
+);
 
 /** How many come to the class on each day; the second one is full. */
 const CLASS_PLACES = 8;
@@ -104,6 +112,35 @@ const inClass: readonly ExampleBooking[] = [5, CLASS_PLACES, 3, 6, 2, 4, 1].flat
     ...{ inDays, at: "17:00", guest: guest(inDays * 7 + i) },
     answers: i % 3 === 0 ? [{ question: CLASS_QUESTION, answer: cannotEat(inDays + i / 3) }] : [],
   }))
+);
+
+const [MORNING, AFTERNOON] = [{ from: "08:00", to: "12:00" }, { from: "14:00", to: "18:00" }];
+
+/** The doctor who can't come in, on their first day at work after today. Whoever had booked before is still on it. */
+export const AWAY = { name: "Dr. Maple", fromDay: 1 } as const;
+
+const PRACTICE = {
+  name: "Old Town Practice",
+  slot_minutes: 30,
+  weekly_hours: { monday: [MORNING, AFTERNOON], tuesday: [MORNING, AFTERNOON], wednesday: [MORNING, AFTERNOON], thursday: [MORNING, AFTERNOON], friday: [MORNING] },
+  people_or_rooms: [
+    { name: AWAY.name, weekly_hours: { monday: [MORNING, AFTERNOON], tuesday: [MORNING], thursday: [MORNING, AFTERNOON], friday: [MORNING] } },
+    // Also on a Saturday, when the practice itself is closed.
+    { name: "Dr. Birch", weekly_hours: { tuesday: [AFTERNOON], wednesday: [MORNING, AFTERNOON], thursday: [AFTERNOON], saturday: [{ from: "09:00", to: "13:00" }] } },
+    { name: "Dr. Cedar", weekly_hours: { monday: [MORNING], wednesday: [MORNING], friday: [MORNING] } },
+  ],
+} satisfies Omit<CreateCalendarArgs, "timezone">;
+
+/** Beside the doctors and not among them: whoever takes any doctor doesn't want to be given the room. */
+const ROOM = { name: "Treatment room", slot_minutes: 60, weekly_hours: PRACTICE.weekly_hours } satisfies Omit<CreateCalendarArgs, "timezone">;
+
+/** When somebody comes on each day, as at the restaurant: more today than at the end of the week. */
+const appointmentsAt = (times: readonly string[], who: number, tables?: readonly string[]): readonly ExampleBooking[] =>
+  Array.from({ length: EXAMPLE_DAYS }, (_, inDays) =>
+    times.flatMap((at, i): ExampleBooking[] => ((i * 3 + who * 2 + inDays) % 8 >= 2 + inDays / 2 ? [{ inDays, at, tables, guest: guest(inDays * 5 + who * 7 + i) }] : []))
+  ).flat();
+const appointments = PRACTICE.people_or_rooms.flatMap(({ name }, who) =>
+  appointmentsAt(["08:00", "09:00", "09:30", "10:30", "11:00", "14:00", "15:30", "16:00", "17:00"], who, [name])
 );
 
 const everyDay = (from: string, to: string) => {
@@ -121,11 +158,11 @@ export const EXAMPLE_PLAN = place.plan;
 export const EXAMPLE_CALENDARS: readonly ExampleCalendar[] = [
   {
     args: place.args,
-    bookings: [...dinners, { inDays: 2, at: "19:00", tables: ["P1"], guest: null }],
+    bookings: dinners,
     requests: [],
     closed: [
       { fromDay: PARTY.inDays, toDay: PARTY.inDays, hours: { from: PARTY.from, to: "22:00" }, tables: null },
-      { fromDay: 0, toDay: 2, hours: null, tables: [restaurant.BLOCKED_TABLE] },
+      BROKEN,
     ],
     kind: "food/restaurant-table",
   },
@@ -151,7 +188,18 @@ export const EXAMPLE_CALENDARS: readonly ExampleCalendar[] = [
     closed: [],
     kind: "service/lesson",
   },
+  {
+    args: PRACTICE,
+    bookings: appointments,
+    requests: [],
+    closed: [{ fromDay: AWAY.fromDay, toDay: AWAY.fromDay, hours: null, tables: [AWAY.name] }],
+    kind: "health/doctor",
+  },
+  { args: ROOM, bookings: appointmentsAt(["08:00", "10:00", "11:00", "14:00", "16:00"], 3), requests: [], closed: [], kind: "room/studio" },
 ];
+
+/** The calendars of the practice, by name. The others are the restaurant's. */
+export const PRACTICE_NAMES: readonly string[] = [PRACTICE.name, ROOM.name];
 
 /** The search result an example calendar would be. Whoever renames it still gets one. */
 export const exampleListing = ({ name }: { readonly name: string }): Listing => {

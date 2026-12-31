@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { callerIp } from "@open-deltat/examples/lib/caller";
 import { farId, readFarId } from "@open-deltat/examples/lib/far-id";
 import { accountNames, farBookings } from "@open-deltat/examples/lib/names-live";
-import { isPlace } from "@open-deltat/examples/lib/place-times";
+import { isDrawn } from "@open-deltat/examples/lib/place-times";
 import { AmbientBackground } from "@/components/ambient-background";
 import { AppointmentsView } from "@/components/booking/appointments-view";
 import { BookableView } from "@/components/booking/bookable-view";
@@ -13,6 +13,7 @@ import { NotNow } from "@/components/names/not-now";
 const NOT_THROUGH_HERE = {
   card: "Times here are paid by card when you book, and that does not work through this address yet. Ask them directly to book one.",
   requests: "Here you ask for a time and they confirm it, and that does not work through this address yet. Ask them directly.",
+  people: "Here you pick a person or room, and that does not work through this address yet. Ask them directly.",
 } as const;
 
 // The same booking page as /b/<id>, for a calendar on somebody's own server, or on this site when the
@@ -43,5 +44,5 @@ export default async function NameBookingPage({ params }: { params: Promise<{ na
       </main>
     );
   }
-  return isPlace(record) ? <PlaceView place={record} pickedId={pickedId} onTheirServer /> : <AppointmentsView record={record} onTheirServer />;
+  return isDrawn(record) ? <PlaceView place={record} pickedId={pickedId} onTheirServer /> : <AppointmentsView record={record} pickedId={null} onTheirServer />;
 }
