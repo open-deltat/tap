@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BOX_RING, cellUnder, PROFILE, rowOf, SEAT_TOTAL, seatPlace, SECTIONS, sectionPlaces, sectionUnder, shareOut, surfaceHeight } from "../bowl";
+import { BOX_RING, cellUnder, PROFILE, rowOf, SEAT_TOTAL, seatPlace, SECTIONS, sectionPlaces, sectionUnder, shareOut, surfaceHeight, withNeighbours } from "../bowl";
 import { END, locate, pointAt, rowLength, START, walk } from "../oval";
 import { TIERS } from "../structure";
 
@@ -78,6 +78,16 @@ describe("the stands", () => {
   test("rows count up from the pitch", () => {
     expect(rowOf(SECTIONS[0], 0)).toEqual({ row: 0, place: 0 });
     expect(rowOf(SECTIONS[0], SECTIONS[0].rowCounts[0])).toEqual({ row: 1, place: 0 });
+  });
+
+  test("a stand's neighbours are in its own tier, round the corner too", () => {
+    for (const s of SECTIONS) {
+      const [own, before, after] = withNeighbours(s);
+      expect(own).toBe(s);
+      expect([before.ring, after.ring]).toEqual([s.ring, s.ring]);
+      expect(withNeighbours(after)[1]).toBe(s);
+    }
+    expect(withNeighbours(SECTIONS[0]).map((s) => s.idx)).toEqual([0, TIERS[0].sections - 1, 1]);
   });
 
   test("sharing out loses no seat", () => {

@@ -116,10 +116,10 @@ float lounge() {
   // What stands in the room, nearest first: a row of armchairs, then lamps hanging over the bar.
   vec2 chair = across(sight, 1.1 / into, 1.3);
   vec2 seat = abs(vec2(chair.x, from + sight.y * 1.1 / into - 0.45)) - vec2(0.3, 0.33);
-  if (reach > 1.1 / into && length(max(seat, 0.0)) < 0.12) return 0.2 + 0.12 * smoothstep(-0.1, 0.1, seat.y);
+  if (reach > 1.1 / into && length(max(seat, 0.0)) < 0.12) return 0.03;
   vec2 lamp = across(sight, 2.4 / into, 1.05);
   float hung = from + sight.y * 2.4 / into - 2.05;
-  if (reach > 2.4 / into && length(vec2(lamp.x, hung)) < 0.13) return 1.9;
+  if (reach > 2.4 / into && length(vec2(lamp.x, hung)) < 0.13) return 7.0;
   if (reach > 2.4 / into && abs(lamp.x) < 0.014 && hung > 0.0) return 0.25;
 
   if (deep < 3.19) return high > 1.0 ? 0.62 : 0.16 + 0.1 * deep;

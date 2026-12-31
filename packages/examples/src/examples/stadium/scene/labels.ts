@@ -29,7 +29,7 @@ const QUIET = `${STAND} bg-dt-surface/85 text-dt-ink`;
 const LOUD = `${STAND} bg-dt-ink text-dt-on-ink`;
 const PIN = `${TAG} bg-dt-ink px-2.5 py-1.5 text-[12px] font-semibold text-dt-on-ink shadow-dt-float`;
 const HINT = `${TAG} border border-dt-line bg-dt-surface px-2.5 py-1.5 text-[12px] font-medium text-dt-ink shadow-dt-float`;
-const GAP = 5;
+const GAP = 8;
 const HIGH = 19;
 /**
  * Pixels to a metre from which every stand has room for its name, and up to which it needs one. The
@@ -56,7 +56,7 @@ type Anchor = (typeof ANCHORS)[number];
 function isBehind({ theta, ring, isBox }: Anchor, orbit: Orbit): boolean {
   const facing = Math.cos(orbit.azimuth - theta);
   if (isBox) return facing > -0.3 && orbit.elevation < 1.25;
-  return ring !== 2 && facing > 0.35 && orbit.elevation < 0.95;
+  return ring !== 2 && facing > 0 && orbit.elevation < 0.95;
 }
 
 export function createLabels(layer: HTMLElement) {

@@ -82,9 +82,10 @@ export function StadiumView(props: StadiumViewProps) {
   }, [scene, stands, seats]);
 
   useEffect(() => {
-    // Every seat gets its light. Picked neighbours share one name, own seats of a stand one "Yours".
+    // Every seat gets its light. Picked neighbours share one name; own seats close together one "Yours".
+    const apart = (mine: readonly number[]) => [...mine].sort((a, b) => a - b).filter((cell, i, all) => i === 0 || cell - all[i - 1] > 3);
     const lit = (section: Section, cells: readonly number[], names: ReadonlyMap<number, string>) => cells.map((cell) => ({ section, cell, text: names.get(cell) ?? null }));
-    const own = (seats ?? []).flatMap((s, i) => (s ? lit(SECTIONS[i], s.mine, new Map(s.mine.slice(0, 1).map((cell) => [cell, "Yours"]))) : []));
+    const own = (seats ?? []).flatMap((s, i) => (s ? lit(SECTIONS[i], s.mine, new Map(apart(s.mine).map((cell) => [cell, "Yours"]))) : []));
     if (!selection) return scene?.setMine(own);
     const { section, cells } = selection;
     const names = section.isBox ? [[0, stands[section.index]?.name ?? ""] as const] : seatRuns(section, cells).map((run) => [run.cell, run.text] as const);

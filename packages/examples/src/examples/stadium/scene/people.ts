@@ -28,11 +28,12 @@ void main() {
   float c = cos(facing), s = sin(facing);
   vec3 world = iPlace.xyz + vec3(p.z * c + p.x * s, p.y, p.z * s - p.x * c);
   vNormal = vec3(normal.z * c + normal.x * s, normal.y, normal.z * s - normal.x * c);
-  // Coats, trousers and hair, each picked on its own, so no two neighbours are the same person.
+  // Coat and trousers are picked on their own, so no two neighbours are the same person. Heads stay
+  // one quiet tone: they are what the eye goes to, and this is a model, not a portrait.
   vec3 coat = uCloth[int(fract(iLook.y * 91.7) * ${CLOTHS}.0)] * (0.85 + other * 0.3);
   vec3 trousers = uCloth[int(fract(iLook.y * 53.1) * 3.0)] * 0.7;
-  vec3 hair = uCloth[int(fract(iLook.y * 17.9) * 4.0)] * 0.8;
-  vec3 worn = position.y > ${NECK} ? hair : position.y < ${LAP} && position.z < 0.0 ? trousers : coat;
+  vec3 head = uCloth[3] * (0.8 + fract(iLook.y * 17.9) * 0.35);
+  vec3 worn = position.y > ${NECK} ? head : position.y < ${LAP} ? trousers : coat;
   vColour = iLook.x > 2.5 ? uMine : worn;
   vWorld = world;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);

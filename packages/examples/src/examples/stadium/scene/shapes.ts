@@ -43,12 +43,12 @@ export function chairGeometry(): BufferGeometry {
   return merge([pan, back, foot]);
 }
 
-/** Shoulders down to the seat, as radius and height. */
-const BODY = [[0.15, 0.46], [0.172, 0.66], [0.205, 0.86], [0.19, 0.96], [0.115, 1.03], [0.05, 1.07]] as const;
+/** Shoulders down to the seat, as radius and height. The two close rings are where the coat ends. */
+const BODY = [[0.15, 0.46], [0.164, 0.575], [0.166, 0.585], [0.172, 0.66], [0.205, 0.86], [0.19, 0.96], [0.115, 1.03], [0.05, 1.07]] as const;
 
 /** Above this height is the head, below the other one the legs. */
 export const NECK = 1.075;
-export const LAP = 0.6;
+export const LAP = 0.58;
 
 /** Somebody seated, hands on their knees. Few corners on purpose: there can be tens of thousands. */
 export function figureGeometry(): BufferGeometry {
@@ -58,13 +58,13 @@ export function figureGeometry(): BufferGeometry {
   const limbs = [-1, 1].flatMap((side) => {
     const thigh = new CapsuleGeometry(0.078, 0.3, 1, 6);
     thigh.rotateX(Math.PI / 2);
-    thigh.translate(side * 0.095, 0.53, -0.14);
+    thigh.translate(side * 0.095, 0.5, -0.14);
     const shin = new CapsuleGeometry(0.058, 0.34, 1, 5);
     shin.translate(side * 0.1, 0.27, -0.33);
     const arm = new CapsuleGeometry(0.048, 0.4, 1, 5);
     arm.rotateX(0.62);
     arm.rotateZ(side * 0.1);
-    arm.translate(side * 0.2, 0.79, -0.06);
+    arm.translate(side * 0.2, 0.81, -0.06);
     return [thigh, shin, arm];
   });
   const head = new SphereGeometry(0.1, 9, 7);

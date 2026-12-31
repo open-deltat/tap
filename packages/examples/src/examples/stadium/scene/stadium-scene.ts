@@ -424,7 +424,7 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
       const spots = mine.map((m) => ({ ...m, place: seatPlace(m.section, m.cell) }));
       state.mine = spots.map(({ place }) => ({ at: place, since: null }));
       beams.set([...state.mine, ...state.arrivals]);
-      labels.setPins(spots.flatMap(({ place, text, section }): Pin[] => (text ? [{ at: { ...place, y: place.y + (section.isBox ? 3.4 : 1) }, text }] : [])));
+      labels.setPins(spots.flatMap(({ place, text, section }): Pin[] => (text ? [{ at: { ...place, y: place.y + (section.isBox ? 3.4 : 1.35) }, text }] : [])));
       invalidate();
     },
     flyTo(section) {
