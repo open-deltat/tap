@@ -13,7 +13,7 @@ import { ensureBuilderCalendar } from "./builder/seed";
 import type { ExampleId } from "./config";
 
 // Maps each example to its (idempotent) seed action. Seeding a deployment = run the seeds for
-// the enabled examples only; each demo also self-seeds on mount, so this is for pre-population.
+// the enabled examples only; each demo also self-seeds when its page is read, so this is for pre-population.
 export const SEEDS: Record<ExampleId, () => Promise<unknown>> = {
   airline: seedAirline,
   theater: seedTheater,

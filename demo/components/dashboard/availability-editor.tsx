@@ -11,11 +11,8 @@ import type { WeekHours } from "@open-deltat/examples/builder";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
+import { LIMITS } from "@open-deltat/examples/lib/site-limits";
 import { InfoHint } from "@/components/ui/tooltip";
-
-// Kept in sync with ALLOWED_SLOT_MINUTES in bookable-service (server-only; not imported into the
-// client bundle). The server action re-validates against the authoritative list.
-export const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
 
 export function AvailabilityEditor({
   id,
@@ -72,7 +69,8 @@ export function AvailabilityEditor({
             onChange={(e) => setSlotMinutes(Number(e.target.value))}
             className="border-input bg-background focus-visible:ring-ring/50 h-9 rounded-md border px-3 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
           >
-            {SLOT_OPTIONS.map((m) => (
+            {/* The one it has may be from before the site's list was changed. */}
+            {[...new Set([...LIMITS.slotMinutes, initialSlotMinutes])].sort((a, b) => a - b).map((m) => (
               <option key={m} value={m}>
                 {m} minutes
               </option>

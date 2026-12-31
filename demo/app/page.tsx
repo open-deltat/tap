@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { enabledExamples, type ExampleMeta } from "@open-deltat/examples/manifest";
-import Meet from "@open-deltat/examples/meet";
+import { EXAMPLES } from "@open-deltat/examples/pages";
 import { InlineStage } from "@open-deltat/examples/components/stage-mode";
 import { pageMetadata, webPageLd, faqPageLd, SITE } from "@/lib/seo";
 import { JsonLd } from "@/components/json-ld";
@@ -189,7 +189,7 @@ function Landing() {
           lead="A calendar can only show you five lists. Δt works out when they overlap, every time you ask. This is the real thing, running on Δt right now. Try it."
         >
           <InlineStage>
-            <Meet />
+            <EXAMPLES.meet />
           </InlineStage>
           {meet && (
             <div className="mt-2 text-center">

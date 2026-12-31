@@ -49,6 +49,13 @@ describe("creating a calendar", () => {
     expect(listed).toMatchObject({ capacity: 12, bufferMinutes: 15, slotMinutes: 60 });
   });
 
+  test("5-minute appointments are there for the owner who asks for them", async () => {
+    const { calendars } = setup();
+    const made = must(await calendars.create(OWNER, consultations));
+    expect(made.slotMinutes).toBe(30);
+    expect(must(await calendars.update(OWNER, made.id, { slotMinutes: 5 })).slotMinutes).toBe(5);
+  });
+
   test("a calendar that takes meeting requests is created in that mode", async () => {
     const { calendars, registry } = setup();
     const made = must(await calendars.create(OWNER, { ...consultations, takesMeetingRequests: true }));
@@ -63,7 +70,7 @@ describe("creating a calendar", () => {
       { timezone: "Mars/Olympus_Mons" },
       { timezone: "" },
       { name: "   " },
-      { slotMinutes: 45 },
+      { slotMinutes: 7 },
       { capacity: 0 },
       { capacity: 501 },
       { capacity: 1.5 },

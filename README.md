@@ -130,7 +130,7 @@ export default { transpilePackages: ["@open-deltat/examples"] };
 Then import a whole example, or the pieces beneath it, by subpath:
 
 ```ts
-import Gym from "@open-deltat/examples/gym";                    // a full example component
+import { EXAMPLES } from "@open-deltat/examples/pages";         // whole examples, for a server component: <EXAMPLES.gym />
 import { Stage } from "@open-deltat/examples/components/stage"; // shared booker UI
 import { dt } from "@open-deltat/examples/lib/deltat";          // the deltat client
 import { enabledExampleIds } from "@open-deltat/examples/config";

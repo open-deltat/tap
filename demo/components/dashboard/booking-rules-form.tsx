@@ -8,7 +8,7 @@ import { saveBookingRules } from "@open-deltat/examples/actions/my-bookables";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { MAX_QUESTIONS, MAX_QUESTION_LENGTH, type FieldErrors, type QuestionKind } from "@open-deltat/examples/lib/booking-questions";
-import { CEILINGS, changeRules } from "@open-deltat/examples/lib/booking-rules";
+import { CEILINGS, DEFAULT_RULES, changeRules, personLimit } from "@open-deltat/examples/lib/booking-rules";
 import { isListed } from "@open-deltat/examples/lib/place-times";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { Field, TextArea, type Described } from "@/components/form-fields";
@@ -16,7 +16,7 @@ import { Select } from "@/components/search/fields";
 import { cn } from "@/lib/utils";
 import { changeOf, draftOf, moreRules, newQuestion, NOTICE_UNITS, shownFromStart, type Limit, type MoreRule, type NoticeUnit, type QuestionDraft, type RulesDraft } from "./rules-draft";
 
-// Everything an owner decides about how people book, in one place: the five rules most owners look at,
+// Everything an owner decides about how people book, in one place: the six rules most owners look at,
 // and the rest behind "more" until it is set. Checked with the server's own schema, first on saving and
 // then with every key.
 
@@ -33,7 +33,6 @@ const KINDS: Record<QuestionKind, string> = {
 const MORE_IN_WORDS = [
   ["mode", "approval"],
   ["requireLoginToBook", "sign-in"],
-  ["bookingsPerPerson", "limits"],
   ["bookingsPerDay", "limits"],
   ["bookingsPerWeek", "limits"],
   ["mostTogether", "limits"],
@@ -62,7 +61,8 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
   const errors = tried ? errorsIn(draft) : {};
   const set = (change: Partial<RulesDraft>) => setDraft((now) => ({ ...now, ...change }));
 
-  const limitsPeople = draft.bookingsPerPerson.trim() !== "";
+  const limitsPeople = draft.perPersonKind === "own";
+  const usualPerPerson = personLimit(DEFAULT_RULES);
   const paid = (record.priceCents ?? 0) > 0;
   /** Why people sign in whatever the owner ticks. */
   const signInBecause =
@@ -96,7 +96,7 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
     });
   };
 
-  const number = (name: "askWithinHours" | "aheadDays" | "cancelHours", described: Described) => (
+  const number = (name: "askWithinHours" | "aheadDays" | "cancelHours" | "bookingsPerPerson", described: Described) => (
     <Input {...described} inputMode="numeric" value={draft[name]} onChange={(e) => set({ [name]: e.target.value })} maxLength={6} className="h-11 w-24 sm:h-9" />
   );
   const limit = (name: Limit, label: string, { note, empty = "No limit", className }: { note?: ReactNode; empty?: string; className?: string } = {}) =>
@@ -159,6 +159,21 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
             </div>
           )}
         </Field>
+      </Group>
+
+      <Group legend="How many bookings one person can have ahead">
+        <Choice name="perPerson" value="usual" now={draft.perPersonKind} onPick={() => set({ perPersonKind: "usual" })} label={usualPerPerson === null ? "Any number" : `${usualPerPerson}, as usual on this site`}>
+          {usualPerPerson !== null && signInBecause === null && !draft.requireLoginToBook ? "Only people who sign in are counted." : null}
+        </Choice>
+        <Choice name="perPerson" value="own" now={draft.perPersonKind} onPick={() => set({ perPersonKind: "own" })} label="Another number" />
+        {limitsPeople ? (
+          <Field id="rule-bookingsPerPerson" label="Bookings" error={errors.bookingsPerPerson} note="People have to sign in, so that they can be counted." className="pl-7">
+            {(described) => number("bookingsPerPerson", described)}
+          </Field>
+        ) : null}
+        {usualPerPerson !== null || draft.perPersonKind === "none" ? (
+          <Choice name="perPerson" value="none" now={draft.perPersonKind} onPick={() => set({ perPersonKind: "none" })} label="No limit" />
+        ) : null}
       </Group>
 
       <Group legend="Guests can cancel by themselves">
@@ -238,7 +253,6 @@ export function BookingRulesForm({ record, turnoverMinutes }: { record: Bookable
           {shown.some((name) => name !== "mode" && name !== "requireLoginToBook") ? (
             <Group legend="At most">
               <div className="grid gap-4 sm:grid-cols-2">
-                {limit("bookingsPerPerson", "Bookings one person can have ahead", { note: limitsPeople ? "People have to sign in, so that they can be counted." : undefined, className: "sm:col-span-2" })}
                 {limit("bookingsPerDay", "Bookings on one day")}
                 {limit("bookingsPerWeek", "Bookings in one week")}
                 {isListed(record)

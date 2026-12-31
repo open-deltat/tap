@@ -76,12 +76,12 @@ export async function ensureGym(): Promise<GymData> {
     const children = await dt.resources.get({ parentId: existingId });
     // Roof before rooms (SQLSTATE 23514), then top up each course and enroll into what opened.
     const window = await ensureOpenWindow(existingId, { from });
-    for (const child of children) {
-      const def = COURSES.find((c) => c.name === child.name);
-      if (!def) continue;
-      const opened = await ensureSchedule(child.id, def.schedule, { from });
-      await fillClasses(child.id, def, opened);
-    }
+    await Promise.all(
+      children.map(async (child) => {
+        const def = COURSES.find((c) => c.name === child.name);
+        if (def) await fillClasses(child.id, def, await ensureSchedule(child.id, def.schedule, { from }));
+      })
+    );
     return {
       rootId: existingId,
       courses: children.map((c) => ({ id: c.id, name: c.name ?? "Class", capacity: c.capacity })),

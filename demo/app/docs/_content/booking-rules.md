@@ -6,6 +6,7 @@ Every calendar has its own booking rules: how many, how far ahead, until when, a
 | --- | --- | --- |
 | How far ahead | 60 days | 0 to 365 days, or only the days between two dates |
 | How late | Until it starts | Up to 90 days before the start |
+| Bookings one person has ahead | 5 | 1 to 1,000, or no limit |
 | Guests cancel by themselves | Until it starts | Until some hours before, or never |
 | Email address | People may leave one | Not asked, optional, or required |
 | Your own questions | None | Up to 10 |
@@ -16,11 +17,28 @@ These stand behind **More rules**. One that you set is always shown.
 | --- | --- | --- |
 | Who says yes | Everything is booked at once | You approve each booking, or only what starts within some hours |
 | Who can book | People who sign in | Everybody |
-| Bookings one person has ahead | No limit | 1 to 1,000 |
 | Bookings a day, and a week | No limit | 1 to 1,000 |
 | Tables or seats one person has at the same time | A quarter of the plan, 2 to 10 | 1 to 10 |
 
-The highest numbers protect the site for everybody, so they are the same for every calendar. For the same reason one account never holds more than two times at once on the whole site.
+The highest numbers protect the site for everybody, so they are the same for every calendar.
+
+## What nobody can go past
+
+These keep room for everybody, and no owner can change them. They are the numbers of delt.at; whoever runs [a site of their own](/docs/self-host#limits) chooses theirs.
+
+| What | At most |
+| --- | --- |
+| Times one account holds at once, on the whole site | 2 |
+| Bookings one account has ahead, on all calendars of other people | 100 |
+| Bookings of one calendar, with all its tables | 10,000 |
+| Bookings of one owner, on all their calendars | 25,000 |
+| Calendars of one owner | 20 |
+| Bookings one owner brings over from old calendars | 5,000 |
+| Old calendars one owner brings over in a day | 10 |
+
+A calendar counts what is booked and what was: a booking leaves the count about a week after it is over, or within a day or so of being cancelled.
+
+Whoever holds more than 20 times or sends more than 30 requests in an hour is blocked for 30 seconds, then for a minute, and each time for twice as long, up to a week. During a block they can still see and cancel what they booked.
 
 You are not bound by your own rules. On your calendar you can book a full day, a time that starts in five minutes, or leave a required question open. Only how far your hours are written ahead counts for you too.
 
@@ -36,7 +54,7 @@ Your own limits do not stop you. If an approval goes past one of them, you are t
 
 ## Limits per person need an account
 
-A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you limit how many bookings one person has ahead, people have to sign in to book, and the dashboard says so. A request that waits for your answer counts like a booking, so nobody gets past the limit by asking first and booking after.
+A person is counted by the account they sign in with. A typed email address does not count, because anybody can type another one. So if you choose a number yourself, people have to sign in to book, and the dashboard says so. The usual 5 does not ask for that: if you let people book without an account, those who do are not counted. A request that waits for your answer counts like a booking, so nobody gets past the limit by asking first and booking after.
 
 ## What a required email proves
 

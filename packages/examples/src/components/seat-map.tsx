@@ -71,7 +71,7 @@ function buildGrid(seats: SeatInfo[]): Grid {
 
   const seatByPos = new Map<string, SeatInfo>();
   for (const p of resolved) {
-    seatByPos.set(`${p.parsed.row}-${p.parsed.col}`, { id: p.id, name: p.name });
+    seatByPos.set(`${p.parsed.row}-${p.parsed.col}`, p);
   }
 
   const gridRows: (SeatInfo | null)[][] = allRows.map((row) =>

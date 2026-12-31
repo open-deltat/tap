@@ -36,6 +36,7 @@ describe("saving without touching anything changes nothing", () => {
   test.each([
     ["the defaults", record()],
     ["everything set", record(EVERYTHING, "soon")],
+    ["no limit for one person", record({ bookingsPerPerson: "none" })],
     ["a notice that is no whole hour", record({ noticeMinutes: 90 })],
   ])("%s", (_, from) => {
     expect(saved(from, {}, true)).toEqual({ ok: true, value: from.rules });
@@ -50,14 +51,14 @@ describe('what stands behind "more"', () => {
   test("all of it on a new calendar, and only what the calendar can have", () => {
     expect(shownFromStart(NEW)).toEqual([]);
     expect(shownFromStart({ ...NEW, floor: PLAN })).toEqual([]);
-    expect(moreRules(false)).toEqual(["mode", "requireLoginToBook", "bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek"]);
-    expect(moreRules(true)).toEqual(["requireLoginToBook", "bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek", "mostTogether"]);
+    expect(moreRules(false)).toEqual(["mode", "requireLoginToBook", "bookingsPerDay", "bookingsPerWeek"]);
+    expect(moreRules(true)).toEqual(["requireLoginToBook", "bookingsPerDay", "bookingsPerWeek", "mostTogether"]);
   });
 
   test("a rule that is set is not behind it", () => {
     expect(shownFromStart({ ...NEW, bookingMode: "soon" })).toEqual(["mode"]);
     expect(shownFromStart({ ...NEW, requireLoginToBook: false })).toEqual(["requireLoginToBook"]);
-    for (const name of ["bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek"] as const) {
+    for (const name of ["bookingsPerDay", "bookingsPerWeek"] as const) {
       expect(shownFromStart({ ...NEW, rules: { ...DEFAULT_RULES, [name]: 3 } })).toEqual([name]);
     }
     expect(shownFromStart({ ...NEW, floor: PLAN, rules: { ...DEFAULT_RULES, mostTogether: 1 } })).toEqual(["mostTogether"]);
@@ -70,7 +71,7 @@ describe('what stands behind "more"', () => {
   test("a rule that is not shown is not sent, so saving takes nothing away that was set meanwhile", () => {
     const sent = changeOf(draftOf(NEW), ["bookingsPerDay"]);
     expect(sent).toEqual({ change: expect.any(Object) });
-    expect(Object.keys(sent.change).toSorted()).toEqual(["ahead", "bookingsPerDay", "cancel", "email", "noticeMinutes", "questions"]);
+    expect(Object.keys(sent.change).toSorted()).toEqual(["ahead", "bookingsPerDay", "bookingsPerPerson", "cancel","email", "noticeMinutes", "questions"]);
     expect(changeOf(draftOf(NEW), moreRules(false))).toMatchObject({ mode: "instant", requireLoginToBook: true });
   });
 });
@@ -85,7 +86,10 @@ test("the notice is shown in the largest unit that fits", () => {
 
 describe("what is typed", () => {
   test("an empty limit is no limit, and an empty number that is needed is refused at its field", () => {
-    expect(saved(record(EVERYTHING), { bookingsPerPerson: " ", bookingsPerDay: "", mostTogether: "" }, true)).toMatchObject({ ok: true, value: { bookingsPerPerson: null, bookingsPerDay: null, mostTogether: null } });
+    expect(saved(record(EVERYTHING), { bookingsPerDay: "", mostTogether: "" }, true)).toMatchObject({ ok: true, value: { bookingsPerDay: null, mostTogether: null } });
+    expect(saved(record(EVERYTHING), { bookingsPerPerson: " " })).toMatchObject({ ok: false, fields: { bookingsPerPerson: "Enter a whole number of bookings." } });
+    expect(saved(record(EVERYTHING), { perPersonKind: "usual" })).toMatchObject({ ok: true, value: { bookingsPerPerson: null } });
+    expect(saved(record(EVERYTHING), { perPersonKind: "none" })).toMatchObject({ ok: true, value: { bookingsPerPerson: "none" } });
     expect(saved(record(), { aheadDays: "" })).toMatchObject({ ok: false, fields: { "ahead.days": expect.any(String) } });
     expect(saved(record(), { cancelKind: "until", cancelHours: "" })).toMatchObject({ ok: false, fields: { "cancel.hours": expect.any(String) } });
     expect(saved(record(), { notice: "" })).toMatchObject({ ok: true, value: { noticeMinutes: 0 } });
@@ -97,7 +101,7 @@ describe("what is typed", () => {
       ["bookingsPerDay", "1.5"],
       ["bookingsPerWeek", "0"],
       ["mostTogether", "11"],
-    ] as const) expect(saved(record(), { [field]: typed }, true)).toMatchObject({ ok: false, fields: { [field]: expect.any(String) } });
+    ] as const) expect(saved(record(), { perPersonKind: "own", bookingsPerPerson: "3", [field]: typed }, true)).toMatchObject({ ok: false, fields: { [field]: expect.any(String) } });
     expect(saved(record(), { aheadDays: "366" })).toMatchObject({ ok: false, fields: { "ahead.days": expect.stringContaining("limit of this site") } });
   });
 

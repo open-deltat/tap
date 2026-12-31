@@ -1,3 +1,4 @@
+import { CONTACT_EMAIL } from "./contact-email";
 import { publicBaseUrl } from "./public-base-url";
 
 // One switch between two sites built from the same code. SITE_NAME unset: delt.at, with its docs,
@@ -24,6 +25,9 @@ export function ownSite(): OwnSite | null {
   const name = env("SITE_NAME");
   return name ? { name, legalNoticeUrl: webAddress(env("LEGAL_NOTICE_URL")) } : null;
 }
+
+/** Who to write to about this site, in the middle of a sentence. We know nobody's address but our own. */
+export const contactHere = (): string => (ownSite() ? "whoever runs this site" : CONTACT_EMAIL);
 
 /** An own site signs people in by itself unless it was given another issuer (own-sign-in-env.ts). */
 export const signsInByItself = (): boolean => ownSite() !== null && publicBaseUrl !== null && env("AUTH_ISSUER") === publicBaseUrl;

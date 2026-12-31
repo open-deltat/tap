@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { toast } from "sonner";
-import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { formatTime } from "@open-deltat/shared/time";
 import { Stage } from "../../components/stage";
@@ -11,17 +11,18 @@ import { BookButton } from "../../components/book-button";
 import { MeetLanes } from "./meet-lanes";
 import { FRIEND_NAMES } from "../../lib/friends";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
-import type { AvailabilitySlot, Resource } from "../../lib/schemas";
+import type { AvailabilitySlot } from "../../lib/schemas";
 
-import { ensureMeetFriends } from "./seed";
-import { getAvailability, getCombinedAvailability } from "../../actions/availability";
+import { readFreeTime, type MeetView } from "./read";
+import { DAYS_SHOWN } from "./structure";
 import { batchBookSlots } from "../../actions/bookings";
+import { Connected, type FirstView } from "../../components/connected";
+import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 import { formatError } from "../../lib/format-error";
 
 const H = 3_600_000;
 const DAY = 86_400_000;
-const HORIZON_DAYS = 14;
 const SLOT_STEP_MS = 30 * 60_000;
 const AXIS_START_HOUR = 17;
 const AXIS_END_HOUR = 23;
@@ -29,19 +30,9 @@ const DURATIONS = [30, 60, 120, 150] as const;
 type Duration = (typeof DURATIONS)[number];
 const durationLabel = (m: number) => (m < 60 ? `${m} min` : m % 60 === 0 ? `${m / 60} hr` : `${(m / 60).toFixed(1)} hr`);
 
-interface Data {
-  start: number;
-  perFriend: AvailabilitySlot[][]; // each friend's free windows across the horizon
-  shared: AvailabilitySlot[]; // every window all five are free at once
-}
-
 interface Evening {
   dayStart: number;
   starts: number[]; // every bookable start that night for the chosen length, at 30-minute steps
-}
-
-function asResource(id: string, name: string): Resource {
-  return { id, parentId: null, name, capacity: 1, bufferAfter: null, slotMinutes: 30, price: null, bufferMinutes: 0 };
 }
 
 const friendName = (i: number) => FRIEND_NAMES[i] ?? `Friend ${i + 1}`;
@@ -54,58 +45,36 @@ const dayOf = (ms: number) => {
 };
 const inDay = (dayStart: number) => (s: AvailabilitySlot) => s.start < dayStart + DAY && s.end > dayStart;
 
-export default function MeetExample() {
-  const [ids, setIds] = useState<string[] | null>(null);
-  const [data, setData] = useState<Data | null>(null);
+export default function MeetExample({ first }: { first: FirstView<MeetView> }) {
+  return <Connected first={first}>{(view) => <Meet first={view} />}</Connected>;
+}
+
+function Meet({ first }: { first: MeetView }) {
+  const [data, refresh] = useView(first, (now) => readFreeTime(now.ids));
+  const { ids } = data;
   const [duration, setDuration] = useState<Duration>(60);
   const [pickedStart, setPickedStart] = useState<number | null>(null);
   const [result, setResult] = useState<BookingResult | null>(null);
-  const [loading, setLoading] = useState(true);
   const [isPending, startTransition] = useTransition();
 
   const durMs = duration * 60_000;
 
-  const load = useCallback(async (friendIds: string[]) => {
-    const start = dayOf(Date.now());
-    const end = start + HORIZON_DAYS * DAY;
-    const [perFriend, shared] = await Promise.all([
-      Promise.all(friendIds.map((id) => getAvailability(id, start, end))),
-      // min_available = all friends: the intersection, every window when all five are free at once.
-      getCombinedAvailability(friendIds, start, end, friendIds.length),
-    ]);
-    setData({ start, perFriend, shared });
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const friendIds = await ensureMeetFriends();
-        setIds(friendIds);
-        await load(friendIds);
-      } catch {
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [load]);
-
   // Live: re-read on any booking or cancel in any of the five calendars.
   const reload = useCallback(() => {
-    if (ids && !isPending) void load(ids);
-  }, [ids, isPending, load]);
-  useWebSocket(ids?.[0] ? { type: "subscribe", resourceId: ids[0], onChange: reload } : null);
-  useWebSocket(ids?.[1] ? { type: "subscribe", resourceId: ids[1], onChange: reload } : null);
-  useWebSocket(ids?.[2] ? { type: "subscribe", resourceId: ids[2], onChange: reload } : null);
-  useWebSocket(ids?.[3] ? { type: "subscribe", resourceId: ids[3], onChange: reload } : null);
-  useWebSocket(ids?.[4] ? { type: "subscribe", resourceId: ids[4], onChange: reload } : null);
+    if (!isPending) void refresh();
+  }, [isPending, refresh]);
+  useWebSocket(ids[0] ? { type: "subscribe", resourceId: ids[0], onChange: reload } : null);
+  useWebSocket(ids[1] ? { type: "subscribe", resourceId: ids[1], onChange: reload } : null);
+  useWebSocket(ids[2] ? { type: "subscribe", resourceId: ids[2], onChange: reload } : null);
+  useWebSocket(ids[3] ? { type: "subscribe", resourceId: ids[3], onChange: reload } : null);
+  useWebSocket(ids[4] ? { type: "subscribe", resourceId: ids[4], onChange: reload } : null);
 
   // Only the evenings where the chosen length fits for everyone, each with its bookable starts: the
   // answer, not the raw calendars.
   const evenings = useMemo<Evening[]>(() => {
-    if (!data) return [];
-    return Array.from({ length: HORIZON_DAYS }, (_, i) => {
-      const dayStart = data.start + i * DAY;
+    const today = dayOf(Date.now());
+    return Array.from({ length: DAYS_SHOWN }, (_, i) => {
+      const dayStart = today + i * DAY;
       const starts = data.shared
         .filter(inDay(dayStart))
         .map((s) => ({ start: Math.max(s.start, dayStart), end: Math.min(s.end, dayStart + DAY) }))
@@ -153,7 +122,7 @@ export default function MeetExample() {
   }
 
   const lanes = useMemo(() => {
-    if (!data || !evening) return [];
+    if (!evening) return [];
     const ofDay = (slots: AvailabilitySlot[]) => slots.filter(inDay(evening.dayStart));
     return [
       ...data.perFriend.map((slots, i) => ({ label: friendName(i), slots: ofDay(slots) })),
@@ -175,7 +144,7 @@ export default function MeetExample() {
 
   function book() {
     setAuto(false);
-    if (!ids || !chosen) return;
+    if (!chosen) return;
     const { start, end } = chosen;
     startTransition(async () => {
       try {
@@ -184,28 +153,13 @@ export default function MeetExample() {
           title: "Booked for all five",
           subtitle: `${dayLabel(start)} · ${formatTime(start)} to ${formatTime(end)}`,
           bookings: created,
-          resources: ids.map((id, i) => asResource(id, friendName(i))),
+          resources: ids.map((id, i) => ({ id, name: friendName(i), capacity: 1, bufferMinutes: 0 })),
         });
-        await load(ids);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
     });
-  }
-
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
-  }
-
-  if (!data) {
-    return <div className="dt-canvas flex h-full items-center justify-center text-sm text-dt-ink-3">Could not reach Δt.</div>;
   }
 
   const tray = chosen ? (
@@ -305,7 +259,7 @@ export default function MeetExample() {
               </>
             ) : (
               <div className="flex flex-1 items-center justify-center text-center text-sm text-dt-ink-3">
-                No evening fits {durationLabel(duration)} for all five in the next {HORIZON_DAYS} days. Try a shorter time.
+                No evening fits {durationLabel(duration)} for all five in the next {DAYS_SHOWN} days. Try a shorter time.
               </div>
             )}
           </div>

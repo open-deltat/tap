@@ -34,8 +34,10 @@ export interface RulesDraft {
   readonly noticeUnit: NoticeUnit;
   readonly email: BookingRules["email"];
   readonly questions: readonly QuestionDraft[];
-  /** Empty is no limit, here and in the three below. */
+  /** The site's number, one of the owner's own (then `bookingsPerPerson`), or any number. */
+  readonly perPersonKind: "usual" | "own" | "none";
   readonly bookingsPerPerson: string;
+  /** Empty is no limit, here and in the two below. */
   readonly bookingsPerDay: string;
   readonly bookingsPerWeek: string;
   readonly mostTogether: string;
@@ -64,7 +66,7 @@ const noticeUnitOf = (minutes: number): NoticeUnit =>
   minutes > 0 && minutes % NOTICE_UNITS.days === 0 ? "days" : minutes % NOTICE_UNITS.hours === 0 ? "hours" : "minutes";
 
 export function draftOf({ bookingMode, requireLoginToBook, rules }: Pick<BookableRecord, "bookingMode" | "requireLoginToBook" | "rules">): RulesDraft {
-  const { ahead, cancel, noticeMinutes } = rules;
+  const { ahead, cancel, noticeMinutes, bookingsPerPerson } = rules;
   const noticeUnit = noticeUnitOf(noticeMinutes);
   return {
     mode: bookingMode,
@@ -78,7 +80,8 @@ export function draftOf({ bookingMode, requireLoginToBook, rules }: Pick<Bookabl
     noticeUnit,
     email: rules.email,
     questions: rules.questions.map(questionDraft),
-    bookingsPerPerson: textOf(rules.bookingsPerPerson),
+    perPersonKind: bookingsPerPerson === null ? "usual" : bookingsPerPerson === "none" ? "none" : "own",
+    bookingsPerPerson: typeof bookingsPerPerson === "number" ? String(bookingsPerPerson) : "",
     bookingsPerDay: textOf(rules.bookingsPerDay),
     bookingsPerWeek: textOf(rules.bookingsPerWeek),
     mostTogether: textOf(rules.mostTogether),
@@ -99,7 +102,7 @@ const questionOf = ({ id, kind, label, required, min, max, options }: QuestionDr
   ...(kind === "choice" && { options: options.split("\n").filter((line) => !isEmpty(line)) }),
 });
 
-const LIMITS = ["bookingsPerPerson", "bookingsPerDay", "bookingsPerWeek", "mostTogether"] as const;
+const LIMITS = ["bookingsPerDay", "bookingsPerWeek", "mostTogether"] as const;
 export type Limit = (typeof LIMITS)[number];
 /** What most owners never set, so it stands behind "more". */
 export type MoreRule = "mode" | "requireLoginToBook" | Limit;
@@ -138,6 +141,7 @@ export const changeOf = (draft: RulesDraft, shown: readonly MoreRule[]) => ({
     cancel: draft.cancelKind === "until" ? { kind: "until", hours: typedNumber(draft.cancelHours) } : { kind: draft.cancelKind },
     email: draft.email,
     questions: draft.questions.map(questionOf),
+    bookingsPerPerson: draft.perPersonKind === "usual" ? null : draft.perPersonKind === "none" ? "none" : typedNumber(draft.bookingsPerPerson),
     ...Object.fromEntries(LIMITS.filter((name) => shown.includes(name)).map((name) => [name, limitIn(draft[name])])),
   },
 });
