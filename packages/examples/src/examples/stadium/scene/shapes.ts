@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, CapsuleGeometry, ExtrudeGeometry, InstancedBufferGeometry, Shape, SphereGeometry } from "three";
+import { BufferAttribute, BufferGeometry, CapsuleGeometry, ExtrudeGeometry, InstancedBufferGeometry, LatheGeometry, Shape, SphereGeometry, Vector2 } from "three";
 
 // The two small things there are many of: a folding seat and somebody sitting on it. Both face the
 // pitch along -z and stand on their step at y = 0.
@@ -43,31 +43,25 @@ export function chairGeometry(): BufferGeometry {
   return merge([pan, back, foot]);
 }
 
-/** Above this height is the head, below the other one the legs. */
-export const NECK = 1.055;
-export const HIPS = 0.6;
+/** Shoulders down to the seat, as radius and height. */
+const BODY = [[0.15, 0.46], [0.172, 0.66], [0.205, 0.86], [0.19, 0.96], [0.115, 1.03], [0.05, 1.07]] as const;
 
-/** Few corners on purpose: there can be tens of thousands of these. */
+/**
+ * Somebody seated, as calm as a chess piece: shoulders, a lap and a head, no limbs. Few corners on
+ * purpose: there can be tens of thousands of these.
+ */
 export function figureGeometry(): BufferGeometry {
-  const body = new CapsuleGeometry(0.17, 0.26, 3, 9);
-  // Shoulders wider than hips.
-  const at = body.getAttribute("position");
-  for (let i = 0; i < at.count; i++) at.setX(i, at.getX(i) * (1.12 + at.getY(i) * 0.55));
-  body.scale(1, 1, 0.68);
-  body.rotateX(0.1);
-  body.translate(0, 0.76, 0.05);
-  const legs = [-0.09, 0.09].flatMap((x) => {
-    const thigh = new CapsuleGeometry(0.078, 0.32, 1, 6);
-    thigh.rotateX(Math.PI / 2);
-    thigh.translate(x, 0.53, -0.16);
-    const shin = new CapsuleGeometry(0.06, 0.36, 1, 5);
-    shin.translate(x, 0.27, -0.36);
-    return [thigh, shin];
-  });
-  const head = new SphereGeometry(0.105, 9, 7);
-  head.scale(0.92, 1.15, 1);
-  head.translate(0, 1.17, 0);
-  return merge([body, ...legs, head]);
+  const body = new LatheGeometry(BODY.map(([r, y]) => new Vector2(r, y)), 10);
+  body.scale(1, 1, 0.62);
+  body.translate(0, 0, 0.05);
+  const lap = new CapsuleGeometry(0.085, 0.17, 2, 7);
+  lap.rotateZ(Math.PI / 2);
+  lap.scale(1, 1, 2.4);
+  lap.translate(0, 0.52, -0.12);
+  const head = new SphereGeometry(0.1, 9, 7);
+  head.scale(0.92, 1.14, 1);
+  head.translate(0, 1.19, 0.03);
+  return merge([body, lap, head]);
 }
 
 export function instanced(base: BufferGeometry): InstancedBufferGeometry {

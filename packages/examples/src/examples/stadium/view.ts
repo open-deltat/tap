@@ -78,9 +78,11 @@ const OUTLINE: readonly Vec3[] = Array.from({ length: 24 }, (_, i) => pointAt((i
 export function wholeView(frame: Frame): Orbit {
   const free = Math.max(120, frame.height - frame.top - frame.bottom);
   const upright = frame.width < free * 1.05;
-  const base = { target: { x: 0, y: 12, z: 0 }, azimuth: upright ? 0.24 : Math.PI / 2 - 0.42, elevation: upright ? 0.86 : 0.72 };
+  // Upright, a steeper look fills more of the height.
+  const base = { target: { x: 0, y: 12, z: 0 }, azimuth: upright ? 0.24 : Math.PI / 2 - 0.42, elevation: upright ? 1 : 0.72 };
   const scale = pixelScale(frame.height, ORBIT_FOV);
-  const fits = (distance: number) => {
+  /** What the building takes up in the picture, and how far to the right its middle is. */
+  const outline = (distance: number) => {
     const { eye, look } = orbitPose({ ...base, distance });
     const side = { x: -Math.sin(base.azimuth), z: Math.cos(base.azimuth) };
     const rise = Math.cos(base.elevation);
@@ -90,8 +92,13 @@ export function wholeView(frame: Frame): Orbit {
       const deep = d.x * look.x + d.y * look.y + d.z * look.z;
       return { x: ((d.x * side.x + d.z * side.z) / deep) * scale, y: ((d.x * up.x + d.y * up.y + d.z * up.z) / deep) * scale };
     });
-    const span = (values: number[]) => Math.max(...values) - Math.min(...values);
-    return span(spots.map((s) => s.x)) <= frame.width * 0.94 && span(spots.map((s) => s.y)) <= free * 0.98;
+    const [xs, ys] = [spots.map((s) => s.x), spots.map((s) => s.y)];
+    const [left, right] = [Math.min(...xs), Math.max(...xs)];
+    return { wide: right - left, tall: Math.max(...ys) - Math.min(...ys), off: (left + right) / 2, side };
+  };
+  const fits = (distance: number) => {
+    const { wide, tall } = outline(distance);
+    return wide <= frame.width * (upright ? 0.91 : 0.94) && tall <= free * 0.98;
   };
   let [near, far] = [120, 2400];
   for (let i = 0; i < 20; i++) {
@@ -99,7 +106,10 @@ export function wholeView(frame: Frame): Orbit {
     if (fits(mid)) far = mid;
     else near = mid;
   }
-  return { ...base, distance: far };
+  // Seen at an angle, the near end weighs more: aim beside the middle so both margins are the same.
+  const { off, side } = outline(far);
+  const metres = (off / scale) * far;
+  return { ...base, target: { ...base.target, x: side.x * metres, z: side.z * metres }, distance: far };
 }
 
 /** In front of a stand, near enough that a seat is wide enough to tap. */

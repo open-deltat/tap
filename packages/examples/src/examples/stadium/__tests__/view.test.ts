@@ -61,7 +61,8 @@ describe("the camera", () => {
     for (let i = 0; i < 40; i++) o = zoom(o, 0.8, whole, point);
     expect(Math.hypot(o.target.x - point.x, o.target.z - point.z)).toBeLessThan(3);
     for (let i = 0; i < 40; i++) o = zoom(o, 1.25, whole);
-    expect(Math.hypot(o.target.x, o.target.z)).toBeLessThan(1);
+    expect(Math.hypot(o.target.x - whole.target.x, o.target.z - whole.target.z)).toBeLessThan(1);
+    expect(Math.hypot(whole.target.x, whole.target.z)).toBeLessThan(20);
   });
 
   test("turning never goes under the ground or over the top", () => {

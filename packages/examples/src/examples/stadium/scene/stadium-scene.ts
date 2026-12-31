@@ -245,7 +245,7 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
   function tellView() {
     const [orbit, whole] = [goalNow(), wholeView(state.frame)];
     const section = state.seated?.section ?? standInView(orbit);
-    const home = orbit.distance > whole.distance * 0.92 && Math.hypot(orbit.target.x, orbit.target.z) < 12;
+    const home = orbit.distance > whole.distance * 0.92 && Math.hypot(orbit.target.x - whole.target.x, orbit.target.z - whole.target.z) < 12;
     const view: ViewState = { place: state.seated ? "seat" : home ? "whole" : "away", near: isNear(orbit), section: section?.index ?? null };
     const said = JSON.stringify(view);
     if (said === state.told) return;
@@ -273,7 +273,7 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
     const titled = smooth(NEAR * 0.7, NEAR * 1.6, orbit.distance) * (1 - seat);
     aim(pose, width, height, ((top - bottom) / 2) * titled, orbit.distance, seat);
     renderer.render(scene, camera);
-    labels.place(project, seat > 0.02 ? null : orbit, pixelScale(height, pose.fov) / orbit.distance);
+    labels.place(project, seat > 0.02 ? null : orbit, pixelScale(height, pose.fov) / orbit.distance, width);
     tellView();
 
     // Too many slow frames in a row: fewer pixels, rather than a picture that stutters.

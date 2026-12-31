@@ -26,7 +26,7 @@ float spot(float d) { return 1.0 - smoothstep(0.18, 0.28, d); }
 void main() {
   vec2 p = vAt;
   vec2 q = abs(p);
-  float inside = 1.0 - smoothstep(-0.1, 0.1, box(p, vec2(56.0, 37.5)));
+  float inside = 1.0 - smoothstep(-0.1, 0.1, box(p, vec2(50.5, 32.0)) - 5.0);
   float band = abs(fract(p.x / 10.5) * 2.0 - 1.0) - 0.5;
   float stripe = clamp(band / max(fwidth(p.x) / 2.6, 0.02) + 0.5, 0.0, 1.0);
   float blades = fract(sin(dot(floor(p * 14.0), vec2(41.3, 289.1))) * 43758.5) - 0.5;

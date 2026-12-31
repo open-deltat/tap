@@ -3,7 +3,7 @@ import { SEAT } from "../seat-states";
 import type { Light } from "./light";
 import type { Palette } from "./palette";
 import { PLAIN_FRAGMENT, POOL, type SeatArrays } from "./seats";
-import { figureGeometry, HIPS, instanced, NECK } from "./shapes";
+import { figureGeometry, instanced } from "./shapes";
 
 // Whoever has booked a seat sits on it: small plain figures, like the ones in an architect's model.
 // That a seat is taken shows by somebody being there, not by a colour.
@@ -18,13 +18,15 @@ void main() {
   // Too small to be a figure, a person is the speck their seat is drawn as.
   float near = step(3.0, uPixels * 0.5 / distance(cameraPosition, iPlace.xyz));
   float age = clamp((uTime - iLook.z) / 0.45, 0.0, 1.0);
-  vec3 p = position * vec3(1.0, 0.94 + iLook.y * 0.12, 1.0) * near * (1.0 - pow(1.0 - age, 3.0));
-  float c = cos(iPlace.w), s = sin(iPlace.w);
+  // Nobody sits quite like their neighbour: another height, turned a little, leaning in or back.
+  float other = fract(iLook.y * 37.3);
+  vec3 p = position * vec3(1.0, 0.92 + iLook.y * 0.13, 1.0) * near * (1.0 - pow(1.0 - age, 3.0));
+  p.z -= max(p.y - 0.5, 0.0) * (other * 0.5 - 0.12);
+  float facing = iPlace.w + (iLook.y - 0.5) * 0.5;
+  float c = cos(facing), s = sin(facing);
   vec3 world = iPlace.xyz + vec3(p.z * c + p.x * s, p.y, p.z * s - p.x * c);
   vNormal = vec3(normal.z * c + normal.x * s, normal.y, normal.z * s - normal.x * c);
-  vec3 cloth = uTaken * (0.45 + iLook.y * 0.95);
-  float legs = position.y < ${HIPS} && position.z < 0.02 ? 0.5 : 1.0;
-  vColour = iLook.x > 2.5 ? uMine : position.y > ${NECK} ? uTaken * 1.35 : cloth * legs;
+  vColour = iLook.x > 2.5 ? uMine : uTaken * (0.62 + other * 0.6) * mix(0.55, 1.0, smoothstep(0.42, 0.8, position.y));
   vWorld = world;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }`;

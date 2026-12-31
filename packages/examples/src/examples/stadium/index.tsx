@@ -35,6 +35,7 @@ export default function StadiumExample() {
   const [can3d, setCan3d] = useState(true);
   const [scene, setScene] = useState<StadiumScene | null>(null);
   const [view, setView] = useState<ViewState>({ place: "whole", near: false, section: null });
+  const [satOn, setSatOn] = useState<number | null>(null);
 
   const header = useRef<HTMLElement>(null);
   const [top, setTop] = useState(0);
@@ -133,7 +134,7 @@ export default function StadiumExample() {
       )}
 
       {/* Inside the stadium the picture needs the whole page: the title makes way for the stand's name. */}
-      <header ref={header} inert={away} className={cn("pointer-events-none relative z-10 shrink-0 px-5 pb-3 pt-[4.75rem] text-center transition-opacity duration-300 sm:pt-8", away && "opacity-0")}>
+      <header ref={header} inert={away} className={cn("pointer-events-none relative z-10 shrink-0 px-5 pb-3 pt-[4.75rem] text-center transition-opacity duration-300 motion-reduce:transition-none sm:pt-8", away && "opacity-0")}>
         <StageTitle title="Olympia Stadium" primitive={{ label: "Find open seats in a huge crowd", specId: "AVAIL-06" }} />
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
           <div role="group" aria-label="Kick-off" className="pointer-events-auto flex gap-1.5">
@@ -154,8 +155,11 @@ export default function StadiumExample() {
       {inFront && (
         <p className="dt-rise pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 text-center sm:top-7">
           <span className="inline-flex h-9 items-center gap-2 rounded-full border border-dt-line bg-dt-raised px-4 text-[13px] tabular-nums text-dt-ink-2 shadow-dt-float backdrop-blur-xl">
-            <span className="font-semibold text-dt-ink">{stands[inFront.index]?.name}</span>
-            {inFront.isBox ? TIERS[inFront.ring].name : `${openIn(inFront).toLocaleString("en-US")} open`} · ${TIERS[inFront.ring].price.toLocaleString("en-US")}
+            <span className="font-semibold text-dt-ink">
+              {stands[inFront.index]?.name}
+              {view.place === "seat" && satOn !== null && !inFront.isBox && ` · Seat ${seatName(inFront, satOn)}`}
+            </span>
+            {view.place === "seat" || inFront.isBox ? TIERS[inFront.ring].name : `${openIn(inFront).toLocaleString("en-US")} open`} · ${TIERS[inFront.ring].price.toLocaleString("en-US")}
           </span>
         </p>
       )}
@@ -196,7 +200,10 @@ export default function StadiumExample() {
         {mode === "3d" && <CameraControls scene={scene} view={view} />}
         {picked && (
           <Island>
-            <SeatTray selection={picked} stand={stands[picked.section.index]?.name ?? ""} scene={mode === "3d" ? scene : null} seated={view.place === "seat"} busy={busy} onSit={(cell) => scene?.sit(picked.section, cell)} onBook={book} />
+            <SeatTray selection={picked} stand={stands[picked.section.index]?.name ?? ""} scene={mode === "3d" ? scene : null} seated={view.place === "seat"} busy={busy} onSit={(cell) => {
+              setSatOn(cell);
+              scene?.sit(picked.section, cell);
+            }} onBook={book} />
           </Island>
         )}
       </div>

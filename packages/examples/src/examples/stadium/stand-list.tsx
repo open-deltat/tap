@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@open-deltat/shared/utils";
 import { SECTIONS, type Section } from "./bowl";
 import type { Stand } from "./read";
@@ -67,7 +67,7 @@ export function StandList(props: StandListProps) {
 function standing(section: Section, free: number | null, mine: boolean): string {
   if (free === null) return "…";
   if (section.isBox) return mine ? "Yours" : free > 0 ? "Open" : "Taken";
-  return free > 0 ? `${free.toLocaleString("en-US")} open` : "Full";
+  return `${free > 0 ? `${free.toLocaleString("en-US")} open` : "Full"}${mine ? " · yours" : ""}`;
 }
 
 function Seats({ stands, seats, selection, onPick, section, onBack }: StandListProps & { section: Section; onBack(): void }) {
@@ -116,6 +116,7 @@ function Seats({ stands, seats, selection, onPick, section, onBack }: StandListP
                 on ? "border-dt-ink bg-dt-ink text-dt-on-ink" : taken.has(cell) ? "border-transparent bg-dt-taken text-dt-ink-3 line-through" : "border-dt-accent/40 bg-dt-accent-soft text-dt-ink hover:border-dt-accent",
               )}
             >
+              {mine.has(cell) && <Check className="mr-0.5 inline size-3 align-[-1px]" />}
               {seatName(section, cell)}
             </button>
           );

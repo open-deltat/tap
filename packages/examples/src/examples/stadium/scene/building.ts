@@ -51,8 +51,10 @@ function walls(f: Faces, round: readonly number[]) {
   const end = (p: TierProfile) => p.depth + p.rows * p.tread;
 
   wall(f, round, -0.05, 0, lower.height - 0.4, "wall");
-  wall(f, round, -0.05, lower.height - 0.4, lower.height, "ribbon");
-  level(f, round, -0.05, 0.25, lower.height, "steel");
+  const ledge = lower.height + 0.12;
+  wall(f, round, -0.05, lower.height - 0.4, ledge, "ribbon");
+  level(f, round, -0.05, 0.2, ledge, "steel");
+  wall(f, round, 0.2, lower.height, ledge, "steel");
   level(f, round, end(lower), club.depth, top(lower), "step");
   wall(f, round, club.depth - 0.02, top(lower), club.height + 0.35, "wall");
   doors(f, 0, club.depth - 0.1, top(lower));

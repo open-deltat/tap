@@ -14,7 +14,8 @@ export interface Palette {
   flood: string;
   floodPower: number;
   matter: Record<Matter, { colour: string; glow: number }>;
-  seat: { unknown: string; free: string; taken: string; mine: string };
+  /** `rest` is the headrest that tells a club seat from the others. */
+  seat: { unknown: string; free: string; taken: string; mine: string; rest: string };
   arrival: string;
   grass: [string, string];
   apron: string;
@@ -45,10 +46,10 @@ const NIGHT: Palette = {
     box: { colour: "#ffce94", glow: 0.6 },
     boxTaken: { colour: "#4a4238", glow: 0.1 },
   },
-  seat: { unknown: "#454952", free: "#12906a", taken: "#7b7e87", mine: "#ffffff" },
+  seat: { unknown: "#454952", free: "#12906a", taken: "#7b7e87", mine: "#ffffff", rest: "#e8d9bd" },
   arrival: "#fbbf24",
-  grass: ["#3b7d3a", "#4a9148"],
-  apron: "#1d4527",
+  grass: ["#2f7242", "#3b844d"],
+  apron: "#1c4029",
   line: "#f3f7f2",
   plaza: "#141519",
   plazaGlow: "#ffbe78",
@@ -76,15 +77,15 @@ const DUSK: Palette = {
     box: { colour: "#ffc987", glow: 0.55 },
     boxTaken: { colour: "#8a8378", glow: 0 },
   },
-  seat: { unknown: "#b9bcc4", free: "#12a274", taken: "#c3c6cd", mine: "#0a0a0f" },
+  seat: { unknown: "#b9bcc4", free: "#12a274", taken: "#b9bdc6", mine: "#0a0a0f", rest: "#f3e6cc" },
   arrival: "#d97706",
-  grass: ["#6faa58", "#7db966"],
-  apron: "#5b9250",
+  grass: ["#579a5f", "#66a96d"],
+  apron: "#437f4e",
   line: "#ffffff",
   plaza: "#e8e8ec",
   plazaGlow: "#fff1da",
   shadow: 0.26,
-  membrane: "#ffffff",
+  membrane: "#aebccd",
   lamp: "#fffaf0",
   lampSize: 0.5,
 };

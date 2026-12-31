@@ -167,6 +167,12 @@ export function sectionPlaces(section: Section): SeatPlace[] {
   return section.rowCounts.flatMap((count, row) => Array.from({ length: count }, (_, place) => placeInRow(section, row, place)));
 }
 
+/** A section first, then the ones left and right of it in its tier, all the way round. */
+export function withNeighbours(section: Section): Section[] {
+  const tier = SECTIONS.filter((s) => s.ring === section.ring);
+  return [0, -1, 1].map((step) => tier[(section.idx + step + tier.length) % tier.length]);
+}
+
 /** Middle of a section's stand, where its label hangs and a flight to it aims. */
 export function sectionCentre(section: Section): SeatPlace {
   if (section.isBox) return seatPlace(section, 0);
