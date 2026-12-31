@@ -4,6 +4,7 @@ import { NO_LIMIT, limitSettings, siteLimits } from "../site-limits";
 test("without settings the numbers are delt.at's, and an empty setting is none", () => {
   const usual = siteLimits({});
   expect(usual).toMatchObject({ bookingsPerPerson: 5, bookingsPerAccount: 100, records: 100_000, recordsPerCalendar: 10_000, recordsPerOwner: 25_000, importsPerDay: 10 });
+  expect(usual.slotMinutes.at(0)).toBe(5);
   expect(siteLimits({ LIMIT_BOOKINGS_PER_PERSON: "", LIMIT_SLOT_MINUTES: " " })).toEqual(usual);
 });
 

@@ -72,7 +72,7 @@ export const COUNTS = {
 type Name = keyof typeof COUNTS;
 
 const SLOT_SETTING = "LIMIT_SLOT_MINUTES";
-const SLOT_MINUTES: readonly number[] = [15, 30, 60, 90, 120, 150, 180];
+const SLOT_MINUTES: readonly number[] = [5, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180];
 
 export type SiteLimits = { readonly [N in Name]: number } & {
   /** The lengths one booking can have. Whole minutes, so nobody books for a second. */

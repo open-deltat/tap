@@ -117,7 +117,7 @@ Put any of these in `.env` and run `docker compose up -d`. A count takes a whole
 | `LIMIT_TOGETHER` | Tables or seats in one booking, up to 100 | 10 |
 | `LIMIT_DAYS_AHEAD` | How many days ahead a calendar can be booked, up to 3650 | 365 |
 | `LIMIT_NOTICE_DAYS` | The longest notice an owner can ask for, in days, up to 3650 | 90 |
-| `LIMIT_SLOT_MINUTES` | How long one booking can be, in minutes with commas between them | 15,30,60,90,120,150,180 |
+| `LIMIT_SLOT_MINUTES` | How long one booking can be, in minutes with commas between them. A new calendar starts at 30 | 5,10,15,20,30,45,60,90,120,150,180 |
 | `LIMIT_CALENDARS_PER_OWNER` | Calendars of one owner | 20 |
 | `LIMIT_CALENDARS` | Calendars on the whole site | 5000 |
 | `LIMIT_RECORDS_PER_CALENDAR` | Bookings of one calendar with its tables, until about a week after they are over | 10000 |
