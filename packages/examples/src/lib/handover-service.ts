@@ -110,7 +110,7 @@ export function createHandovers(deps: HandoverDeps): Handovers {
         const record = registry.authorizeOwner(calendarId, owner);
         if (!record) return fail(NOT_YOURS);
         if (record.example) return fail(MADE_UP);
-        if (record.notOpenYet !== null &&record.notOpenYet !== "prepared") return fail(STILL_IMPORTING);
+        if (record.notOpenYet !== null && record.notOpenYet !== "prepared") return fail(STILL_IMPORTING);
         const ids = resourceIdsOf(record);
         return whileClosing(ids, async (): Promise<Outcome<{ code: string; until: number; closed: boolean }>> => {
           // Where guests have booked, others go on booking, and all of it goes over together.

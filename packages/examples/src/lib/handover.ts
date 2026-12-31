@@ -42,4 +42,4 @@ export function whyStillClosed(handover: Handover | null, now: number): string |
   return null;
 }
 
-export const ownerHash =(owner: string): string => createHash("sha256").update(owner).digest("hex");
+export const ownerHash = (owner: string): string => createHash("sha256").update(owner).digest("hex");
