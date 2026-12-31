@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { VerifiedPrincipal } from "@open-deltat/mcp";
 import { searchCalendars } from "../calendar-search";
 import { createDirectBookings } from "../direct-booking";
+import { createHandovers } from "../handover-service";
 import { createHoldBudget } from "../hold-budget";
 import { handleMcpRequest, type McpEndpointDeps } from "../mcp-endpoint";
 import { createRateLimiter } from "../rate-limit";
@@ -34,6 +35,16 @@ export function endpoint(overrides: Partial<McpEndpointDeps> = {}, anybodySignsU
     calendars: meetings.calendars,
     imports: meetings.imports,
     exports: meetings.exports,
+    handovers: createHandovers({
+      dt: meetings.dt,
+      registry: meetings.registry,
+      details: meetings.details,
+      purchases: { forCalendar: () => [], forBooking: () => undefined },
+      noRoomFor: meetings.calendars.noRoomFor,
+      isImporting: meetings.imports.isBusy,
+      revokePasses: meetings.passes.revokeAllOn,
+      now: () => meetings.clock.now,
+    }),
     calendarOf: (id) => meetings.registry.get(id),
     searchFor: () => (input) => searchCalendars({ dt: meetings.dt, registry: meetings.registry, now: () => meetings.clock.now }, input),
     direct: createDirectBookings({

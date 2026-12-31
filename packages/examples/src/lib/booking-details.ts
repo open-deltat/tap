@@ -101,6 +101,12 @@ export interface BookingDetailsStore {
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
   /**
+   * What the owner of these calendars entered for guests is the next owner's from now on, without
+   * those that `isTheirs` says are the old one's own. Not a promise, because it is one step with the
+   * change of owner (BookableRegistry.handOver).
+   */
+  passOn(input: { readonly calendarIds: readonly string[]; readonly from: string; readonly to: string; readonly isTheirs: (bookingId: string) => boolean }): void;
+  /**
    * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
    * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
    * taken, and nothing else says so. Returns how many.
@@ -293,6 +299,10 @@ export function openBookingDetailsStore(
     async forAccount(account) {
       // The rows are looked up by the id they were written with, which can be one the person had before.
       return rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
+    },
+    passOn({ calendarIds, from, to, isTheirs }) {
+      const entered = rows.where("calendarId", calendarIds).filter((d) => d.account === from && !isTheirs(d.bookingId));
+      rows.change(entered.map((d) => [d.bookingId, { ...d, account: to }]));
     },
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());

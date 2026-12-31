@@ -5,6 +5,7 @@ import { bookingPasses } from "./booking-passes-live";
 import { myCalendars } from "./my-calendars-live";
 import { exports } from "./export/exports-live";
 import { accountNames } from "./names-live";
+import { handovers } from "./handovers-live";
 import { imports } from "./import/imports-live";
 import { searchAs } from "./calendar-search-live";
 import { directBookings } from "./direct-booking-live";
@@ -38,6 +39,7 @@ function buildDeps(): McpEndpointDeps | null {
     calendars: myCalendars,
     imports,
     exports,
+    handovers,
     calendarOf: (id) => publicRegistry.get(id),
     searchFor: (principalId) => (input) => searchAs({ principalId }, input),
     direct: directBookings,
@@ -69,6 +71,7 @@ export function liveMcpDeps(): McpEndpointDeps {
       calendars: myCalendars,
       imports,
       exports,
+      handovers,
       calendarOf: () => undefined,
       searchFor: (principalId) => (input) => searchAs({ principalId }, input),
       direct: directBookings,
