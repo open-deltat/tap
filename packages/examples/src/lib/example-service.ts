@@ -21,8 +21,8 @@ import type { Slot } from "./slots";
 // calendars are ordinary ones with `example` on them, and what must not happen with one is refused
 // where it would happen: search, mail, cards, passes, and anybody else looking at it.
 
-/** People who have one open at the same time. */
-export const MAX_EXAMPLES = 200;
+/** People who have one open at the same time. Its guests are stored among the real ones, which must keep most of the room (booking-details.ts). */
+export const MAX_EXAMPLES = 50;
 
 const DAY_MS = 86_400_000;
 const DAYS = [0, 1, 2, 3, 4, 5, 6];

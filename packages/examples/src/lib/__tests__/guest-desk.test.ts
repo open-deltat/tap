@@ -161,7 +161,8 @@ describe("the owner's booking rules", () => {
     const id = add(true, { rules: { ...DEFAULT_RULES, email: "required", questions: [people], mostTogether: 3, bookingsPerPerson: 43, bookingsPerDay: 43, cancel: { kind: "until", hours: 5 } } });
     const calendar = await ask({ kind: "calendar", id });
     expect(calendar).toMatchObject({ asked: { email: "required", questions: [people] }, mostTogether: 3 });
-    expect(JSON.stringify(calendar)).not.toContain("43");
+    // With the colon, because a random id can have a 43 in it.
+    expect(JSON.stringify(calendar)).not.toContain(":43");
     expect(await hold(id, 0)).toMatchObject({ ok: true, value: { cancel: { kind: "until", hours: 5 } } });
   });
 

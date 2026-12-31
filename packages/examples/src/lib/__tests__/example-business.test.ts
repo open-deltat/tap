@@ -6,6 +6,7 @@ import { offeredTimes } from "../offered-times";
 import { weekOf } from "../own-hours";
 import { isListed } from "../place-times";
 import { isHiddenFrom } from "../bookable-service";
+import { MAX_ROWS } from "../booking-details";
 import { aboutCalendars, openGuestMail } from "../guest-mail";
 import { MAX_CALENDARS_PER_OWNER, calendarsLeft } from "../my-calendars";
 import { exceptExamples, type OwnerNotice } from "../notify";
@@ -264,4 +265,6 @@ test("examples cannot fill the site", async () => {
   const before = registry.count();
   expect((await examples.open(ANNA, BERLIN)).ok).toBe(false);
   expect(registry.count()).toBe(before);
+  const guests = EXAMPLE_CALENDARS.flatMap((c) => c.bookings).reduce((n, b) => n + (b.tables?.length ?? 1), 0);
+  expect(guests * MAX_EXAMPLES).toBeLessThan(MAX_ROWS / 4);
 });
