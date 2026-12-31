@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, CapsuleGeometry, ExtrudeGeometry, InstancedBufferGeometry, LatheGeometry, Shape, SphereGeometry, Vector2 } from "three";
+import { BoxGeometry, BufferAttribute, BufferGeometry, CapsuleGeometry, ExtrudeGeometry, IcosahedronGeometry, InstancedBufferGeometry, LatheGeometry, Shape, SphereGeometry, Vector2 } from "three";
 
 // The two small things there are many of: a folding seat and somebody sitting on it. Both face the
 // pitch along -z and stand on their step at y = 0.
@@ -71,6 +71,21 @@ export function figureGeometry(): BufferGeometry {
   head.scale(0.92, 1.14, 1);
   head.translate(0, 1.19, 0.03);
   return merge([body, ...limbs, head]);
+}
+
+/** The same outline with a fifth of the corners, for people too small to show their arms. */
+export function simpleFigureGeometry(): BufferGeometry {
+  const body = new LatheGeometry([[0.15, 0.46], [0.165, 0.575], [0.17, 0.585], [0.21, 0.9], [0.05, 1.07]].map(([r, y]) => new Vector2(r, y)), 5);
+  body.scale(1.15, 1, 0.65);
+  body.translate(0, 0, 0.06);
+  const lap = new BoxGeometry(0.32, 0.15, 0.38);
+  lap.translate(0, 0.49, -0.14);
+  const shins = new BoxGeometry(0.3, 0.44, 0.11);
+  shins.translate(0, 0.22, -0.33);
+  const head = new IcosahedronGeometry(0.108);
+  head.scale(0.92, 1.14, 1);
+  head.translate(0, 1.19, 0.03);
+  return merge([body, lap, shins, head]);
 }
 
 export function instanced(base: BufferGeometry): InstancedBufferGeometry {
