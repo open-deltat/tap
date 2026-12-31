@@ -10,11 +10,14 @@ import type { WeekHours } from "@open-deltat/examples/builder";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
+import { Picker } from "@open-deltat/examples/components/ui/picker";
 import { InfoHint } from "@/components/ui/tooltip";
 
 // Kept in sync with ALLOWED_SLOT_MINUTES in bookable-service (server-only; not imported into the
 // client bundle). The server action re-validates against the authoritative list.
 export const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
+
+export const slotOptions = (minutes: readonly number[]) => minutes.map((m) => ({ value: m, label: `${m} minutes` }));
 
 export function AvailabilityEditor({
   id,
@@ -55,25 +58,15 @@ export function AvailabilityEditor({
   };
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex max-w-xl flex-col gap-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
-          <Label className="flex items-center gap-1.5">
+          <Label htmlFor="slot-length" className="flex items-center gap-1.5">
             <Clock className="text-muted-foreground size-3.5" />
             Slot length
             <InfoHint>How long each bookable appointment is. A day of open hours is divided into slots of this length.</InfoHint>
           </Label>
-          <select
-            value={slotMinutes}
-            onChange={(e) => setSlotMinutes(Number(e.target.value))}
-            className="border-input bg-background focus-visible:ring-ring/50 h-9 rounded-md border px-3 text-sm shadow-xs outline-none focus-visible:ring-[3px]"
-          >
-            {SLOT_OPTIONS.map((m) => (
-              <option key={m} value={m}>
-                {m} minutes
-              </option>
-            ))}
-          </select>
+          <Picker id="slot-length" value={slotMinutes} options={slotOptions(SLOT_OPTIONS)} onChange={setSlotMinutes} />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="price" className="flex items-center gap-1.5">
@@ -87,6 +80,7 @@ export function AvailabilityEditor({
             value={price}
             onChange={(e) => setPrice(e.target.value)}
             placeholder="Free"
+            className="h-11 rounded-xl border-dt-line-strong bg-dt-surface shadow-none sm:h-10 dark:bg-dt-surface"
           />
         </div>
       </div>
@@ -100,7 +94,7 @@ export function AvailabilityEditor({
       </div>
 
       <div className="flex flex-col gap-2">
-        <Button type="button" onClick={save} disabled={pending} className="w-fit">
+        <Button type="button" onClick={save} disabled={pending} className="h-11 w-fit sm:h-9">
           {pending ? <Loader2 className="animate-spin" /> : <Save />}
           {pending ? "Saving…" : "Save availability"}
         </Button>

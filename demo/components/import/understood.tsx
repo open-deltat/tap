@@ -5,7 +5,8 @@ import { cn } from "@open-deltat/shared/utils";
 import { WeekHoursEditor } from "@open-deltat/examples/components/week-hours-editor";
 import type { Choices, GuessedSummary, Listed } from "@open-deltat/examples/lib/import/understand";
 import type { LabelKind } from "@open-deltat/examples/lib/import/source";
-import { SLOT_OPTIONS } from "@/components/dashboard/availability-editor";
+import { Picker } from "@open-deltat/examples/components/ui/picker";
+import { SLOT_OPTIONS, slotOptions } from "@/components/dashboard/availability-editor";
 import { DayField, FIELD, PANEL, QuietButton, Row, count } from "./controls";
 import { FirstWeeks } from "./first-weeks";
 import { FreeDays } from "./free-days";
@@ -102,13 +103,7 @@ export function Understood({
         </Row>
 
         <Row label="A new booking lasts">
-          <select aria-label="A new booking lasts" value={slot} onChange={(e) => onChoose({ ...choices, slotMinutes: Number(e.target.value) })} className={FIELD}>
-            {SLOT_OPTIONS.map((m) => (
-              <option key={m} value={m}>
-                {m} minutes
-              </option>
-            ))}
-          </select>
+          <Picker aria-label="A new booking lasts" value={slot} options={slotOptions(SLOT_OPTIONS)} onChange={(slotMinutes) => onChoose({ ...choices, slotMinutes })} className="w-full sm:h-11" />
         </Row>
 
         {s.ways.length > 0 ? (
