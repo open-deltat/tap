@@ -144,7 +144,7 @@ function Stadium({ first }: { first: OpenStadium }) {
       )}
 
       {/* Inside the stadium the picture needs the whole page: the title makes way for the stand's name. */}
-      <header ref={header} inert={away} className={cn("pointer-events-none relative z-10 shrink-0 px-5 pb-3 pt-[4.75rem] text-center transition-opacity duration-300 motion-reduce:transition-none sm:pt-8", away && "opacity-0")}>
+      <header ref={header} inert={away} className={cn("pointer-events-none relative z-10 shrink-0 px-5 pb-3 pt-[4.75rem] text-center transition-opacity duration-300 motion-reduce:transition-none xl:pt-8", away && "opacity-0")}>
         <StageTitle title="Olympia Stadium" primitive={{ label: "Find open seats in a huge crowd", specId: "AVAIL-06" }} />
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
           <div role="group" aria-label="Kick-off" className="pointer-events-auto flex gap-1.5">
@@ -161,7 +161,7 @@ function Stadium({ first }: { first: OpenStadium }) {
       </header>
 
       {inFront && (
-        <p className="dt-rise pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 text-center sm:top-6">
+        <p className="dt-rise pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 text-center xl:top-6">
           <span className="inline-flex h-10 items-center gap-2 rounded-full border border-dt-line bg-dt-surface px-4 text-[13px] tabular-nums text-dt-ink-2 shadow-dt-float backdrop-blur-xl">
             <span className="font-semibold text-dt-ink">
               {stands[inFront.index]?.name}
