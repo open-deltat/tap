@@ -8,14 +8,14 @@ import { Button } from "@open-deltat/examples/components/ui/button";
 import { getPlaceDay, getPublicOpenTime } from "@open-deltat/examples/actions/public-booking";
 import { CEILINGS, askedOf } from "@open-deltat/examples/lib/booking-rules";
 import { largestParty, mostTogetherAt, tablesFor, type FloorItem } from "@open-deltat/examples/lib/floor-plan";
-import type { Place, PlaceTime } from "@open-deltat/examples/lib/place-times";
+import type { DrawnPlace, PlaceTime } from "@open-deltat/examples/lib/place-times";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { useElsewhere, useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
 import type { Slot } from "./slots";
 import type { Prefill } from "./prefill";
-import { formatPrice } from "./price";
+import { formatPrice, formatPrices } from "./price";
 import { HoldForm } from "./hold-form";
 import { BookedNext, type Confirmed } from "./booked-next";
 import { useHold } from "./use-hold";
@@ -39,7 +39,7 @@ export function PlaceBooker({
   autoPayCard,
   mailOn,
 }: {
-  place: Place;
+  place: DrawnPlace;
   /** The table or seat the link was for. */
   pickedId: string | null;
   /** What is paid for by card when it is booked. */
@@ -208,7 +208,7 @@ export function PlaceBooker({
     const [first, ...more] = picked;
     if (!slot || !first) return;
     setPicks(picked);
-    hold.pick({ ids: [first, ...more], price: { amountCents: totalOf(picked), currency: place.currency }, start: slot.start, end: slot.end });
+    hold.pick({ ids: [first, ...more], priceOf: (ids) => ({ amountCents: totalOf(ids), currency: place.currency }), start: slot.start, end: slot.end });
   };
 
   const toneOf = (item: FloorItem): ItemTone => {
@@ -227,17 +227,8 @@ export function PlaceBooker({
       .filter(Boolean)
       .join(", ");
 
-  /** What the free ones cost, from the cheapest to the dearest. Null where nothing does. */
-  const costs = fits.filter((i) => freeNow?.has(i.id)).map((i) => priceOf(i) ?? 0);
-  const [cheapest, dearest] = [Math.min(...costs), Math.max(...costs)];
-  const prices =
-    costs.length === 0 || dearest === 0
-      ? null
-      : cheapest === dearest
-        ? formatPrice(dearest, place.currency)
-        : cheapest === 0
-          ? `up to ${formatPrice(dearest, place.currency)}`
-          : `${formatPrice(cheapest, place.currency)} to ${formatPrice(dearest, place.currency)}`;
+  /** What the free ones cost. */
+  const prices = formatPrices(fits.filter((i) => freeNow?.has(i.id)).map((i) => priceOf(i) ?? 0), place.currency);
 
   if (failed && !open) {
     return (

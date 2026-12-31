@@ -1,40 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
+import { useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { LabeledTimeline } from "@open-deltat/examples/components/labeled-timeline";
 import type { ClosedTime } from "@open-deltat/examples/lib/closed-times";
 import type { FloorItem } from "@open-deltat/examples/lib/floor-plan";
 import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
-import type { Place } from "@open-deltat/examples/lib/place-times";
-import type { HeldSpan } from "@open-deltat/examples/lib/schedule-diff";
-import { Answers } from "@/components/answers";
-import { dayKeyIn, pickerDateOf } from "@/components/booking/open-days";
+import type { DrawnPlace } from "@open-deltat/examples/lib/place-times";
+import { dayKeyIn } from "@/components/booking/open-days";
 import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/floor/floor-drawing";
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
+import { BookedList, whoBooked } from "./booked-list";
 import { BookingsMonth } from "./bookings-month";
-import { CancelBooking } from "./cancel-booking";
 import { ClosedForOnce, during } from "./closed-for-once";
 import { DayOrMonth, type ViewMode } from "./day-or-month";
-import { dayFromToday, dayView, offsetFromToday, sayTimes } from "./day-view";
-import { atTheSameTime, liveBookings, type LiveBooking } from "./live-booking";
+import { DayStep } from "./day-step";
+import { dayFromToday, dayView, offsetFromToday } from "./day-view";
+import type { LiveBooking } from "./live-booking";
+import { usePlaceBookings, type HeldItem } from "./use-place-bookings";
 
 // The owner's evening: the room at one time with who sits where, and under it the whole day, one row
 // for each table.
 
-/** The live bridge follows one resource and a place has hundreds, so this asks instead. */
-const REFRESH_MS = 10_000;
 /** More rows than this and only those with a booking are listed. */
 const MAX_EMPTY_ROWS = 40;
 
 /** What the colour of a table says, in words. */
 const STATE: Record<ItemTone, string> = { picked: "Booked", held: "Being booked", taken: "Closed", quiet: "Free", free: "Free" };
 
-type HeldItem = HeldSpan & { resourceId: string };
 type Span = { start: number; end: number };
 
 export function PlaceBookings({
@@ -46,7 +42,7 @@ export function PlaceBookings({
   initialTable,
   mailOn,
 }: {
-  place: Place;
+  place: DrawnPlace;
   /** When the time to show first begins. Null shows what is on now. */
   initialTime: number | null;
   /** The name of the table that is open from the start. */
@@ -58,29 +54,11 @@ export function PlaceBookings({
   mailOn: boolean;
 }) {
   const { floor, timezone, week } = place;
-  const [bookings, setBookings] = useState(initialBookings);
-  const [holds, setHolds] = useState(initialHolds);
-  const [closed, setClosed] = useState(initialClosed);
+  const { bookings, holds, closed, now, refresh } = usePlaceBookings(place.id, { bookings: initialBookings, holds: initialHolds, closed: initialClosed });
   const [dayOffset, setDayOffset] = useState(() => (initialTime === null ? 0 : offsetFromToday(Date.now(), timezone, dayKeyIn(initialTime, timezone))));
   const [mode, setMode] = useState<ViewMode>("day");
   const [chosen, setChosen] = useState(initialTime);
   const [openItem, setOpenItem] = useState<string | null>(() => floor.items.find((i) => i.name === initialTable)?.id ?? null);
-  const [now, setNow] = useState(() => Date.now());
-
-  const refresh = useCallback(async () => {
-    const fresh = await getCalendar(place.id).catch(() => null); // keep what is shown; the next round asks again
-    setNow(Date.now());
-    if (!fresh?.ok) return;
-    setBookings(liveBookings(fresh.value));
-    setHolds(fresh.value.holds);
-    setClosed(fresh.value.closed);
-  }, [place.id]);
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
-    }, REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [refresh]);
 
   const day = dayFromToday(now, timezone, dayOffset);
   const times = useMemo(
@@ -92,8 +70,6 @@ export function PlaceBookings({
 
   const locale = useLocale();
   const clock = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: timezone });
-  const dayLabel = new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long" }).format(pickerDateOf(day));
-  const who = (b: LiveBooking) => b.name ?? "Booked";
 
   /** Closed for once at that time: everything, or this one table. */
   const isClosed = (span: Span, itemId?: string) => closed.some((c) => (c.resourceId === place.id || c.resourceId === itemId) && during(c, span));
@@ -101,7 +77,7 @@ export function PlaceBookings({
   const at = (item: FloorItem): { tone: ItemTone; note: string | null } => {
     if (!time) return { tone: "quiet", note: null };
     const booking = bookings.find((b) => b.drawn && b.resourceId === item.id && during(b, time));
-    if (booking) return { tone: "picked", note: who(booking) };
+    if (booking) return { tone: "picked", note: whoBooked(booking) };
     const held = holds.some((h) => h.resourceId === item.id && h.expiresAt > now && during(h, time));
     if (held) return { tone: "held", note: "booking…" };
     return isClosed(time, item.id) ? { tone: "taken", note: "closed" } : { tone: "quiet", note: null };
@@ -120,7 +96,7 @@ export function PlaceBookings({
         ...closed
           .filter((c) => (c.resourceId === place.id || c.resourceId === item.id) && during(c, { start: view.axisStart, end: view.axisEnd }))
           .map((c) => ({ start: Math.max(c.start, view.axisStart), end: Math.min(c.end, view.axisEnd), color: "zinc" as const, text: "closed" })),
-        ...onItem(view.bookings, item.id).filter((b) => b.drawn).map((b) => ({ start: b.start, end: b.end, color: "emerald" as const, text: who(b) })),
+        ...onItem(view.bookings, item.id).filter((b) => b.drawn).map((b) => ({ start: b.start, end: b.end, color: "emerald" as const, text: whoBooked(b) })),
         ...onItem(view.holds, item.id).map((h) => ({ start: h.start, end: h.end, color: "amber" as const, text: "booking…" })),
       ],
     }));
@@ -129,29 +105,8 @@ export function PlaceBookings({
   const openedNow = opened && at(opened);
   const onDay = view.bookings.filter((b) => b.listed).sort((a, b) => a.start - b.start);
   const list = opened ? onItem(onDay, opened.id) : [];
-  const nameOf = new Map(floor.items.map((i) => [i.id, i.name]));
-  const namesOf = (ids: readonly string[]) => ids.map((id) => nameOf.get(id) ?? "").join(", ");
-  const others = (b: LiveBooking) => atTheSameTime(b, bookings).map((o) => `${who(o)}, ${sayTimes(o, timezone, locale)}`).join("; ");
   const listed = (some: readonly LiveBooking[], { named }: { named: boolean }) => (
-    <ul className="flex flex-col gap-3 text-sm">
-      {/* A group is one line, under the first of its tables. */}
-      {some.filter((b, i) => !some.slice(0, i).some((o) => o.start === b.start && o.alongWith.includes(b.resourceId))).map((b) => (
-        <li key={b.id} className="flex flex-col gap-2 border-t border-dt-line pt-3">
-          <div className="[overflow-wrap:anywhere]">
-            <p className="font-medium tabular-nums text-dt-ink">
-              {named ? `${namesOf([b.resourceId, ...b.alongWith])}, ` : ""}
-              {sayTimes(b, timezone, locale)}
-            </p>
-            <p className="text-dt-ink-2">{who(b)}</p>
-            {!named && b.alongWith.length > 0 ? <p className="text-dt-ink-2">Together with {namesOf(b.alongWith)}</p> : null}
-            {b.email ? <p className="text-dt-ink-3">{b.email}</p> : null}
-            <Answers answers={b.answers} />
-            {others(b) ? <p className="text-dt-ink-2">At the same time: {others(b)}</p> : null}
-          </div>
-          <CancelBooking calendarId={place.id} bookingId={b.id} alongWith={namesOf(b.alongWith)} stays={others(b)} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={refresh} />
-        </li>
-      ))}
-    </ul>
+    <BookedList place={place} shown={some} all={bookings} named={named} mailOn={mailOn} onCancelled={refresh} />
   );
   const closing = (item: FloorItem | null) => (
     <ClosedForOnce
@@ -192,18 +147,7 @@ export function PlaceBookings({
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <DayOrMonth mode={mode} onChoose={setMode} />
-        <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" className="max-sm:size-11" onClick={() => setDayOffset((d) => d - 1)} aria-label="Previous day">
-            <ChevronLeft />
-          </Button>
-          <span className="min-w-44 text-center text-sm font-medium" aria-live="polite">
-            {day === dayKeyIn(now, timezone) ? "Today, " : ""}
-            {dayLabel}
-          </span>
-          <Button variant="ghost" size="icon" className="max-sm:size-11" onClick={() => setDayOffset((d) => d + 1)} aria-label="Next day">
-            <ChevronRight />
-          </Button>
-        </div>
+        <DayStep day={day} now={now} timezone={timezone} onStep={(days) => setDayOffset((d) => d + days)} />
         <div role="group" aria-label="Time" className="flex min-w-0 gap-2 overflow-x-auto p-1 [scrollbar-width:none]">
           {times.map((t) => (
             <button

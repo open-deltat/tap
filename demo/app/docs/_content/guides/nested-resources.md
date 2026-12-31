@@ -80,4 +80,4 @@ await db.bookings.create([
 - **Two businesses are two trees,** even when one person owns both.
 - **Keep ratings, photos and addresses in your own database,** under the resource's id. Add them up along the tree there.
 
-The calendars people create on this site have two levels, a calendar and its tables or seats. Deeper trees are for apps built with the SDK.
+The calendars people create on this site have two levels: a calendar and its tables or seats, or a calendar and its people or rooms, each with hours of its own if they differ. [Create one](/new) for a practice, a salon or a garage in a minute. Deeper trees are for apps built with the SDK.

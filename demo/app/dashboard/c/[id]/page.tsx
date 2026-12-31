@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Armchair, ArrowLeft, ArrowUpRight, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag } from "lucide-react";
+import { Armchair, ArrowLeft, ArrowUpRight, CalendarClock, Globe, Inbox, ListChecks, Settings2, Tag, Users } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { getCalendar } from "@open-deltat/examples/actions/my-bookables";
 import { calendarMeetingRequests } from "@open-deltat/examples/actions/meeting-requests";
@@ -10,13 +10,15 @@ import { whyNobodyCanBook } from "@open-deltat/examples/lib/booking-rules";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { liveProtectedResourceMetadata } from "@open-deltat/examples/lib/mcp-live";
 import { formatMoney } from "@open-deltat/examples/lib/money";
-import { isPlace } from "@open-deltat/examples/lib/place-times";
+import { isDrawn, isListed } from "@open-deltat/examples/lib/place-times";
 import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import { SITE } from "@/lib/seo";
 import { CalendarReady } from "@/components/dashboard/calendar-ready";
 import { CardPayments } from "@/components/dashboard/card-payments";
+import { PeopleBookings } from "@/components/dashboard/people-bookings";
 import { PlaceBookings } from "@/components/dashboard/place-bookings";
 import { FloorEditor } from "@/components/floor/floor-editor";
+import { PeopleEditor } from "@/components/people/people-editor";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AvailabilityEditor } from "@/components/dashboard/availability-editor";
@@ -56,10 +58,19 @@ export default async function ManageCalendarPage({
   const requests = inbox.ok ? inbox.value : [];
   const waiting = requests.filter((r) => r.status === "pending").length;
   const showRequests = record.bookingMode !== "instant" || requests.length > 0;
-  // Tables are booked directly, so a calendar whose owner approves each meeting has no plan.
-  const drawable = record.bookingMode === "instant";
+  // Tables and people are booked directly, so a calendar whose owner approves each meeting has neither.
+  // One that has some has only their tab: a calendar is either drawn or a list.
+  const drawable = record.bookingMode === "instant" && !isListed(record);
+  const listable = record.bookingMode === "instant" && !isDrawn(record);
   const mcp = liveProtectedResourceMetadata();
-  const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) ? tab : null;
+  const opened = tab === "settings" || tab === "availability" || (tab === "floor" && drawable) || (tab === "people" && listable) ? tab : null;
+  const shown = {
+    initialBookings: bookings,
+    initialHolds: holds,
+    initialClosed: closed,
+    initialTime: Number.isNaN(time) ? null : time,
+    mailOn: guestMail.on,
+  };
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-8">
@@ -97,7 +108,7 @@ export default async function ManageCalendarPage({
               url={`${publicBaseUrl ?? SITE.url}/b/${id}`}
               asksFirst={record.bookingMode === "request"}
               next={
-                record.floor
+                isDrawn(record)
                   ? { label: "Arrange the floor plan", href: `/dashboard/c/${id}?tab=floor` }
                   : { label: "Let people find it in search", href: `/dashboard/c/${id}?tab=settings` }
               }
@@ -128,6 +139,11 @@ export default async function ManageCalendarPage({
               <Armchair /> Floor plan
             </TabsTrigger>
           ) : null}
+          {listable ? (
+            <TabsTrigger value="people">
+              <Users /> People or rooms
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="availability">
             <CalendarClock /> Availability
           </TabsTrigger>
@@ -143,16 +159,10 @@ export default async function ManageCalendarPage({
         ) : null}
 
         <TabsContent value="bookings" className="pt-2">
-          {isPlace(record) ? (
-            <PlaceBookings
-              place={record}
-              initialBookings={bookings}
-              initialHolds={holds}
-              initialClosed={closed}
-              initialTime={Number.isNaN(time) ? null : time}
-              initialTable={table}
-              mailOn={guestMail.on}
-            />
+          {isDrawn(record) ? (
+            <PlaceBookings place={record} initialTable={table} {...shown} />
+          ) : isListed(record) ? (
+            <PeopleBookings place={record} initialName={table} {...shown} />
           ) : (
             <LiveSchedule
               calendarId={id}
@@ -170,7 +180,12 @@ export default async function ManageCalendarPage({
         {/* Kept while another tab is open, so that a half-drawn room is not lost by looking something up. */}
         {drawable ? (
           <TabsContent value="floor" forceMount className="pt-2 data-[state=inactive]:hidden">
-            <FloorEditor calendarId={id} floor={record.floor} priceLabel={price ?? "Free"} currency={record.currency} mcpUrl={mcp?.resource ?? null} />
+            <FloorEditor calendarId={id} floor={isDrawn(record) ? record.floor : null} priceLabel={price ?? "Free"} currency={record.currency} mcpUrl={mcp?.resource ?? null} />
+          </TabsContent>
+        ) : null}
+        {listable ? (
+          <TabsContent value="people" forceMount className="pt-2 data-[state=inactive]:hidden">
+            <PeopleEditor record={record} list={isListed(record) ? record.floor : null} bookingBase={publicBaseUrl ?? SITE.url} />
           </TabsContent>
         ) : null}
 
@@ -181,6 +196,7 @@ export default async function ManageCalendarPage({
             initialSlotMinutes={record.slotMinutes}
             initialPriceCents={record.priceCents}
             currency={record.currency}
+            ownHours={isListed(record) ? record.floor.items.filter((i) => i.week !== null).map((i) => i.name) : []}
           />
         </TabsContent>
 

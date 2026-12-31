@@ -169,7 +169,7 @@ export function createMeetingsMcpServer(
           record.bookingMode === "soon"
             ? `The owner approves what starts before ${describeInstant(booksAtOnceFrom(record, Date.now()), record.timezone)}. Later times are booked at once: use find_free_times and hold_time.`
             : "The owner approves every time.",
-        good_to_know: rulesView(record.rules, record.floor !== null),
+        good_to_know: rulesView(record.rules, record.floor),
         asks_for: askedView(record.rules),
         free: slots.map((s) => ({
           start: new Date(s.start).toISOString(),

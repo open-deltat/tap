@@ -16,15 +16,20 @@ import type { Prefill } from "./prefill";
 import { refusalOf, SIGN_IN_TO_BOOK } from "./booker-refusal";
 
 // One visitor's hold, from picking a time to booked, paid or given back. Shared by the pages that
-// book a calendar and the ones that book a table or seat on a plan.
+// book a calendar, a table or seat on a plan, and somebody on a list.
 
 export interface Wanted extends Slot {
-  /** What is held: the calendar, or the tables or seats picked on its plan. */
-  readonly ids: readonly [string, ...string[]];
+  /** What is asked for: the calendar, the tables or seats picked on its plan, or somebody on its list. */
+  readonly ids: Ids;
+  /** What the page says these cost together. */
+  readonly priceOf: (ids: Ids) => Price;
+}
+type Ids = readonly [string, ...string[]];
+export interface Held extends Slot {
+  /** What is held. Whoever was free, where the calendar was asked for and has a list of people or rooms. */
+  readonly ids: Ids;
   /** What the page says all of it costs together. */
   readonly price: Price;
-}
-export interface Held extends Wanted {
   readonly holdId: string;
   readonly expiresAt: number;
   /** Until when they will be able to cancel it by themselves. */
@@ -195,13 +200,15 @@ export function useHold({
         return;
       }
       const { holdId, expiresAt, cancel, mail } = result.value;
+      const [first, ...more] = result.value.ids;
+      const ids: Ids = first ? [first, ...more] : wanted.ids;
       void giveBack();
       // Recorded before the render, so a teardown one tick later already finds it.
       outstanding.current = holdId;
       rememberHold(pageId, { holdId, expiresAt });
       setSignInFor(null);
       setSecondsLeft(secondsUntil(expiresAt));
-      setHeld({ ...wanted, holdId, expiresAt, cancel, mail, before: null });
+      setHeld({ ids, price: wanted.priceOf(ids), start: wanted.start, end: wanted.end, holdId, expiresAt, cancel, mail, before: null });
     });
   };
 

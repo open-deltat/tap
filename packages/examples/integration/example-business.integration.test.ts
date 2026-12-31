@@ -13,8 +13,8 @@ import { dateRangeInZone } from "../src/examples/builder/schedule";
 import { commitHold, holdSlot } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { openCancelling } from "../src/lib/cancelling";
-import { CLOSED_EVENING, EXAMPLE_CALENDARS, EXAMPLE_DAYS, LARGE_PARTY } from "../src/lib/example-business";
-import { createExamples, exampleTime } from "../src/lib/example-service";
+import { AWAY, CLOSED_EVENING, EXAMPLE_CALENDARS, EXAMPLE_DAYS, LARGE_PARTY } from "../src/lib/example-business";
+import { createExamples, exampleAway, exampleTime } from "../src/lib/example-service";
 import { noGuestMail } from "../src/lib/guest-mail";
 import { createStillTaken } from "../src/lib/import/still-taken";
 import { createMeetingService } from "../src/lib/meeting-request-service";
@@ -22,8 +22,10 @@ import { openMeetingRequestStore } from "../src/lib/meeting-requests";
 import { createMyCalendars } from "../src/lib/my-calendars";
 import { offeredTimes } from "../src/lib/offered-times";
 import { openOpenHolds } from "../src/lib/open-holds";
+import { weekOf } from "../src/lib/own-hours";
 import { getOwnedCalendar } from "../src/lib/owned-calendar-service";
-import { readPlaceDay } from "../src/lib/place-service";
+import { readListTimes, readPlaceDay } from "../src/lib/place-service";
+import { itemsOf } from "../src/lib/people-list";
 import { openBookableRegistry, resourceIdsOf, type BookableRecord } from "../src/lib/public-bookables";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
 
@@ -86,14 +88,17 @@ describe.skipIf(!enabled)("the made-up business on a live deltat", () => {
       for (const { args, bookings, requests, closed } of EXAMPLE_CALENDARS) {
         const { record, ...seen } = await s.calendar(owner, args.name);
         const approved = requests.filter((r) => r.approved).length;
-        expect(seen.bookings).toHaveLength(bookings.reduce((n, b) => n + (b.tables?.length ?? 1), 0) + approved);
+        // Nobody is booked on a day off, so what is closed on some days has fewer than are written down.
+        const described = bookings.reduce((n, b) => n + (b.tables?.length ?? 1), 0) + approved;
+        if (Object.keys(args.weekly_hours ?? {}).length === 7) expect(seen.bookings).toHaveLength(described);
+        else expect(seen.bookings.length).toBeGreaterThan(described / 5);
         expect(seen.closed).toHaveLength(closed.reduce((n, c) => n + (c.tables?.length ?? 1), 0));
         expect(must(s.meetings.forOwner({ calendarId: record.id, owner }))).toHaveLength(requests.length);
 
         const { fromDate, toDate } = dateRangeInZone(now, record.timezone, EXAMPLE_DAYS - 1);
         const turnoverMinutes = record.floor?.turnoverMinutes ?? 0;
-        const offered = new Set(offeredTimes({ ...record, turnoverMinutes, fromDay: fromDate, toDay: toDate }).map((t) => t.start));
-        expect(seen.bookings.filter((b) => !offered.has(b.start))).toEqual([]);
+        const offered = (id: string) => offeredTimes({ ...record, week: weekOf(record, id), turnoverMinutes, fromDay: fromDate, toDay: toDate }).map((t) => t.start);
+        expect(seen.bookings.filter((b) => !offered(b.resourceId).includes(b.start))).toEqual([]);
       }
     });
   }
@@ -116,6 +121,22 @@ describe.skipIf(!enabled)("the made-up business on a live deltat", () => {
     expect(closed.some((c) => c.resourceId === id && c.start <= closedEvening && closedEvening < c.end)).toBe(true);
     // Its own account has one booking there, to see and cancel under Your bookings.
     expect((await s.details.forAccount(owner)).map((d) => d.name)).toEqual(["You"]);
+  });
+
+  test("the doctor who is away has no time on that day and keeps who was booked, and the others are there", async () => {
+    const s = openSite();
+    const owner = person();
+    must(await s.examples.open(owner, "Europe/Berlin"));
+    const { record, bookings } = await s.calendar(owner, "Old Town Practice");
+    const away = the(record.floor && itemsOf(record.floor).find((i) => i.name === AWAY.name)).id;
+    const first = the(exampleAway(record, AWAY));
+    const dayOf = (at: number) => dateRangeInZone(at, record.timezone, 0).toDate;
+    expect(bookings.some((b) => b.resourceId === away && dayOf(b.start) === dayOf(first))).toBe(true);
+    const { free } = await readListTimes(s.booking, record.id, owner);
+    const freeOn = (id: string) => new Set((free[id] ?? []).map((t) => dayOf(t.start)));
+    expect(freeOn(away).has(dayOf(first))).toBe(false);
+    expect(freeOn(away).size).toBeGreaterThan(20);
+    for (const { id } of record.floor?.items ?? []) expect(freeOn(id).size).toBeGreaterThan(10);
   });
 
   test("its owner can book on it like a guest and answer a request, and nobody else can do anything with it", async () => {

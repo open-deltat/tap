@@ -41,6 +41,7 @@ export function calendarInWords(args: CreateCalendarArgs, { id, plan }: Pick<Sta
     `time zone ${args.timezone}`,
     `${args.slot_minutes}-minute slots`,
     `open ${weekInWords(toWeek(args.weekly_hours ?? {}))}`,
+    args.people_or_rooms && `with ${args.people_or_rooms.map((p) => `“${p.name.trim()}”${p.weekly_hours ? ` (${weekInWords(toWeek(p.weekly_hours))})` : ""}`).join(", ")} to pick from`,
     plan ? `with the floor plan of the ${id} example in how_to_model_calendars` : capacity > 1 && `${capacity} places at the same time`,
     buffer_minutes > 0 && `${buffer_minutes} minutes kept free after each booking`,
     price && `${price.amount} ${price.currency} for one booking`,

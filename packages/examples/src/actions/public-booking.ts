@@ -16,10 +16,11 @@ import type { Outcome } from "../lib/bookable-service";
 import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
-import { CEILINGS, type CancelRule, type Filled } from "../lib/booking-rules";
+import { holdPicked, type Held } from "../lib/anyone-free";
+import { CEILINGS, type Filled } from "../lib/booking-rules";
 import { holdBudget } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
-import { readPlaceDay } from "../lib/place-service";
+import { NOBODY_FREE, readListTimes, readPlaceDay, type ListOpenTime } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
 import { slotReadStart } from "../lib/slots";
 import { getPublicBookable } from "./public-bookables";
@@ -60,17 +61,23 @@ export async function getPlaceDay(id: string, day: string): Promise<PlaceTime[]>
   return (await getPublicBookable(id)) ? readPlaceDay(deps, id, day, await accountHere()) : [];
 }
 
+/** The free time of everybody on a list of people or rooms, as getPublicOpenTime for one calendar. */
+export async function getListTimes(id: string): Promise<ListOpenTime> {
+  return (await getPublicBookable(id)) ? readListTimes(deps, id, await accountHere()) : NOBODY_FREE;
+}
+
 const accountHere = async (): Promise<string | null> => (await getSessionPrincipal())?.principalId ?? null;
 
 /**
- * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
+ * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. The id of
+ * a calendar with a list of people or rooms asks for whoever is free, and `ids` says who it is. `mail` is
  * who a confirmation can still go to, so that the form can say before booking when none will come.
  */
 export async function holdPublicSlot(
   picked: readonly string[],
   start: number,
   end: number
-): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
+): Promise<Outcome<Held & { mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
   if (!parsed.success) return { ok: false, error: `Pick between one and ${CEILINGS.together}.` };
   const ids = parsed.data;
@@ -86,12 +93,12 @@ export async function holdPublicSlot(
   if (verdict !== "allowed") {
     return { ok: false, error: "Too many holds just now. Try again later." };
   }
-  const held = await service.holdTogether(deps, ids, start, end, account);
+  const held = await holdPicked(deps, ids, { start, end }, account);
   if (!held.ok) {
     if (counted) holdBudget.refused(counted, ids.length);
     return held;
   }
-  return { ok: true, value: { ...held.value, mail: guestMail.reach(aboutCalendars(publicRegistry, ids), account) } };
+  return { ok: true, value: { ...held.value, mail: guestMail.reach(aboutCalendars(publicRegistry, held.value.ids), account) } };
 }
 
 export type Confirmation = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };

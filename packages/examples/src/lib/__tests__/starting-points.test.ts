@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { calendarGuide } from "../calendar-guide";
 import { CreateCalendarArgs, toCreateInput } from "../calendars-mcp";
 import { DEFAULT_WEEK } from "../my-calendars";
+import { itemsOf } from "../people-list";
 import { startingPoints } from "../starting-points";
 import { fromWeek, toWeek, weekInWords } from "../weekly-hours";
 import { OWNER } from "./meeting-fixtures";
@@ -11,10 +12,10 @@ const NINE_TO_FIVE = [{ start: "09:00", end: "17:00" }];
 
 describe("what a calendar can be started from", () => {
   test("each is the call the guide gives an agent for that example, and the last is blank", () => {
-    const { examples } = calendarGuide();
+    const { examples, company } = calendarGuide();
     const points = startingPoints();
     for (const point of points.slice(0, -1)) {
-      const step = examples.find((e) => e.example === point.id)?.steps[0];
+      const step = (point.id === "team" ? company : examples.find((e) => e.example === point.id))?.steps[0];
       expect(step?.tool).toBe("create_calendar");
       expect(point.args).toEqual(CreateCalendarArgs.parse(step?.arguments));
       expect(point.args.name).not.toBe("");
@@ -31,6 +32,7 @@ describe("what a calendar can be started from", () => {
   test("each says what it is with the numbers of the example", () => {
     expect(startingPoints().map((p) => [p.title, p.note])).toEqual([
       ["Appointments", "30 minutes each"],
+      ["Team or rooms", "Each with own hours"],
       ["Restaurant", "Guests pick a table"],
       ["Class", "12 places"],
       ["Numbered seats", "People pick a seat"],
@@ -45,7 +47,7 @@ describe("what a calendar can be started from", () => {
       const made = await calendars.create(OWNER, toCreateInput({ ...args, name: args.name || "Mine" }));
       if (!made.ok) throw new Error(made.error);
       // What was drawn to pick from is what was made.
-      expect(made.value.floor?.items.map((i) => i.name)).toEqual(plan?.items.map((i) => i.name));
+      expect(made.value.floor && itemsOf(made.value.floor).map((i) => i.name)).toEqual((args.people_or_rooms ?? plan?.items)?.map((i) => i.name) ?? null);
     }
   });
 });
@@ -65,6 +67,7 @@ describe("a week, by the names of its days and in words", () => {
     expect(weekInWords(Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((d) => [d, allDay])))).toBe("Every day around the clock");
     expect(weekInWords({ 2: evening, 4: evening, 6: [{ start: "09:00", end: "10:00" }] })).toBe("Tue and Thu 18:00 to 19:00, Sat 09:00 to 10:00");
     expect(weekInWords({ 5: [{ start: "09:00", end: "12:00" }, { start: "13:00", end: "17:00" }] })).toBe("Fri 09:00 to 12:00 and 13:00 to 17:00");
+    expect(weekInWords({ 1: evening, 3: evening, 5: evening })).toBe("Mon, Wed and Fri 18:00 to 19:00");
     expect(weekInWords({ 6: NINE_TO_FIVE, 0: NINE_TO_FIVE })).toBe("Sat and Sun 09:00 to 17:00");
     expect(weekInWords({})).toBe("Closed all week");
   });

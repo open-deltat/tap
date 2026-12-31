@@ -8,7 +8,7 @@ import { KIND_FILTERS, kindMatches, type ListingKind } from "./listings";
 import { mostTogetherAt, tablesFor, type FloorItem } from "./floor-plan";
 import { freeTime, type Shape } from "./free-time";
 import { keepsHours } from "./offered-times";
-import { freeAtEach, isPlace, shapesOf, timesOf, type Place } from "./place-times";
+import { isPlace, placeTimes, shapesOf, timesOf, type Place } from "./place-times";
 import type { BookableRegistry, ListedNear } from "./public-bookables";
 import { slotReadStart, type Slot } from "./slots";
 
@@ -201,12 +201,13 @@ function freeSlots({ record, spots, windows, opening }: Asked, people: number, s
   if (!first || !last) return [];
   const isOpen = isOpenAt(opening, record.timezone);
   // Once for all the days, because each day alone also works out the one before it and the one after.
-  const times = timesOf(record, shapes, free, { start: Math.max(now, first.start), end: last.end }).filter(
-    (t) => windows.some((w) => t.start >= w.start && t.end <= w.end) && isOpen(t.start)
-  );
-  if (!isPlace(record) || !spots) return times.map((t) => ({ ...t, spots: null, needsApproval: needsApproval(record, t.start, now) }));
+  const span = { start: Math.max(now, first.start), end: last.end };
+  const isAsked = (t: Slot) => windows.some((w) => t.start >= w.start && t.end <= w.end) && isOpen(t.start);
+  if (!isPlace(record) || !spots) {
+    return timesOf(record, shapes, free, span).filter(isAsked).map((t) => ({ ...t, spots: null, needsApproval: needsApproval(record, t.start, now) }));
+  }
   const byId = new Map(spots.map((s) => [s.id, s]));
-  return freeAtEach(record, times, [...byId.keys()], free).flatMap(({ free: ids, ...time }) => {
+  return placeTimes(record, [...byId.keys()], free, span).filter(isAsked).flatMap(({ free: ids, ...time }) => {
     const found = spotsFor(record, people, ids.flatMap((id) => byId.get(id) ?? []));
     return found ? [{ ...time, spots: found, needsApproval: false }] : [];
   });

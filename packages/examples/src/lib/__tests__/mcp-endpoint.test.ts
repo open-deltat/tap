@@ -403,6 +403,7 @@ describe("asking for and answering a meeting through MCP", () => {
       "book_with_pass",
       "cancel_booking",
       "cancel_my_booking",
+      "change_people_or_rooms",
       "close_for_once",
       "create_booking_pass",
       "create_calendar",
@@ -719,7 +720,7 @@ describe("creating calendars through MCP", () => {
 
   test("every step the guide offers runs as written, and the calendars come out as the steps say", async () => {
     const guide = calendarGuide();
-    for (const example of guide.examples.filter((e) => e.steps.length > 0)) {
+    for (const example of [...guide.examples, { example: "company", steps: guide.company.steps }].filter((e) => e.steps.length > 0)) {
       // A fresh account per example, so one example's calendars never count against another's cap.
       const { deps } = endpoint();
       const owner = await connect(deps, "stranger");
@@ -848,10 +849,102 @@ describe("tables and seats through MCP", () => {
     const owner = await connect(deps, "owner");
     const id = String((await call(owner, "create_calendar", cafe)).body.calendar_id);
     const pass = await call(owner, "create_booking_pass", { calendar_id: id, from: new Date(T).toISOString(), to: new Date(T + 3_600_000).toISOString() });
-    expect(String(pass.body.message)).toContain("floor plan");
+    expect(String(pass.body.message)).toContain("a booking pass cannot do that yet");
     expect((await call(owner, "update_calendar", { calendar_id: id, takes_meeting_requests: true })).isError).toBe(true);
     expect((await call(owner, "update_calendar", { calendar_id: id, capacity: 3 })).isError).toBe(true);
     expect((await call(owner, "update_calendar", { calendar_id: id, price: { amount: 20 } })).body).toMatchObject({ price: { amount: 20, currency: "EUR" } });
+  });
+});
+
+describe("people and rooms through MCP", () => {
+  const TEN = [{ from: "10:00", to: "11:00" }];
+  /** The Sunday of T. */
+  const day = new Date(T).toISOString().slice(0, 10);
+  const salon = {
+    name: "Salon",
+    timezone: "UTC",
+    slot_minutes: 60,
+    weekly_hours: { sunday: [{ from: "10:00", to: "12:00" }] },
+    price: { amount: 40 },
+    people_or_rooms: [{ name: "Ada", weekly_hours: { sunday: [{ from: "11:00", to: "13:00" }] } }, { name: "Ben", price: 30 }, { name: "Chair 3", weekly_hours: null }],
+  };
+  async function open(args: Record<string, unknown> = salon) {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const made = await call(owner, "create_calendar", args);
+    return { deps, owner, made, calendar_id: String(made.body.calendar_id) };
+  }
+  const freeOn = async (client: Awaited<ReturnType<typeof connect>>, calendar_id: string) =>
+    ((await call(client, "find_free_times", { calendar_id, day })).body.times as { start: string; free: string[] }[]).map((t) => [t.start.slice(11, 16), ...t.free]);
+
+  test("one call sets them up, each with their own hours, and a guest's agent sees who is free when", async () => {
+    const { deps, made, calendar_id } = await open();
+    expect(made.body).toMatchObject({
+      floor_plan: null,
+      people_or_rooms: [
+        { name: "Ada", weekly_hours: { sunday: [{ from: "11:00", to: "13:00" }] }, price: null, people: 1 },
+        { name: "Ben", weekly_hours: null, price: 30, people: 1 },
+        { name: "Chair 3", weekly_hours: null, price: null, people: 1 },
+      ],
+    });
+    const anna = await connect(deps, "anna");
+    expect(await freeOn(anna, calendar_id)).toEqual([["10:00", "Ben", "Chair 3"], ["11:00", "Ada", "Ben", "Chair 3"], ["12:00", "Ada"]]);
+  });
+
+  test("anyone: the answer says who it is and what it costs, never more than the person agreed to", async () => {
+    const { deps, calendar_id } = await open();
+    const anna = await connect(deps, "anna");
+    const start = new Date(T).toISOString();
+    expect((await call(anna, "hold_time", { calendar_id, start, expected_price_cents: 2_000 })).body.message).toContain("at the price the person agreed to");
+    const held = await call(anna, "hold_time", { calendar_id, start, expected_price_cents: 4_000 });
+    expect(held.body).toMatchObject({ written_by_owner: { calendar: "Salon", with: ["Ben"] }, price_cents: 3_000 });
+    expect((await call(anna, "book_held_time", { hold_id: held.body.hold_id, expected_price_cents: 3_000 })).body).toMatchObject({ booked: true });
+    expect((await call(anna, "my_bookings", {})).body).toMatchObject({ bookings: [{ written_by_owner: "Salon, Ben" }] });
+    // Nobody sits on two chairs, unless the owner allows it with mostTogether.
+    const chair = { calendar_id, start, tables_or_seats: ["chair 3"] };
+    expect(String((await call(anna, "hold_time", chair)).body.message)).toContain("One person can have 1 here at the same time");
+    const named = await call(await connect(deps, "stranger"), "hold_time", chair);
+    expect(named.body).toMatchObject({ written_by_owner: { with: ["Chair 3"] }, price_cents: 4_000 });
+  });
+
+  test("one starts, one leaves, one is renamed and works other hours, all in one call; what is not named stays", async () => {
+    const { deps, owner, calendar_id } = await open();
+    const changed = await call(owner, "change_people_or_rooms", {
+      calendar_id,
+      add: [{ name: "Cleo", weekly_hours: { sunday: TEN } }],
+      change: [{ who: "ada", new_name: "Ada K.", weekly_hours: null }],
+      remove: ["Chair 3"],
+    });
+    expect(changed.body).toMatchObject({ people_or_rooms: [{ name: "Ada K.", weekly_hours: null }, { name: "Ben", price: 30 }, { name: "Cleo", weekly_hours: { sunday: TEN } }] });
+    expect(await freeOn(await connect(deps, "anna"), calendar_id)).toEqual([["10:00", "Ada K.", "Ben", "Cleo"], ["11:00", "Ada K.", "Ben"]]);
+  });
+
+  test("one is closed for a day by name", async () => {
+    const { owner, calendar_id } = await open();
+    expect((await call(owner, "close_for_once", { calendar_id, day, tables_or_seats: ["Ben"] })).body).toMatchObject({ closed: [{ table_or_seat: "Ben" }] });
+    expect(String((await call(owner, "close_for_once", { calendar_id, day, tables_or_seats: ["Dan"] })).body.message)).toBe("There is no Dan here, only Ada, Ben, Chair 3.");
+  });
+
+  test("what does not make sense is refused in words that say what to change, and nothing is made", async () => {
+    const { owner, calendar_id } = await open();
+    const make = async (more: Record<string, unknown>) => String((await call(owner, "create_calendar", { ...salon, ...more })).body.message);
+    expect(await make({ people_or_rooms: [{ name: "Ada" }, { name: "ada" }] })).toBe("Two are called ada. Give each its own name.");
+    expect(await make({ people_or_rooms: [{ name: "Ada", weekly_hours: { sunday: [{ from: "12:00", to: "10:00" }] } }] })).toStartWith("Ada: ");
+    expect(await make({ floor_plan: { width: 10, height: 10, rows: [{ name: "A", seats: 2, x: 0, y: 0 }] } })).toContain("not both");
+    expect(await make({ takes_meeting_requests: true })).toContain("Turn meeting requests off");
+    expect(await make({ capacity: 3 })).toContain("leave the capacity at 1");
+    expect(((await call(owner, "list_my_calendars", {})).body.calendars as unknown[]).length).toBe(2);
+    const change = async (more: Record<string, unknown>) => String((await call(owner, "change_people_or_rooms", { calendar_id, ...more })).body.message);
+    expect(await change({ remove: ["Dan"] })).toBe("There is no Dan here, only Ada, Ben, Chair 3.");
+    expect(await change({ remove: ["Ada", "Ben", "Chair 3"] })).toContain("One has to stay on the list");
+    expect(String((await call(owner, "set_floor_plan", { calendar_id, floor_plan: { width: 10, height: 10, rows: [{ name: "A", seats: 2, x: 0, y: 0 }] } })).body.message)).toContain("has a list of people or rooms");
+  });
+
+  test("somebody else can neither change nor read the list as its owner does", async () => {
+    const { deps, calendar_id } = await open();
+    const stranger = await connect(deps, "stranger");
+    expect(await call(stranger, "change_people_or_rooms", { calendar_id, remove: ["Ben"] })).toMatchObject({ isError: true, body: { message: "You do not own this calendar." } });
+    expect((await call(stranger, "list_my_calendars", {})).body).toEqual({ calendars: [] });
   });
 });
 

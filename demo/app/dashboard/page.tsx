@@ -8,6 +8,7 @@ import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat
 import { EXAMPLE_PLAN } from "@open-deltat/examples/lib/example-business";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { isListed } from "@open-deltat/examples/lib/place-times";
 import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { SITE } from "@/lib/seo";
@@ -29,15 +30,20 @@ import { AmbientBackground } from "@/components/ambient-background";
 
 export const metadata = { title: "Dashboard" };
 
-const priceOf = ({ priceCents, currency }: BookableRecord) => (priceCents ? `${formatMoney(priceCents, currency)} each` : "You approve each booking");
+/** All of an example is in one time zone, so its rows say what else sets them apart. */
+const exampleAbout = (record: BookableRecord): string => {
+  if (isListed(record)) return record.floor.items.map((i) => i.name).join(", ");
+  if (record.floor) return `${record.floor.items.length} tables and seats on a floor plan`;
+  if (record.priceCents) return `${formatMoney(record.priceCents, record.currency)} each`;
+  return record.bookingMode === "request" ? "You approve each booking" : "Booked by itself";
+};
 
 async function rowOf(record: BookableRecord): Promise<CalendarRow> {
   const inbox = record.bookingMode !== "instant" ? await calendarMeetingRequests(record.id) : null;
   return {
     id: record.id,
     name: record.name,
-    // All of an example is in one time zone, so its rows say what else sets them apart.
-    about: !record.example ? record.timezone.replaceAll("_", " ") : record.floor ? `${record.floor.items.length} tables and seats on a floor plan` : priceOf(record),
+    about: record.example ? exampleAbout(record) : record.timezone.replaceAll("_", " "),
     link: record.example ? null : `${publicBaseUrl ?? SITE.url}/b/${record.id}`,
     waiting: inbox?.ok ? inbox.value.filter((r) => r.status === "pending").length : null,
     open: record.notOpenYet === null,

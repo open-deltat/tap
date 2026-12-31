@@ -78,7 +78,7 @@ const BUSY = "Another booking with this pass is going through. Retry once; if th
 const NOT_THIS_PASS = "That hold was not made with this pass, or it is already booked or released.";
 const NOT_BOOKED = "Nothing was booked: the hold expired or the booking did not go through. Hold the time again; the pass still works.";
 const COULD_NOT_CONFIRM = "We could not confirm the booking. Ask the owner whether it went through.";
-const NO_PASS_ON_PLAN = "This calendar has a floor plan, and a booking pass cannot book one table or seat yet. Use its booking link.";
+const NO_PASS_ON_PLAN = "People pick a table, seat, person or room on this calendar, and a booking pass cannot do that yet. Use its booking link.";
 const RELEASE_CROSSED_BOOKING = "That hold was being booked at the same moment, so it was not released.";
 
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });

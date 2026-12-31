@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../example-business";
+import { closedTimes } from "../closed-times";
+import { AWAY, EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../example-business";
 import { MAX_EXAMPLES, createExamples } from "../example-service";
+import { offeredTimes } from "../offered-times";
+import { weekOf } from "../own-hours";
+import { isListed } from "../place-times";
 import { isHiddenFrom } from "../bookable-service";
 import { aboutCalendars, openGuestMail } from "../guest-mail";
 import { MAX_CALENDARS_PER_OWNER, calendarsLeft } from "../my-calendars";
@@ -155,6 +159,31 @@ describe("it stays out of everything real", () => {
   });
 });
 
+describe("the practice", () => {
+  /** The same on whichever day of the week it is opened: Monday to Sunday. */
+  test.each([0, 1, 2, 3, 4, 5, 6])("opened on weekday %i, everybody has bookings at work only, and the one who is away is away on a day at work", async (later) => {
+    const site = setup();
+    const { clock, dt, registry } = site;
+    clock.now += later * DAY;
+    const { records } = await site.opened();
+    const practice = records.find(isListed);
+    if (!practice) throw new Error("There is no practice.");
+    const day = (inDays: number) => new Date(clock.now + inDays * DAY).toISOString().slice(0, 10);
+    const timesOf = (id: string, inDays: number, days = 1) =>
+      offeredTimes({ ...practice, week: weekOf(practice, id), turnoverMinutes: practice.floor.turnoverMinutes, fromDay: day(inDays), toDay: day(inDays + days - 1) }).map((t) => t.start);
+    for (const { id } of practice.floor.items) {
+      const booked = (await dt.bookings.get(id)).map((b) => b.start);
+      expect(booked.length).toBeGreaterThan(2);
+      expect(booked.filter((start) => !timesOf(id, 0, EXAMPLE_DAYS).includes(start))).toEqual([]);
+    }
+    const away = practice.floor.items.find((i) => i.name === AWAY.name)?.id ?? "";
+    const first = [1, 2, 3, 4, 5, 6, 7].map((n) => timesOf(away, n)).find((times) => times.length > 0)?.[0] ?? 0;
+    const closed = await closedTimes(dt, practice, clock.now);
+    expect(closed.map((c) => [c.resourceId, c.start <= first && first < c.end])).toEqual([[away, true]]);
+    expect(registry.get(practice.id)?.floor).toEqual(practice.floor);
+  });
+});
+
 describe("it goes without a trace", () => {
   test("removed at once with everything on it, and can be opened again", async () => {
     const { examples, opened, trace, details, state, paths } = setup();
@@ -207,7 +236,7 @@ describe("it goes without a trace", () => {
     const real = registry.count();
     await examples.removeOld();
     expect(registry.count()).toBe(real);
-    clock.now += EXAMPLE_DAYS * DAY + 1;
+    clock.now = Date.now() + EXAMPLE_DAYS * DAY + 1;
     await opened(BEN);
     await examples.removeOld();
     expect(of(ANNA)).toEqual([]);
