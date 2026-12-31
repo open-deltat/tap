@@ -17,6 +17,20 @@ export function seatName(section: Section, cell: number): string {
   return `${rowName(row)}${place + 1}`;
 }
 
+/** Neighbours in a row as one name with the seat in their middle: "D14–16". */
+export function seatRuns(section: Section, cells: Iterable<number>): { cell: number; text: string }[] {
+  const runs: number[][] = [];
+  for (const cell of [...cells].sort((a, b) => a - b)) {
+    const run = runs.at(-1);
+    if (run && run[run.length - 1] === cell - 1 && rowOf(section, cell).place > 0) run.push(cell);
+    else runs.push([cell]);
+  }
+  return runs.map((run) => {
+    const last = run.length > 1 ? `–${rowOf(section, run[run.length - 1]).place + 1}` : "";
+    return { cell: run[Math.floor((run.length - 1) / 2)], text: seatName(section, run[0]) + last };
+  });
+}
+
 export function cellFromName(section: Section, name: string): number | null {
   const read = /^([A-Z]{1,2})([1-9]\d{0,3})$/.exec(name.trim());
   if (!read) return null;

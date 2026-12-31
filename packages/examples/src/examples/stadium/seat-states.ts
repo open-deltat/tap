@@ -1,7 +1,7 @@
 // Who has which seat, as one number per seat of the whole stadium. The drawing, the list and the
 // labels all read this, so they can't disagree.
 
-import { SEAT_TOTAL, type Section } from "./bowl";
+import { SEAT_TOTAL, SECTIONS, type Section } from "./bowl";
 import { cellFromLabel } from "./seat-names";
 
 export const SEAT = { unknown: 0, free: 1, taken: 2, mine: 3, picked: 4 } as const;
@@ -33,9 +33,10 @@ export function bookedCells(section: Section, bookings: readonly Booked[]): Map<
   return cells;
 }
 
-export interface StandState {
-  section: Section;
-  booked: ReadonlyMap<number, string>;
+/** The seats of one stand that somebody has: other people, and the visitor. */
+export interface StandSeats {
+  taken: readonly number[];
+  mine: readonly number[];
 }
 
 export interface Selection {
@@ -43,12 +44,18 @@ export interface Selection {
   cells: ReadonlySet<number>;
 }
 
-export function seatStates(stands: readonly StandState[], selection: Selection | null, mine: ReadonlySet<string>): Uint8Array {
+export const openSeats = (section: Section, seats: StandSeats) => section.capacity - seats.taken.length - seats.mine.length;
+
+/** `stands` follows the order of SECTIONS; null is a stand nothing is known about yet. */
+export function seatStates(stands: readonly (StandSeats | null)[], selection: Selection | null): Uint8Array {
   const states = new Uint8Array(SEAT_TOTAL);
-  for (const { section, booked } of stands) {
-    states.fill(SEAT.free, section.firstSeat, section.firstSeat + section.capacity);
-    for (const [cell, id] of booked) states[section.firstSeat + cell] = mine.has(id) ? SEAT.mine : SEAT.taken;
-  }
+  stands.forEach((seats, i) => {
+    if (!seats) return;
+    const { firstSeat, capacity } = SECTIONS[i];
+    states.fill(SEAT.free, firstSeat, firstSeat + capacity);
+    for (const cell of seats.taken) states[firstSeat + cell] = SEAT.taken;
+    for (const cell of seats.mine) states[firstSeat + cell] = SEAT.mine;
+  });
   if (selection) {
     for (const cell of selection.cells) {
       const at = selection.section.firstSeat + cell;

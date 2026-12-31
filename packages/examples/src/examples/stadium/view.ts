@@ -2,7 +2,7 @@
 // around a point it looks at. Near a stand, that point glides along the rows and the view turns
 // with the curve, so the stand always faces the person.
 
-import { OUTER_DEPTH, SECTIONS, sectionCentre, surfaceHeight, seatPlace, type Section } from "./bowl";
+import { OUTER_DEPTH, PROFILE, SECTIONS, sectionCentre, surfaceHeight, seatPlace, type Section } from "./bowl";
 import { locate, pointAt, rowLength, wrapTheta } from "./oval";
 import type { Vec3 } from "./pick";
 
@@ -34,6 +34,7 @@ export const SEAT_FOV = 62;
 export const NEAREST = 9;
 /** Closer than this, a drag moves along the stands; further away, it turns the stadium. */
 export const NEAR = 110;
+export const ASKEW = 0.34;
 const LOWEST = 0.16;
 const STEEPEST = 1.45;
 const EYE_ABOVE_STEP = 1.25;
@@ -106,8 +107,9 @@ export function standView(at: { theta: number; depth: number }, frame: Frame): O
   const seatPixels = frame.width < 640 ? 32 : 27;
   return {
     target: onStands(at.theta, at.depth),
-    azimuth: at.theta + Math.PI,
-    elevation: 0.68,
+    // A little from the side: rows that run away from the eye read as a stand, not as a wall.
+    azimuth: at.theta + Math.PI - ASKEW,
+    elevation: 0.38,
     distance: clamp((pixelScale(frame.height, ORBIT_FOV) * 0.5) / seatPixels, NEAREST, 40),
   };
 }
@@ -141,13 +143,17 @@ export function turn(o: Orbit, sideways: number, up: number): Orbit {
   return { ...o, azimuth: o.azimuth + sideways, elevation: clamp(o.elevation + up, LOWEST, STEEPEST) };
 }
 
-/** Moves what is looked at, by metres in the picture. On the stands, along the rows and up the steps. */
-export function move(o: Orbit, right: number, up: number): Orbit {
+/**
+ * Moves what is looked at, by metres in the picture. On the stands it glides over the steps. A drag
+ * follows the finger; `byRows`, for a button, follows the rows that run closest to that way instead.
+ */
+export function move(o: Orbit, right: number, up: number, byRows = false): Orbit {
   const { theta, depth } = locate(o.target.x, o.target.z);
   if (isNear(o) && depth > 0) {
     const perRadian = rowLength(theta - 0.01, theta + 0.01, depth) / 0.02 || 150;
     // How far the view is turned away from facing the stand squarely.
-    const askew = shortWay(o.azimuth, theta + Math.PI);
+    const turned = shortWay(o.azimuth, theta + Math.PI);
+    const askew = byRows ? Math.round(turned / (Math.PI / 2)) * (Math.PI / 2) : turned;
     const along = right * Math.cos(askew) - up * Math.sin(askew);
     const deeper = up * Math.cos(askew) + right * Math.sin(askew);
     const next = wrapTheta(theta + along / perRadian);
@@ -207,7 +213,10 @@ export interface SeatLook {
 /** Sitting down: the eyes of somebody on this seat, looking at the middle of the pitch. */
 export function seatEye(section: Section, cell: number): { eye: Vec3; look: SeatLook } {
   const place = seatPlace(section, cell);
-  const eye = { x: place.x, y: place.y + (section.isBox ? 1.7 : EYE_ABOVE_STEP), z: place.z };
+  // From a box one looks out from its balcony, in front of the glass.
+  const eye = section.isBox
+    ? { ...pointAt(place.theta, PROFILE[section.ring].depth - 1.2), y: place.y + 1.7 }
+    : { x: place.x, y: place.y + EYE_ABOVE_STEP, z: place.z };
   const flat = Math.hypot(eye.x, eye.z);
   // A little above the pitch's middle, so the stands opposite are in the picture too.
   return { eye, look: { yaw: Math.atan2(-eye.z, -eye.x), pitch: -Math.atan2(eye.y - 7, flat), fov: SEAT_FOV } };

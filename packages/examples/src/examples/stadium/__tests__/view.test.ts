@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { OUTER_DEPTH, SECTIONS, surfaceHeight } from "../bowl";
 import { locate, pointAt } from "../oval";
-import { blendPose, clearOfStands, flight, lookAround, move, orbitPose, seatEye, seatPose, sectionView, standInView, turn, wholeView, zoom } from "../view";
+import { ASKEW, blendPose, clearOfStands, flight, lookAround, move, orbitPose, seatEye, seatPose, sectionView, standInView, turn, wholeView, zoom } from "../view";
 
 const DESKTOP = { width: 1184, height: 836, top: 180, bottom: 90 };
 const PHONE = { width: 390, height: 780, top: 200, bottom: 90 };
@@ -28,23 +28,28 @@ describe("the camera", () => {
     }
   });
 
-  test("moving right goes right in the picture and all the way round, still facing the stand", () => {
+  test("a drag to the right goes right in the picture", () => {
     const start = sectionView(SECTIONS[3], DESKTOP);
     const step = move(start, 2, 0);
     const right = { x: Math.sin(start.azimuth), z: -Math.cos(start.azimuth) };
     expect((step.target.x - start.target.x) * right.x + (step.target.z - start.target.z) * right.z).toBeCloseTo(2, 0);
+  });
+
+  test("the button to the right stays in its row all the way round, still facing the stand", () => {
+    const start = sectionView(SECTIONS[3], DESKTOP);
     let o = start;
     for (let i = 0; i < 400; i++) {
-      o = move(o, 4, 0);
-      const { theta } = locate(o.target.x, o.target.z);
-      expect(Math.cos(o.azimuth - theta)).toBeLessThan(-0.99);
+      o = move(o, 4, 0, true);
+      const { theta, depth } = locate(o.target.x, o.target.z);
+      expect(Math.cos(o.azimuth - theta)).toBeCloseTo(-Math.cos(ASKEW), 2);
+      expect(depth).toBeCloseTo(locate(start.target.x, start.target.z).depth, 1);
     }
   });
 
   test("moving up goes up the steps and stops at the last row", () => {
     let o = sectionView(SECTIONS[3], DESKTOP);
     const from = o.target.y;
-    for (let i = 0; i < 100; i++) o = move(o, 0, 2);
+    for (let i = 0; i < 100; i++) o = move(o, 0, 2, true);
     expect(o.target.y).toBeGreaterThan(from + 15);
     expect(locate(o.target.x, o.target.z).depth).toBeLessThan(OUTER_DEPTH);
   });
