@@ -12,6 +12,9 @@ Institutional and precise, with one warm moment per page. White cards on a cool 
 - What cannot be had fades: a taken table, a time without room, a day on which so many do not fit. Never crossed out, never a page without a way on: the nearest times with room, else the nearest days.
 - Friday to Sunday stand apart from the week. How full a day is, is seen on the day.
 - "Live" stays on while somebody uses the page.
+- **What somebody else holds or has booked shows at every time it overlaps**, with the time to reset, and not only at the time it begins. A table held from 5:30 to 7:00 is held at 6:00 too.
+- **What the visitor picks is in the address** (`useAsked`, `useAddress`): day and time, people, length, room. A link or a reload shows the same. What is held stays out, because opening a link should not take a table from somebody else.
+- The restaurant holds with `useHold`, pages of numbered seats with `useSeatHolds`. A place whose times differ by day gets the row of 14 days. Where a day has no room, the other times of that day come first, then other days.
 
 ## Colour
 

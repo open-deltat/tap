@@ -8,6 +8,7 @@ import { cn } from "@open-deltat/shared/utils";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 import { Days } from "../../components/days";
 import { LiveLine } from "../../components/live-line";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useHold, type LostHold } from "../../hooks/use-hold";
 import { useKept } from "../../hooks/use-kept";
 import { useLiveChanges } from "../../hooks/use-live-changes";
@@ -26,16 +27,19 @@ import { count, listOf, Ticket, TicketBar, type Choice } from "./ticket";
 
 /** What most people want. The page opens on the free time closest to it. */
 const DINNER = 19;
+const USUAL_GUESTS = 2;
 const MINUTE_MS = 60_000;
 
 export function RestaurantReservation({ first }: { first: RestaurantView }) {
-  const { asked, from } = first;
+  const { from } = first;
+  const asked = useAsked();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
     return () => clearInterval(timer);
   }, []);
-  const [guests, setGuests] = useState(2);
+  const most = Math.max(1, largestGroup(first.tables));
+  const [guests, setGuests] = useState(Math.min(asked.people ?? USUAL_GUESTS, most));
 
   const [view, refresh] = useView(first, async (shown) => ({
     ...shown,
@@ -58,11 +62,13 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
     [bounds, service, tables, bar, guests, now]
   );
 
+  const [askedDay] = useState(() => bounds.find((b) => asked.at !== null && asked.at >= b.dayStart && asked.at < b.dayEnd));
   // Late in the evening there is nothing left to book today, so the page opens on tomorrow.
-  const [pickedDay, setPickedDay] = useState(() => (openNear(days[0].seatings, 1, now, now).length > 0 ? days[0] : days[1]).start);
-  const { start: dayStart, seatings } = days.find((d) => d.start === pickedDay) ?? days[0];
+  const [firstDay] = useState(() => (openNear(days[0].seatings, 1, now, now).length > 0 ? days[0] : days[1]).start);
+  const [pickedDay, setPickedDay] = useState<number | null>(askedDay?.dayStart ?? null);
+  const { start: dayStart, seatings } = days.find((d) => d.start === (pickedDay ?? firstDay)) ?? days[0];
   // From midnight, so that another day keeps the time.
-  const [pickedTime, setPickedTime] = useState<number | null>(() => (asked ? asked.at - days[0].start : null));
+  const [pickedTime, setPickedTime] = useState<number | null>(askedDay && asked.at !== null ? asked.at - askedDay.dayStart : null);
   const wanted = pickedTime === null ? null : (seatings.find((s) => s.start - dayStart === pickedTime && s.start > now) ?? null);
   const dinner = new Date(dayStart).setHours(DINNER);
   const near = openNear(seatings, guests, wanted?.start ?? dinner, now);
@@ -72,6 +78,10 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
   // A day without room for so many still shows what is taken and what is too small.
   const seating = wanted ?? near.find((s) => s.start === keptStart) ?? closest(seatings.filter((s) => s.start > now), dinner)[0] ?? null;
   const free = seating?.free ?? [];
+  useAddress({
+    at: pickedDay === null && pickedTime === null ? null : (seating?.start ?? dinner),
+    people: guests === USUAL_GUESTS ? null : guests,
+  });
 
   /** Tables in the order they were picked, or the bar. */
   const [pickedIds, setPickedIds] = useState<readonly string[]>([]);
@@ -190,7 +200,7 @@ export function RestaurantReservation({ first }: { first: RestaurantView }) {
             <h2 className="text-[2.5rem] font-bold leading-none tracking-[-0.04em] text-white sm:text-[3.25rem]">Bella Cucina</h2>
             <LiveLine status={status} news={news} newsId={changes.id} className="mt-3" />
           </div>
-          <Guests guests={guests} most={Math.max(1, largestGroup(tables))} onChange={setGuests} />
+          <Guests guests={guests} most={most} onChange={setGuests} />
         </header>
         <Days days={days} picked={dayStart} noRoom={`No room for ${guests}`} onPick={setPickedDay} />
         <div className="mt-2">

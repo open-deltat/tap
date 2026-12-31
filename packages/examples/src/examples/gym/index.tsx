@@ -18,6 +18,7 @@ import {
   type Feature,
 } from "../../components/ui/kibo-ui/calendar";
 import { Connected, type FirstView } from "../../components/connected";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useView } from "../../hooks/use-view";
 import { getPublicSchedule, bookGymClass } from "./actions";
 import type { GymView, PublicClass } from "./read";
@@ -51,7 +52,9 @@ function GymCalendar({ first }: { first: GymView }) {
   const [month, setMonth] = useCalendarMonth();
   const [year, setYear] = useCalendarYear();
 
-  const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const asked = useAsked();
+  /** Some moment in the day that was picked. */
+  const [picked, setPicked] = useState(asked.at);
   const [bookingId, setBookingId] = useState<string | null>(null);
 
   const { windowStart, windowEnd } = useMemo(
@@ -87,26 +90,20 @@ function GymCalendar({ first }: { first: GymView }) {
     };
   }, [coverage]);
 
-  // On load, snap the displayed month into the seeded range. Today may sit outside it on a
-  // long-lived deployment, and this also clears any stale month left in the shared calendar state.
+  // On load, show the month a link asks for, else this one, snapped into the seeded range: today may
+  // sit outside it on a long-lived deployment. The month is in shared calendar state, so it can
+  // also be a stale one.
   useEffect(() => {
-    const cur = new Date(year, month, 1).getTime();
-    if (cur < nav.min.getTime()) {
-      setYear(nav.min.getFullYear());
-      setMonth(nav.min.getMonth() as CalendarState["month"]);
-    } else if (cur > nav.max.getTime()) {
-      setYear(nav.max.getFullYear());
-      setMonth(nav.max.getMonth() as CalendarState["month"]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nav]);
+    const shown = new Date(Math.min(Math.max(asked.at ?? Date.now(), nav.min.getTime()), nav.max.getTime()));
+    setYear(shown.getFullYear());
+    setMonth(shown.getMonth() as CalendarState["month"]);
+  }, [asked, nav, setYear, setMonth]);
 
-  // Navigating months re-defaults the selection to today when it's in view.
-  useEffect(() => {
-    const today = new Date();
-    const onThisMonth = today.getFullYear() === year && today.getMonth() === month;
-    setSelectedDay(onThisMonth ? today.getDate() : null);
-  }, [year, month]);
+  // Without a pick in the month in view it is today, if that is in it.
+  const inView = (at: number) => at >= windowStart && at < windowEnd;
+  const shownDay = [picked, Date.now()].find((at) => at !== null && inView(at)) ?? null;
+  const selectedDay = shownDay === null ? null : new Date(shownDay).getDate();
+  useAddress({ at: picked !== null && inView(picked) ? picked : null });
 
   const features: Feature[] = useMemo(
     () =>
@@ -172,7 +169,8 @@ function GymCalendar({ first }: { first: GymView }) {
           <CalendarBody
             features={features}
             max={3}
-            onSelectDay={(date) => setSelectedDay(date.getDate())}
+            // Its noon, which is the same day in most time zones.
+            onSelectDay={(date) => setPicked(new Date(date).setHours(12, 0, 0, 0))}
           >
             {({ feature }) => {
               const c = byId.get(feature.id);

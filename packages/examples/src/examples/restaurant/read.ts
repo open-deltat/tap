@@ -1,11 +1,11 @@
 "use server";
 
-import type { AskedTime } from "../../lib/asked-time";
+import type { Asked } from "../../lib/asked";
 import { dt } from "../../lib/deltat";
 import { asIfReleased, roomForTurnover } from "../../lib/free-time";
 import { heldBy } from "../../lib/hold-line";
 import type { AvailabilitySlot, BookedResource } from "../../lib/schemas";
-import { aroundDay } from "../../lib/today";
+import { aroundDay, firstOf } from "../../lib/today";
 import { seatGuests } from "./guests";
 import { seedRestaurant } from "./seed";
 import { BAR, GUEST_DAYS, SECTIONS, TURNOVER_MINUTES } from "./structure";
@@ -44,7 +44,6 @@ export interface Service {
 }
 
 export interface RestaurantView {
-  asked: AskedTime | null;
   /** The first of the days that can be picked, as some moment in it. */
   from: number;
   id: string;
@@ -89,7 +88,7 @@ export async function readService(id: string, tableIds: string[], barId: string 
   };
 }
 
-export async function readRestaurant(asked: AskedTime | null): Promise<RestaurantView> {
+export async function readRestaurant(asked: Pick<Asked, "at">): Promise<RestaurantView> {
   const id = await seedRestaurant();
   const all = await dt.resources.get();
   const under = (parentId: string | undefined, name: string) => all.find((r) => r.parentId === parentId && r.name === name);
@@ -104,6 +103,6 @@ export async function readRestaurant(asked: AskedTime | null): Promise<Restauran
   const barRow = under(under(id, BAR.section)?.id, BAR.name);
   const bar = barRow ? { id: barRow.id, name: BAR.name, capacity: barRow.capacity, bufferMinutes: TURNOVER_MINUTES } : null;
   await seatGuests(id, tables, bar);
-  const from = Math.max(Date.now(), asked?.at ?? 0);
-  return { asked, from, id, tables, bar, service: await readService(id, tables.map((t) => t.id), bar?.id ?? null, from) };
+  const from = firstOf(GUEST_DAYS, asked.at);
+  return { from, id, tables, bar, service: await readService(id, tables.map((t) => t.id), bar?.id ?? null, from) };
 }

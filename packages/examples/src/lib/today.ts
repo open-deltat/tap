@@ -15,6 +15,13 @@ export function aroundDay(at: number = Date.now(), days = 1): AvailabilitySlot {
   return { start: at - LONGEST_DAY_MS, end: at + (days - 1) * 24 * HOUR_MS + LONGEST_DAY_MS };
 }
 
+/** The first of the `days` that can be picked: today, or the time a link asks for where that is later than all of them. */
+export function firstOf(days: number, asked: number | null): number {
+  const now = Date.now();
+  // An hour less, for the night the clocks go forward.
+  return asked !== null && asked > now + (days - 1) * 24 * HOUR_MS - HOUR_MS ? Math.max(now, asked) : now;
+}
+
 /** The visitor's days, `count` of them, the first of them the one `at` is in. */
 export function daysFrom(at: number, count: number): { dayStart: number; dayEnd: number }[] {
   return Array.from({ length: count }, (_, i) => {

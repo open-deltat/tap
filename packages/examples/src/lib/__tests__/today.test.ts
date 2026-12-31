@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { aroundDay, within } from "../today";
+import { aroundDay, firstOf, within } from "../today";
 
 const HOUR = 3_600_000;
 
@@ -8,6 +8,22 @@ function localDays(at: number, zone: string, days: number): { start: number; end
   const day = Temporal.Instant.fromEpochMilliseconds(at).toZonedDateTimeISO(zone).startOfDay();
   return { start: day.epochMilliseconds, end: day.add({ days }).epochMilliseconds };
 }
+
+describe("the first of the days that can be picked", () => {
+  const inDays = (days: number) => Date.now() + days * 24 * HOUR;
+
+  test("stays today while the day a link asks for is among them, so that no earlier day is lost", () => {
+    for (const asked of [null, inDays(-3), inDays(0), inDays(12)]) {
+      expect(Math.abs(firstOf(14, asked) - Date.now())).toBeLessThan(1_000);
+    }
+  });
+
+  test("is the day a link asks for when that is later", () => {
+    const [far, tomorrow] = [inDays(20), inDays(1)];
+    expect(firstOf(14, far)).toBe(far);
+    expect(firstOf(1, tomorrow)).toBe(tomorrow);
+  });
+});
 
 describe("the span the server reads", () => {
   // Honolulu and Kiritimati share a clock face and differ by a whole day.

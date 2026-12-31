@@ -22,6 +22,7 @@ import { daysFrom } from "../lib/today";
 import { tellMyBookingsChanged } from "../lib/my-bookings-changed";
 import { newsOf } from "../lib/live-news";
 import { Connected, type FirstView } from "./connected";
+import { useAddress, useAsked } from "../hooks/use-address";
 import { useView } from "../hooks/use-view";
 import { useWebSocket } from "../hooks/use-websocket";
 import { useSeatHolds } from "../hooks/use-seat-holds";
@@ -67,7 +68,8 @@ function withoutLetGo(seats: SeatStateMaps, letGo: ReadonlySet<string>) {
 const dayName = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
 
 function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: StagePrimitive; curved: boolean }) {
-  const { venues, asked } = first;
+  const { venues } = first;
+  const asked = useAsked();
   const [isPending, startTransition] = useTransition();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -76,7 +78,7 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
   }, []);
 
   // The one picked. Until its seats are here, the page keeps showing the venue before it.
-  const [pickedId, setPickedId] = useState(first.venue.id);
+  const [pickedId, setPickedId] = useState(() => (venues.find((v) => v.id === asked.on) ?? venues[0] ?? first.venue).id);
   const [shown, refresh] = useView(first.venue, async (view): Promise<VenueView> =>
     view.id === pickedId
       ? { ...view, seats: await getSeatState(allSeatIds(view.sections), view.span.start, view.span.end) }
@@ -108,18 +110,20 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
     return { start: dayStart, slots, busy: places === 0 ? 0 : 1 - free / places, hasRoom: slots.some(isBookable) };
   });
 
+  const [firstDay] = useState(() => (days.find((d) => d.hasRoom) ?? days[0]).start);
   // The day and, counted from its midnight, the time: so that another day keeps the time.
-  const [picked, setPicked] = useState(() => {
-    const askedDay = days.find((d) => d.slots.some((s) => s.start === asked?.at));
-    const day = askedDay ?? days.find((d) => d.hasRoom) ?? days[0];
-    return { day: day.start, time: askedDay && asked ? asked.at - askedDay.start : null };
+  const [picked, setPicked] = useState<{ day: number; time: number | null } | null>(() => {
+    const { at } = asked;
+    const askedDay = at === null ? undefined : bounds.find((b) => at >= b.dayStart && at < b.dayEnd);
+    return askedDay && at !== null ? { day: askedDay.dayStart, time: at - askedDay.dayStart } : null;
   });
-  const day = days.find((d) => d.start === picked.day) ?? days[0];
-  const wanted = picked.time === null ? null : (day.slots.find((s) => s.start - day.start === picked.time && s.start > now) ?? null);
+  const day = days.find((d) => d.start === (picked?.day ?? firstDay)) ?? days[0];
+  const wanted = day.slots.find((s) => s.start - day.start === picked?.time && s.start > now) ?? null;
   // Whoever has not picked a time sees the next show with a free seat. It stays while it has one.
   const suggested = day.slots.find(isBookable) ?? day.slots.find((s) => s.start > now) ?? day.slots[0] ?? null;
   const keptStart = useKept(`${venueId} ${day.start}`, suggested?.start ?? null, (start) => day.slots.some((s) => s.start === start && isBookable(s)));
   const selectedSlot = wanted ?? day.slots.find((s) => s.start === keptStart) ?? suggested;
+  useAddress({ at: picked && selectedSlot ? selectedSlot.start : null, on: pickedId === venues[0]?.id ? null : pickedId });
 
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
@@ -162,7 +166,7 @@ function SeatBooker({ first, primitive, curved }: { first: SeatView; primitive: 
   }
 
   function pickDay(start: number) {
-    setPicked(({ time }) => ({ day: start, time }));
+    setPicked({ day: start, time: picked?.time ?? null });
     clearSelection();
   }
 

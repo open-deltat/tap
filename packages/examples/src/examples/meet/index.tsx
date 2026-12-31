@@ -17,6 +17,7 @@ import { readFreeTime, type MeetView } from "./read";
 import { DAYS_SHOWN } from "./structure";
 import { batchBookSlots } from "../../actions/bookings";
 import { Connected, type FirstView } from "../../components/connected";
+import { useAddress, useAsked } from "../../hooks/use-address";
 import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 import { formatError } from "../../lib/format-error";
@@ -28,6 +29,7 @@ const AXIS_START_HOUR = 17;
 const AXIS_END_HOUR = 23;
 const DURATIONS = [30, 60, 120, 150] as const;
 type Duration = (typeof DURATIONS)[number];
+const USUAL_MINUTES = 60;
 const durationLabel = (m: number) => (m < 60 ? `${m} min` : m % 60 === 0 ? `${m / 60} hr` : `${(m / 60).toFixed(1)} hr`);
 
 interface Evening {
@@ -52,8 +54,11 @@ export default function MeetExample({ first }: { first: FirstView<MeetView> }) {
 function Meet({ first }: { first: MeetView }) {
   const [data, refresh] = useView(first, (now) => readFreeTime(now.ids));
   const { ids } = data;
-  const [duration, setDuration] = useState<Duration>(60);
-  const [pickedStart, setPickedStart] = useState<number | null>(null);
+  const asked = useAsked();
+  const [duration, setDuration] = useState<Duration>(DURATIONS.find((m) => m === asked.minutes) ?? USUAL_MINUTES);
+  const [pickedStart, setPickedStart] = useState(asked.at);
+  // The tour moves the start as well, which nobody picked.
+  const [isPicked, setIsPicked] = useState(asked.at !== null);
   const [result, setResult] = useState<BookingResult | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -90,6 +95,7 @@ function Meet({ first }: { first: MeetView }) {
   const chosen = chosenStart != null ? { start: chosenStart, end: chosenStart + durMs } : undefined;
   const eveningIndex = chosen ? evenings.findIndex((e) => e.dayStart === dayOf(chosen.start)) : -1;
   const evening = eveningIndex >= 0 ? evenings[eveningIndex] : undefined;
+  useAddress({ at: isPicked ? (chosenStart ?? null) : null, minutes: duration === USUAL_MINUTES ? null : duration });
 
   // Until someone reaches for the example, it walks through the evening's free start times on its
   // own, so the page shows the answer moving instead of sitting still. A pointer or keyboard focus
@@ -97,7 +103,7 @@ function Meet({ first }: { first: MeetView }) {
   // time a visitor books is always the time they read. Reduced motion never starts it. The
   // interval reads the current starts through a ref and is keyed on stable values, so a live
   // update from another calendar does not restart it.
-  const [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(asked.at === null);
   const startsRef = useRef<number[]>([]);
   startsRef.current = evening?.starts ?? [];
   const startCount = evening?.starts.length ?? 0;
@@ -119,6 +125,7 @@ function Meet({ first }: { first: MeetView }) {
   function pickStart(start: number) {
     setAuto(false);
     setPickedStart(start);
+    setIsPicked(true);
   }
 
   const lanes = useMemo(() => {
@@ -140,6 +147,7 @@ function Meet({ first }: { first: MeetView }) {
     setAuto(false);
     setDuration(m);
     setPickedStart(null);
+    setIsPicked(false);
   }
 
   function book() {

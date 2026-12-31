@@ -17,17 +17,20 @@ import { readParking } from "../src/examples/parking/read";
 import { readRestaurant } from "../src/examples/restaurant/read";
 import { SEEDS } from "../src/examples/seeds";
 import { seedTheater } from "../src/examples/theater/seed";
+import { readAsked } from "../src/lib/asked";
+
+const NOTHING_ASKED = readAsked({});
 
 const readAll = async () => ({
-  airline: await readSeats(await seedAirline(), null),
-  theater: await readSeats(await seedTheater(), null),
-  cinema: await readSeats(await seedCinema(), null),
-  live: await readSeats([await seedLive()], null),
+  airline: await readSeats(await seedAirline(), NOTHING_ASKED),
+  theater: await readSeats(await seedTheater(), NOTHING_ASKED),
+  cinema: await readSeats(await seedCinema(), NOTHING_ASKED),
+  live: await readSeats([await seedLive()], NOTHING_ASKED),
   stadium: await getResources(),
   hotel: await readHotel(),
-  restaurant: await readRestaurant(null),
+  restaurant: await readRestaurant(NOTHING_ASKED),
   parking: await readParking(),
-  availability: await readAppointments(null),
+  availability: await readAppointments(NOTHING_ASKED),
   meet: await readMeet(),
   gym: await readGym(),
   builder: await readBuilder(),
