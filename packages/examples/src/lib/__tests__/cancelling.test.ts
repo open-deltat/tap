@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { openCancelling, type CancellingDeps } from "../cancelling";
+import { rowsOnDisk } from "./database-fixtures";
 import { MIN, T, fakeDeltaT, tmpPath } from "./meeting-fixtures";
 
 // Three tables booked in one go, cancelled by a site that can die after any of them.
@@ -29,7 +29,7 @@ function setup() {
     return openCancelling(path, { ...nothingOld, dt: { bookings: { ...dt.bookings, cancel, get } } as typeof dt, now: () => clock.now });
   };
   const standing = () => three.filter((b) => !state.cancelled.includes(b.id)).map((b) => b.id);
-  return { site, three, standing, clock, state, path, written: (): unknown => JSON.parse(readFileSync(path, "utf-8")) };
+  return { site, three, standing, clock, state, path, written: () => rowsOnDisk(path) };
 }
 
 test.each([0, 1, 2])("the site dies after %i of three: the next start cancels the rest", async (after) => {

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
 import { CITIES, placeFrom } from "../places";
 import { checkListing, isListing, kindLabel, kindMatches, KIND_FILTERS, KIND_NAMES, MAX_PLACE_LENGTH } from "../listings";
 import { openBookableRegistry } from "../public-bookables";
 import { setOwnedCalendarListing } from "../owned-calendar-service";
+import { putOnDisk, rowsOnDisk, textOnDisk } from "./database-fixtures";
 import { ANNA, OWNER, tmpPath } from "./meeting-fixtures";
 
 const COURT = { kind: "sport/tennis-court", place: "Court 1, Cologne", lat: 50.9375, lon: 6.9603 };
@@ -28,13 +28,13 @@ describe("listing a calendar for search", () => {
     expect(registry.get("other")?.listing).toBeNull();
   });
 
-  test("taking it out removes it at once and deletes the place from the file", () => {
+  test("taking it out removes it at once and deletes the place from the disk", () => {
     const { path, list, found } = setup();
     list();
-    expect(readFileSync(path, "utf-8")).toContain("Court 1");
+    expect(textOnDisk(path)).toContain("Court 1");
     expect(list("court", OWNER, null).ok).toBe(true);
     expect(found()).toEqual([]);
-    expect(readFileSync(path, "utf-8")).not.toContain("Court 1");
+    expect(textOnDisk(path)).not.toContain("Court 1");
   });
 
   test("someone else can neither list it, move it nor take it out, and a made-up id answers the same", () => {
@@ -71,7 +71,7 @@ describe("listing a calendar for search", () => {
     const { path, list } = setup();
     list();
     expect(openBookableRegistry(path).listedNear(COLOGNE, 5)).toHaveLength(1);
-    writeFileSync(path, readFileSync(path, "utf-8").replace("sport/tennis-court", "sport/quidditch"));
+    putOnDisk(path, "court", JSON.parse(JSON.stringify(rowsOnDisk(path)[0]).replace("sport/tennis-court", "sport/quidditch")));
     const reopened = openBookableRegistry(path);
     expect(reopened.get("court")?.listing).toBeNull();
     expect(reopened.listedNear(COLOGNE, 5)).toEqual([]);

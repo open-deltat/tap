@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
-import { sharedRows } from "./shared-rows";
+import { listFile, type StoreFile } from "./move-files";
+import { storedRows } from "./stored-rows";
 
 /**
  * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
@@ -9,9 +9,11 @@ import { sharedRows } from "./shared-rows";
  * opaque reference (`opaqueRef`), never a person's name, so the WAL holds nothing to erase. These
  * rows are the one place the person is written.
  *
- * - Write order: the kernel booking first (it can refuse), then this row. A row whose booking the
- *   kernel no longer has (cancelled, collected, or never landed) is hidden on read, because readers
- *   join from the kernel's bookings, and is removed by `sweep` (start-up and daily, demo/server.ts).
+ * - Write order: this row first, then the kernel booking under the same id, so no booking is ever
+ *   without its person (book-held.ts). A row whose booking the kernel does not have (cancelled,
+ *   collected, or never landed) is hidden on read, because readers join from the kernel's bookings,
+ *   and is removed by `sweep` (start-up and daily, demo/server.ts). A payment has the person in its
+ *   own row, and writes this one before it says that the time is booked (purchase-service.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
  *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent
@@ -21,8 +23,7 @@ import { sharedRows } from "./shared-rows";
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
- * Async throughout, so a Postgres implementation can replace this JSON file without any caller
- * changing. Today: one file, one process, like the registry beside it.
+ * Async throughout, so that a database on another computer can take over without any caller changing.
  */
 
 /** `import`: copied from the owner's old calendar (lib/import). Nobody asked us to be here, so nobody is written to on its account. */
@@ -220,37 +221,22 @@ function isDetails(v: unknown): v is StoredDetails {
   );
 }
 
+const listed = listFile("rows", "bookingId", { by: ["calendarId", "account"] });
 /**
- * A row this version cannot read, by a newer one that ran on this file before a rollback. Shown to
- * nobody here and written back as it is, because the newer version comes back for it.
+ * A row this version cannot read was written by a newer one, before a rollback. It is shown to nobody
+ * and stays as it is, because the newer version comes back for it. Where a file has the same booking
+ * twice, the last one counts, and that is the one that can be read.
  */
-interface Unread {
-  readonly unread: unknown;
-}
-type Kept = BookingDetails | Unread;
-const isRead = (row: Kept): row is BookingDetails => !("unread" in row);
+export const bookingDetailsFile: StoreFile = {
+  ...listed,
+  rowsOf(file) {
+    const { read = [], unread = [] } = Object.groupBy(listed.rowsOf(file), ([, row]) => (isDetails(row) ? "read" : "unread"));
+    return [...unread, ...read];
+  },
+};
 
-/** The two things a row is erased by. */
-const saidIn = (row: unknown): { readonly bookingId?: unknown; readonly email?: unknown } => (typeof row === "object" && row !== null ? row : {});
-
-/** Null where there is nothing that can be read. */
-function load(path: string, canonicalAccount: (account: string) => string): Map<string, Kept> | null {
-  try {
-    if (!existsSync(path)) return null;
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-    const stored: unknown = typeof parsed === "object" && parsed !== null ? Object.fromEntries(Object.entries(parsed)).rows : undefined;
-    if (!Array.isArray(stored)) return null;
-    const rows = stored.filter(isDetails).map((d) => [d.bookingId, { ...d, account: d.account ? canonicalAccount(d.account) : null }] as const);
-    // Under the same key in every process and after every reading, so that one erased here is not taken
-    // over again from what another process wrote. Two with one booking id both stay.
-    const unread = Map.groupBy(stored.filter((d) => !isDetails(d)), (d) => String(saidIn(d).bookingId ?? JSON.stringify(d)));
-    return new Map<string, Kept>([...rows, ...[...unread].flatMap(([id, same]) => same.map((d, n) => [`unread ${n} ${id}`, { unread: d }] as const))]);
-  } catch {
-    return null;
-  }
-}
-
-const sameEmail = (a: string | null, b: string) => a !== null && a.trim().toLowerCase() === b.trim().toLowerCase();
+const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const emailIn = (row: unknown): unknown => (typeof row === "object" && row !== null && "email" in row ? row.email : undefined);
 
 export function openBookingDetailsStore(
   path: string,
@@ -262,65 +248,51 @@ export function openBookingDetailsStore(
 ): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
   const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
-  const shared = sharedRows<Kept>(path, {
-    read: () => load(path, canonicalAccount),
-    content(rows) {
-      const all = [...rows.values()];
-      return { version: 1, rows: [...all.filter(isRead), ...all.flatMap((row) => (isRead(row) ? [] : [row.unread]))] };
-    },
-  });
-  const readable = (): BookingDetails[] => [...shared.now().values()].filter(isRead);
+  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ? canonicalAccount(row.account) : null } : null));
 
   return {
     async put(...details) {
-      if (details.length === 0) return;
-      const rows = shared.now();
-      const added = details.filter((d) => !rows.has(d.bookingId));
+      const added = details.filter((d) => !rows.get(d.bookingId));
       const most = added.some((d) => d.source === "import") ? MAX_ROWS_WITH_IMPORT : MAX_ROWS;
-      // Those that cannot be read don't count: after a rollback nobody could book otherwise.
-      if (added.length > 0 && [...rows.values()].filter(isRead).length + added.length > most) throw new DetailsFull(`no room for ${added.length} more booking details`);
-      shared.write(rows, new Map<string, Kept>([...rows, ...details.map((d) => [d.bookingId, d] as const)]));
+      const isFull = (stored: number) => stored + added.length > most;
+      // Those that cannot be read don't count: after a rollback nobody could book otherwise. All rows are
+      // read to know that, so only where it matters.
+      if (added.length > 0 && isFull(rows.count()) && isFull(rows.all().length)) throw new DetailsFull(`no room for ${added.length} more booking details`);
+      rows.change(details.map((d) => [d.bookingId, d]));
     },
     async get(bookingId) {
-      const row = shared.now().get(bookingId);
-      return row && isRead(row) ? row : undefined;
+      return rows.get(bookingId);
     },
     async forCalendar(calendarId) {
-      return readable().filter((d) => d.calendarId === calendarId);
+      return rows.where("calendarId", [calendarId]);
     },
     async forCalendars(calendarIds) {
-      const wanted = new Set(calendarIds);
-      return readable().filter((d) => wanted.has(d.calendarId));
+      return rows.where("calendarId", calendarIds);
     },
     async oldEntries() {
-      return readable().filter((d) => d.oldEntry !== undefined);
+      return rows.all().filter((d) => d.oldEntry !== undefined);
     },
     async forAccount(account) {
-      return readable().filter((d) => d.account === account);
+      // The rows are looked up by the id they were written with, which can be one the person had before.
+      return rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
     },
     async erase(match) {
-      const ids = "bookingId" in match ? new Set<unknown>([match.bookingId].flat()) : null;
-      const isMeant = (row: Kept): boolean => {
-        const { bookingId, email } = saidIn(isRead(row) ? row : row.unread);
-        return "email" in match ? typeof email === "string" && sameEmail(email, match.email) : ids?.has(bookingId) === true;
-      };
+      if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
       // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
-      const rows = shared.now();
-      const meant = [...rows].filter(([, row]) => isMeant(row));
-      if (meant.length === 0) return 0;
-      const next = new Map(rows);
-      for (const [key, row] of meant) {
-        if ("email" in match && isRead(row) && row.oldEntry) next.set(key, { ...row, name: "Text deleted", email: null, note: null });
-        else next.delete(key);
-      }
-      shared.write(rows, next);
-      return meant.length;
+      const theirs = rows.asWritten().filter(([, row]) => {
+        const email = emailIn(row);
+        return typeof email === "string" && sameEmail(email, match.email);
+      });
+      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...row, account: row.account ?? null, name: "Text deleted", email: null, note: null }] as const] : []));
+      const keptIds = new Set(kept.map(([id]) => id));
+      rows.change(kept, theirs.map(([id]) => id).filter((id) => !keptIds.has(id)));
+      return theirs.length;
     },
     async sweep(liveIds) {
       const cutoff = now() - SWEEP_GRACE_MS;
-      const calendars = [...new Set(readable().map((d) => d.calendarId))];
+      const calendars = [...new Set(rows.all().map((d) => d.calendarId))];
       const live = new Map(await Promise.all(calendars.map(async (c) => [c, await liveIds(c).catch(() => null)] as const)));
-      const orphans = readable()
+      const orphans = rows.all()
         .filter((d) => d.createdAt < cutoff)
         .filter((d) => {
           if (d.oldEntry) return d.oldEntry.end < cutoff;
@@ -328,11 +300,7 @@ export function openBookingDetailsStore(
           return ids !== null && ids !== undefined && !ids.has(d.bookingId);
         })
         .map((d) => d.bookingId);
-      if (orphans.length === 0) return 0;
-      const gone = new Set(orphans);
-      const rows = shared.now();
-      shared.write(rows, new Map([...rows].filter(([key]) => !gone.has(key))));
-      return gone.size;
+      return rows.change([], orphans);
     },
   };
 }

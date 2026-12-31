@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { commitHold, holdSlot } from "../bookable-service";
 import { openGuestMail, type GuestNote } from "../guest-mail";
 import type { Mail, SendOutcome } from "../mail-server";
 import { cancelOwnedBooking } from "../owned-calendar-service";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, MIN, OWNER, T, annaContact, setupMeetings, tmpPath } from "./meeting-fixtures";
-import { dieEverywhere, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // What a guest hears, and what they never hear twice or wrongly.
 
@@ -52,7 +55,7 @@ function setup() {
         },
       },
     });
-  const onDisk = () => readFileSync(path, "utf-8");
+  const onDisk = () => textOnDisk(path);
   return { path, clock, sent, world, open, onDisk };
 }
 
@@ -345,9 +348,9 @@ describe("whose address it is", () => {
     const mail = f.open();
     mail.begin(note).done();
     await mail.run();
-    expect(f.onDisk()).toContain('"to booked ');
+    expect(f.onDisk()).toContain("to booked ");
     mail.erase(` ${EMAIL.toUpperCase()}`);
-    expect(f.onDisk()).not.toContain('"to booked ');
+    expect(f.onDisk()).not.toContain("to booked ");
   });
 });
 

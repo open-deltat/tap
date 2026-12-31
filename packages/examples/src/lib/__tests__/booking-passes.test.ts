@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
 import { openBookingPassStore } from "../booking-passes";
 import { MAX_LIVE_HOLDS_PER_PASS, PASS_NOT_VALID } from "../booking-pass-service";
 import { HOLD_TTL_MS, HORIZON_DAYS } from "../bookable-service";
+import { putOnDisk, textOnDisk } from "./database-fixtures";
 import { BEN, MIN, NOW, OWNER, T, tmpPath } from "./meeting-fixtures";
 import { GUEST, STRANGER, setupPasses as setup } from "./pass-fixtures";
 
@@ -24,7 +24,7 @@ describe("minting a pass", () => {
     expect(Buffer.from(token.slice(4), "base64url")).toHaveLength(32);
     expect(mint().token).not.toBe(token);
 
-    const file = readFileSync(storePath, "utf-8");
+    const file = textOnDisk(storePath);
     expect(file).not.toContain(token);
     expect(file).not.toContain(token.slice(4));
     expect(file).toContain(sha256(token));
@@ -152,15 +152,15 @@ describe("booking with a pass", () => {
     const keep = must(await passes.hold({ token, caller: GUEST, start: T }));
     const spare = must(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN }));
     const booked = must(await passes.book({ token, caller: GUEST, holdId: keep.holdId, bookedBy: "Anna from Acme", note: "Intro call" }));
-    expect(booked).toMatchObject({ bookingId: "booking1", start: T, end: T + 30 * MIN, usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, start: T, end: T + 30 * MIN, usesLeft: 0 });
     // The kernel booking holds time only; the name is in booking-details.
-    expect(state.bookings.map((b) => b.id)).toEqual(["booking1"]);
-    expect(await details.get("booking1")).toMatchObject({ name: "Anna from Acme", note: "Intro call", source: "pass" });
+    expect(state.bookings).toHaveLength(1);
+    expect(await details.get(booked.bookingId)).toMatchObject({ name: "Anna from Acme", note: "Intro call", source: "pass" });
     expect(state.released).toEqual([spare.holdId]); // the other hold goes back the moment the pass is spent
 
     expect(await passes.findTimes({ token, caller: GUEST })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(must(await passes.list({ owner: OWNER }))).toEqual([
-      expect.objectContaining({ id: pass.id, status: "spent", usesLeft: 0, bookings: [{ bookingId: "booking1", start: T, end: T + 30 * MIN, bookedBy: "Anna from Acme", note: "Intro call" }] }),
+      expect.objectContaining({ id: pass.id, status: "spent", usesLeft: 0, bookings: [{ bookingId: state.bookings[0]?.id, start: T, end: T + 30 * MIN, bookedBy: "Anna from Acme", note: "Intro call" }] }),
     ]);
   });
 
@@ -452,7 +452,7 @@ describe("the record of what happened", () => {
       ["refused", STRANGER],
     ]);
     expect(audit.every((u) => u.at === NOW)).toBe(true);
-    expect(readFileSync(storePath, "utf-8")).not.toContain(token);
+    expect(textOnDisk(storePath)).not.toContain(token);
   });
 
   test("the store keeps passes across a reopen and drops a hand-edited one that fails its shape check", () => {
@@ -463,9 +463,10 @@ describe("the record of what happened", () => {
     expect(openBookingPassStore(path).findByTokenHash(sha256("x"))?.id).toBe(pass.id);
     expect(() => store.create(input)).toThrow(); // one pass per hash
 
-    const good = JSON.parse(readFileSync(path, "utf-8")).passes[0];
-    writeFileSync(path, JSON.stringify({ version: 1, passes: [good, { ...good, id: "b", tokenHash: "plain" }, { ...good, id: "c", state: { status: "active" } }] }));
-    expect(openBookingPassStore(path).count()).toBe(1);
+    putOnDisk(path, "b", { ...pass, id: "b", tokenHash: "plain" });
+    putOnDisk(path, "c", { ...pass, id: "c", state: { status: "active" } });
+    expect(openBookingPassStore(path).listForCalendar("c")).toEqual([pass]);
+    expect(["b", "c"].map((id) => openBookingPassStore(path).get(id))).toEqual([undefined, undefined]);
   });
 
   test("spending is a compare-and-set: only an active pass can start, and a refusal puts it back", () => {
@@ -500,12 +501,12 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     state.commitReplyLost = true;
     const booked = must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }));
     state.commitReplyLost = false;
-    expect(booked).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
 
     // Single use: the pass is spent, so it cannot book a second time.
     expect(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(state.bookings).toHaveLength(1);
-    expect(must(await passes.list({ owner: OWNER }))[0]).toMatchObject({ id: pass.id, status: "spent", bookings: [expect.objectContaining({ bookingId: "booking1" })] });
+    expect(must(await passes.list({ owner: OWNER }))[0]).toMatchObject({ id: pass.id, status: "spent", bookings: [expect.objectContaining({ bookingId: state.bookings[0]?.id })] });
     expect(notices).toHaveLength(1);
   });
 
@@ -591,7 +592,7 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     state.commitLandsLate = true;
     const booked = must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }));
     state.commitLandsLate = false;
-    expect(booked).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(booked).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
     expect(await passes.hold({ token, caller: GUEST, start: T + 60 * MIN })).toEqual({ ok: false, error: PASS_NOT_VALID });
     expect(state.bookings).toHaveLength(1);
   });
@@ -614,7 +615,7 @@ describe("when the kernel's answer is lost or crosses another call", () => {
     const held = must(await passes.hold({ token, caller: GUEST, start: T }));
     state.commitReplyLost = true;
     state.releaseFails = "gone";
-    expect(must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }))).toMatchObject({ bookingId: "booking1", usesLeft: 0 });
+    expect(must(await passes.book({ token, caller: GUEST, holdId: held.holdId, bookedBy: "Gina" }))).toMatchObject({ bookingId: state.bookings[0]?.id, usesLeft: 0 });
   });
 
   test("a connection error whose text happens to say 'expired' is not taken for the kernel's refusal", async () => {

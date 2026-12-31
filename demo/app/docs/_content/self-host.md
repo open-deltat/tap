@@ -81,6 +81,8 @@ Every night at three, with `crontab -e` and your own path:
 
 Old backups are not deleted for you.
 
+Do not copy `data` yourself while the site runs. The accounts and the names are in a database, `data/site/tap.sqlite`, with its newest changes in a second file beside it. Copied while they change, the two may not fit together. `backup.sh` pauses the site first.
+
 To put one back:
 
 ```bash
@@ -97,11 +99,28 @@ What was there is moved aside, not deleted. On a new server: clone, copy the bac
 
 It makes a backup, fetches the newest version, builds and starts it. If the new one does not start, it prints the command that brings back the old one with its data.
 
+## Going back to an older version
+
+`restore.sh` with the backup from before the update brings back everything as it was then. Bookings made since are not in it.
+
+To keep them, go back without the backup. Versions before January 2027 kept names and accounts in JSON files, and do not start on a database: they say that a file cannot be read. So write the files first:
+
+```bash
+docker compose stop site
+docker compose run --rm site bun run scripts/back-to-files.ts
+git checkout <the older version>
+docker compose up -d --build --wait
+```
+
+The database is put aside in `data/site`, in a folder that starts with `sqlite-until`. When you update again later, the files are moved into a new database.
+
+The move to the database leaves the old files in `data/site/before-sqlite`. They have the names and emails of that day in them, also of people who asked you later to delete theirs. Once the site has run well for a week or two, delete that folder, and any that starts with `sqlite-until`.
+
 ## When something is wrong
 
 - **What does it say?** `docker compose logs --tail 50 site`, and the same with `deltat` or `https`.
 - **The disk is full.** The pages still open, and new bookings and accounts are refused. Nothing that was confirmed is lost. Make room (`docker system prune` removes old builds, and look in `backups`), and it goes on by itself.
-- **It does not start and names a file it cannot read.** It stops on purpose, because starting would overwrite that file with an empty one. Restore a backup.
+- **It does not start and names a file it cannot read.** It stops on purpose, because starting would overwrite that file with an empty one. Restore a backup. If you have just gone back to an older version, see [above](#going-back-to-an-older-version).
 - **It does not start and says that something in `NETWORK_SERVERS` is not an address.** Correct it in `.env`, then `docker compose up -d`.
 - **Everybody has to sign in again.** `SESSION_SECRET` in `.env` changed.
 

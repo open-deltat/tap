@@ -70,14 +70,16 @@ services:
     ports:
       - "3000:3000"
     volumes:
-      # Ownership of a public bookable lives in a file here, not in deltat (NOT-02 keeps identity
-      # out of the kernel). Without this volume every redeploy would strand every bookable people
-      # created: the resource survives in the WAL, the key that manages it does not. The same
-      # volume also persists the demos' app-level resource metadata and the meeting requests.
+      # Who has which calendar and who booked is in tap.sqlite here, not in deltat (NOT-02 keeps
+      # identity out of the kernel). Without this volume every redeploy would strand every bookable
+      # people created: the resource survives in the WAL, the key that manages it does not.
       #
-      # This is what pins the app to ONE replica. A second container would keep its own copy of the
-      # registry and the two would overwrite each other. Scaling out means moving the registry to a
-      # shared store first.
+      # Copy this volume for a backup only while the container is stopped or paused, and all of it
+      # (self-host/backup.sh). The newest bookings are in tap.sqlite-wal beside the database, and one
+      # of the two copied without the other, or while they change, can be damaged or a while old.
+      #
+      # One container. A second one for the seconds of a deploy is fine, for good it is not: what the
+      # services count and lock in memory they do not share.
       - demo-data:/app/demo/data
     depends_on:
       - deltat

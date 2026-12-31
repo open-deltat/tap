@@ -1,13 +1,16 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { holdSlot } from "../bookable-service";
 import { cancelMyBooking, listMyBookings } from "../my-bookings";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../owned-calendar-service";
 import type { PurchaseDeps } from "../purchase-service";
 import { openPurchaseStore } from "../purchases";
 import { openSellerAccountStore } from "../seller-accounts";
+import { putOnDisk, rowsOnDisk, textOnDisk, withFullDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, OWNER, T, tmpPath } from "./meeting-fixtures";
-import { PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+import { MANY_WRITES_MS, PAST_THE_HOLD_MS, PRICE, SELLER, dieEverywhere, setupPurchases } from "./purchase-fixtures";
+
+setDefaultTimeout(MANY_WRITES_MS);
 
 // Nobody is charged without a booking, nobody books a paid time without paying, and a cancelled
 // booking always gives the money back, whoever attacks and wherever the server dies.
@@ -28,7 +31,8 @@ describe("paying for a held time", () => {
     expect(await f.details.get(bookingId)).toMatchObject({ account: ANNA, name: "Anna Example", email: "anna@example.com" });
     expect(payments.paidFor(bookingId)).toEqual({ amountCents: PRICE, currency: "EUR", start: T });
     // The person's name is kept in one place, so an erase there is a real erase.
-    expect(readFileSync(f.purchasesPath, "utf-8")).not.toContain("Anna Example");
+    expect(textOnDisk(f.purchasesPath)).toContain(bookingId);
+    expect(textOnDisk(f.purchasesPath)).not.toContain("Anna Example");
   });
 
   test("nothing is charged or booked while the person is still at the card page", async () => {
@@ -441,20 +445,26 @@ describe("what is on the disk", () => {
   test("one purchase this version cannot read stops the start, or a cancel would keep the money", async () => {
     const f = setupPurchases();
     await f.paid(f.server().payments);
-    const { rows } = JSON.parse(readFileSync(f.purchasesPath, "utf-8"));
-    writeFileSync(f.purchasesPath, JSON.stringify({ rows: [...rows, { ...rows[0], id: "x", state: { kind: "from_a_newer_version" } }] }));
-    expect(() => openPurchaseStore(f.purchasesPath)).toThrow();
+    const [good] = rowsOnDisk(f.purchasesPath);
+    const newer = { ...(good as object), id: "x", state: { kind: "from_a_newer_version" } };
+    // In the file of an older version, which is left as it is, and in the database.
+    const path = tmpPath(`purchases_${crypto.randomUUID()}`);
+    writeFileSync(path, JSON.stringify({ rows: [good, newer] }));
+    expect(() => openPurchaseStore(path)).toThrow("cannot be read");
+    expect(readFileSync(path, "utf-8")).toContain("from_a_newer_version");
+    putOnDisk(f.purchasesPath, "x", newer);
+    expect(() => openPurchaseStore(f.purchasesPath)).toThrow("cannot be read");
   });
 
   test("while the disk refuses writes nothing can be paid, so a restart forgets no charge", async () => {
     const f = setupPurchases();
     const { payments, purchases } = f.server();
     const holdId = await f.hold(payments);
-    mkdirSync(`${f.purchasesPath}.tmp`, { recursive: true });
-    for (const _ of [1, 2]) await expect(f.start(payments, holdId)).rejects.toThrow();
-    expect(purchases.get(holdId)).toBeUndefined();
-    expect(f.cards.checkouts.size).toBe(0);
-    rmSync(`${f.purchasesPath}.tmp`, { recursive: true });
+    await withFullDisk(f.purchasesPath, async () => {
+      for (const _ of [1, 2]) expect(await f.start(payments, holdId)).toEqual({ ok: false, error: expect.stringContaining("Nothing was charged") });
+      expect(purchases.get(holdId)).toBeUndefined();
+      expect(f.cards.checkouts.size).toBe(0);
+    });
     expect((await f.start(payments, holdId)).ok).toBe(true);
   });
 

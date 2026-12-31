@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { canonicalPrincipalId, type AuthConfig } from "../auth-config";
 import { loadIdentityLinks, planRelink, applyRelink, type IdpUser } from "../identity-links";
 import { openBookableRegistry } from "../public-bookables";
+import { textOnDisk } from "./database-fixtures";
 import { tmpPath } from "./meeting-fixtures";
 
 // Owner ids are AUTH_ISSUER#sub, stored in every record. Moving WorkOS from staging to production
@@ -125,6 +126,8 @@ describe("at the edge, after the switch", () => {
     const signedIn = canonical(`${PROD}#user_new_simon`);
     expect(registry.authorizeOwner("cal", signedIn)?.id).toBe("cal");
     expect(registry.authorizeOwner("cal", canonical(`${PROD}#user_someone_else`))).toBeUndefined();
-    expect(readFileSync(path, "utf8")).toContain(`${STAGING}#user_old_simon`); // no stored record rewritten
+    registry.updateOwned("cal", signedIn, { name: "Simon's week" });
+    expect(textOnDisk(path)).toContain(`${STAGING}#user_old_simon`);
+    expect(textOnDisk(path)).not.toContain(PROD);
   });
 });

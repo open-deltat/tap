@@ -10,6 +10,8 @@ import { ANNA, BEN, MIN, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 // Shared by the payment tests: a calendar that costs 20 euros and whose owner takes cards, a card
 // provider in memory that behaves like Stripe, and a server that can be killed at any step.
 
+/** For `setDefaultTimeout`. Killed at every step means hundreds of writes that each wait for the disk, and a disk can be busy. */
+export const MANY_WRITES_MS = 20_000;
 export const PRICE = 2_000;
 export const SELLER = "acct_owner";
 /** The seats of "cinema", twelve, so one account may hold three at a time. */

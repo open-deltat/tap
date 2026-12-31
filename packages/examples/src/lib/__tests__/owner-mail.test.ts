@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { addressFromGrant } from "../auth-session";
 import { commitHold, holdSlot } from "../bookable-service";
 import { keepAddress, openGuestMail, type GuestNote } from "../guest-mail";
 import type { Mail, SendOutcome } from "../mail-server";
 import { cancelMyBooking } from "../my-bookings";
 import { cancelOwnedBooking } from "../owned-calendar-service";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, OWNER, T, setupMeetings, tmpPath } from "./meeting-fixtures";
 import { GUEST, setupPasses } from "./pass-fixtures";
 import { setupPurchases } from "./purchase-fixtures";
@@ -72,7 +72,7 @@ function setup(start = T - 2 * DAY, typedAddressOf?: (account: string) => string
     world.booked.add(label(i));
     step.done();
   };
-  return { path, clock, sent, world, open, mail, book, onDisk: () => readFileSync(path, "utf-8") };
+  return { path, clock, sent, world, open, mail, book, onDisk: () => textOnDisk(path) };
 }
 
 /** The next 07:00 in Berlin after `ms`, in January. */

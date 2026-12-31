@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { DetailsFull, isOpaqueRef, openBookingDetailsStore, opaqueRef, whoBooked, type BookingDetails } from "../booking-details";
-import { temporaryName } from "../temporary-name";
+import { rowsOnDisk, withFullDisk } from "./database-fixtures";
 import { tmpPath } from "./meeting-fixtures";
 
 // deltat holds time only. Who booked (name, email, note) is app data keyed by the kernel booking id,
@@ -41,60 +40,72 @@ describe("the booking-details store", () => {
     expect(await openBookingDetailsStore(path, { now: () => NOW }).get("b1")).toEqual(row({ account: null }));
   });
 
-  test("rows of a newer version stay in the file while an older one runs, are shown to nobody, and can be erased", async () => {
+  test("after the sign-in address has changed, somebody still finds what they booked before, and nobody else does", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const [before, after] = ["https://old.test#anna", "https://new.test#anna"];
+    await openBookingDetailsStore(path, { now: () => NOW }).put(row({ account: before }), row({ bookingId: "b2", account: "https://old.test#ben" }));
+    const store = openBookingDetailsStore(path, { now: () => NOW, canonicalAccount: (account) => account.replace("https://old.test", "https://new.test") });
+    await store.put(row({ bookingId: "b3", account: after }));
+    expect((await store.forAccount(after)).map((d) => [d.bookingId, d.account])).toEqual([["b1", after], ["b3", after]]);
+    expect(await store.get("b1")).toEqual(row({ account: after }));
+    expect(await store.forAccount(before)).toEqual([]);
+  });
+
+  test("rows of a newer version stay in the database while an older one runs, are shown to nobody, and can be erased", async () => {
     const path = tmpPath(`details_${crypto.randomUUID()}`);
     const newer = (bookingId: string, email: string) => ({ ...row({ bookingId, email }), source: "from_the_future", more: { start: 1 } });
     const [cleo, dan, eve] = [newer("n1", "cleo@example.com"), newer("n2", "dan@example.com"), newer("n3", "eve@example.com")];
     await Bun.write(path, JSON.stringify({ version: 1, rows: [cleo, dan, eve] }));
-    const stored = async () => (await Bun.file(path).json()).rows;
 
     const store = openBookingDetailsStore(path, { now: () => NOW });
     await store.put(row());
-    expect(await stored()).toEqual([row(), cleo, dan, eve]);
+    expect(rowsOnDisk(path)).toEqual([cleo, dan, eve, row()]);
     expect(await store.get("n1")).toBeUndefined();
     expect((await store.forCalendar("cal1")).map((d) => d.bookingId)).toEqual(["b1"]);
 
     expect(await store.erase({ email: "Dan@Example.com" })).toBe(1);
     expect(await store.erase({ bookingId: "n3" })).toBe(1);
-    expect(await stored()).toEqual([row(), cleo]);
+    expect(rowsOnDisk(path)).toEqual([cleo, row()]);
   });
 
   test("rows of a newer version stay through every other write, whatever shape they have", async () => {
     const path = tmpPath(`details_${crypto.randomUUID()}`);
-    const newer = { ...row({ bookingId: "n1", createdAt: 1 }), source: "from_the_future" };
-    const strange = [newer, { ...newer, name: "The same booking" }, { bookingId: 7, email: ["anna@example.com"] }, "a line", null];
+    const strange = [{ ...row({ bookingId: "n1", createdAt: 1 }), source: "from_the_future" }, { bookingId: "n2", email: ["anna@example.com"] }];
     const old = { ...row({ bookingId: "old", createdAt: 1 }), oldEntry: { label: "ref_1", start: 1, end: 2, wholeDay: false, places: 1, lacks: [] } };
-    await Bun.write(path, JSON.stringify({ version: 1, rows: [...strange, old, row({ bookingId: "b2", createdAt: 1 })] }));
-    const stored = async () => (await Bun.file(path).json()).rows;
+    // A booking that both versions wrote: this one goes by what it can read.
+    const both = [row({ bookingId: "b2", createdAt: 1 }), { ...row({ bookingId: "b2" }), source: "from_the_future" }];
+    await Bun.write(path, JSON.stringify({ version: 1, rows: [...both, ...strange, old] }));
 
     const [store, other] = [openBookingDetailsStore(path, { now: () => NOW }), openBookingDetailsStore(path, { now: () => NOW })];
+    expect((await store.get("b2"))?.source).toBe("web");
     await store.put(row());
     await other.put(row({ name: "Changed" }));
     expect(await store.erase({ bookingId: ["b1"] })).toBe(1);
     expect(await other.sweep(async () => new Set())).toBe(2);
-    expect(await stored()).toEqual(strange);
+    expect(rowsOnDisk(path)).toEqual(strange);
     expect([await store.forAccount("https://issuer.test#anna"), await store.oldEntries(), await store.forCalendars(["cal1"])]).toEqual([[], [], []]);
-    expect(await store.erase({ bookingId: ["n1", "none"] })).toBe(2);
+    expect(await store.erase({ bookingId: ["n1", "none"] })).toBe(1);
     await other.put(row());
-    expect(await stored()).toEqual([row(), ...strange.slice(2)]);
+    expect(rowsOnDisk(path)).toEqual([...strange.slice(1), row()]);
   });
 
   test("one that was erased does not come back from another process that writes all the time", async () => {
     const path = tmpPath(`details_${crypto.randomUUID()}`);
     const newer = Array.from({ length: 100 }, (_, i) => ({ ...row({ bookingId: `n${i}`, email: `n${i}@example.com` }), source: "from_the_future" }));
     await Bun.write(path, JSON.stringify({ version: 1, rows: newer }));
-    const file = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
-    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(0); }`]);
     const store = openBookingDetailsStore(path);
+    expect(await store.get("w0")).toBeUndefined();
+    const file = JSON.stringify(join(import.meta.dir, "../booking-details.ts"));
+    const writer = Bun.spawn([process.execPath, "-e", `const { openBookingDetailsStore } = await import(${file}); const s = openBookingDetailsStore(${JSON.stringify(path)}); for (let i = 0; i < 300; i += 1) { await s.put({ ...${JSON.stringify(row())}, bookingId: "w" + i }); await Bun.sleep(2); }`]);
     while (!(await store.get("w0"))) await Bun.sleep(1);
     for (const { bookingId, email } of newer.slice(1)) {
       await store.erase(Number(bookingId.slice(1)) % 2 ? { email: email ?? "" } : { bookingId });
       await Bun.sleep(0);
     }
     expect(await writer.exited).toBe(0);
-    const rows: { bookingId: string }[] = (await Bun.file(path).json()).rows;
-    expect(rows.map((d) => d.bookingId).filter((id) => id.startsWith("n"))).toEqual(["n0"]);
-    expect(rows).toHaveLength(301);
+    const ids = rowsOnDisk(path).map((d) => (d as BookingDetails).bookingId);
+    expect(ids.filter((id) => id.startsWith("n"))).toEqual(["n0"]);
+    expect(ids).toHaveLength(301);
   }, 30_000);
 
   test("erase removes every row for a booking id, or for an email, and says how many", async () => {
@@ -113,12 +124,11 @@ describe("the booking-details store", () => {
     await store.put(row(), row({ bookingId: "b2" }));
     const both = async () => [store, openBookingDetailsStore(path)].map((s) => s.forCalendar("cal1").then((all) => all.map((d) => [d.bookingId, d.name])));
     const before = [["b1", "Anna Example"], ["b2", "Anna Example"]];
-    // A folder where the new file is written first, so that no write can succeed.
-    mkdirSync(temporaryName(path));
-    await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
-    await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
-    expect(await Promise.all(await both())).toEqual([before, before]);
-    rmdirSync(temporaryName(path));
+    await withFullDisk(path, async () => {
+      await expect(store.put(row({ name: "Changed" }), row({ bookingId: "b3" }))).rejects.toThrow();
+      await expect(store.erase({ bookingId: ["b1", "b2"] })).rejects.toThrow();
+      expect(await Promise.all(await both())).toEqual([before, before]);
+    });
     expect(await store.erase({ bookingId: ["b1", "b2", "none"] })).toBe(2);
     expect(await Promise.all(await both())).toEqual([[], []]);
   });
@@ -134,6 +144,15 @@ describe("the booking-details store", () => {
     // Bringing one up to date adds nothing.
     await store.put({ ...row({ bookingId: "i0", source: "import", account: null }), name: "Newer" });
     expect((await store.get("i0"))?.name).toBe("Newer");
+  });
+
+  test("rows of a newer version take nobody's room", async () => {
+    const path = tmpPath(`details_${crypto.randomUUID()}`);
+    const newer = Array.from({ length: 50_000 }, (_, i) => ({ ...row({ bookingId: `n${i}` }), source: "from_the_future" }));
+    await Bun.write(path, JSON.stringify({ version: 1, rows: newer }));
+    const store = openBookingDetailsStore(path, { now: () => NOW });
+    await store.put(row({ bookingId: "i1", source: "import", account: null }));
+    expect((await store.get("i1"))?.name).toBe("Anna Example");
   });
 
   test("the sweep drops rows whose booking the kernel no longer has, once they are past the grace period", async () => {

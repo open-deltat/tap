@@ -4,8 +4,9 @@ import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
 import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, NOT_OPEN_YET, isHiddenFrom, type Outcome } from "./bookable-service";
+import { NOT_BOOKED_UNSAVED, bookHeld, written } from "./book-held";
 import { takenAway } from "./closing";
-import { commitAndConfirm } from "./commit-outcome";
+import { cancelForSure } from "./commit-outcome";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
@@ -292,13 +293,13 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           await deps.dt.holds.release(hold.id).catch(() => {});
           return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }
-        const outcome = await commitAndConfirm(deps.dt, {
-          resourceId: request.calendarId,
-          holdId: hold.id,
-          start: request.start,
-          end: request.end,
-          label,
-        });
+        const { name } = request.contact;
+        const who = { account: request.requester, name, email, note: request.note, source: "meeting_request", createdAt: now() } as const;
+        const outcome = await bookHeld(deps, { resourceId: calendarId, holdId: hold.id, start, end, label }, who);
+        if (outcome.kind === "not_written") {
+          await deps.dt.holds.release(hold.id).catch(() => {});
+          return NOT_BOOKED_UNSAVED;
+        }
         if (outcome.kind === "unknown") {
           // It may have booked. Pending would invite a second approval and a second booking.
           deps.store.decide(requestId, { status: "unconfirmed", decidedAt: now() });
@@ -308,27 +309,15 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         }
         // Not booked: the kernel refused because the hold was gone, or the unclear path released it.
         if (outcome.kind === "not_booked") return fail("Booking it failed. The request is still pending; try again.");
-        const approved = deps.store.decide(requestId, { status: "approved", decidedAt: now(), bookingId: outcome.bookingId });
-        if (!approved) {
-          // Decided meanwhile (withdrawn): the booking must not outlive the request it came from.
-          await deps.dt.bookings.cancel(outcome.bookingId).catch(() => {});
-          return fail("The request was withdrawn just now, so nothing was booked.");
+        const { bookingId } = outcome;
+        const approved = written("An approval", () => deps.store.decide(requestId, { status: "approved", decidedAt: now(), bookingId }));
+        if (approved && approved !== "not_written") return ok(approved);
+        // Withdrawn meanwhile, or the disk is full: the booking must not outlive the request it came from.
+        if (!(await cancelForSure(deps.dt, { id: bookingId, resourceId: calendarId }))) {
+          return fail("The approval could not be completed, and the time may still be booked. Look at your calendar, and cancel it there.");
         }
-        // After the kernel booking, never before: a row without a booking is hidden and swept, and a
-        // failed write here loses only the name on the owner's calendar, never the booking.
-        await deps.details
-          .put({
-            bookingId: outcome.bookingId,
-            calendarId: request.calendarId,
-            account: request.requester,
-            name: request.contact.name,
-            email: request.contact.email,
-            note: request.note,
-            source: "meeting_request",
-            createdAt: now(),
-          })
-          .catch(() => {});
-        return ok(approved);
+        await deps.details.erase({ bookingId }).catch(() => 0);
+        return approved === "not_written" ? NOT_BOOKED_UNSAVED : fail("The request was withdrawn just now, so nothing was booked.");
       } finally {
         approving.delete(requestId);
         message.done();

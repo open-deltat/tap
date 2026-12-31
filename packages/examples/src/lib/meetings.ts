@@ -9,9 +9,7 @@ import { canonicalPrincipalId } from "./auth-config";
 import { bookingDetails } from "./booking-details-live";
 
 // The one process-wide meeting service, beside the one registry it reads (public-registry.ts): the
-// same single-container limit applies, and the requests file lives on the same data volume. Kept on
-// globalThis for the reason the registry is: a module graph that evaluated this a second time would
-// hold its own copy of the requests and overwrite the other's file on every flush.
+// same single-container limit applies. Kept on globalThis for the reason the registry is.
 const shared = globalThis as typeof globalThis & { __deltatMeetings?: MeetingService };
 
 export const meetings: MeetingService = (shared.__deltatMeetings ??= createMeetingService({

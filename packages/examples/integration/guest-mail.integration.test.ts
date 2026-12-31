@@ -4,7 +4,7 @@
  * DELTAT_INTEGRATION_PORT like the suites beside it.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -20,6 +20,7 @@ import { createMyCalendars } from "../src/lib/my-calendars";
 import { openOpenHolds } from "../src/lib/open-holds";
 import { cancelOwnedBooking, deleteOwnedCalendar } from "../src/lib/owned-calendar-service";
 import { openBookableRegistry } from "../src/lib/public-bookables";
+import { textOnDisk } from "../src/lib/__tests__/database-fixtures";
 import { noPayments } from "../src/lib/__tests__/meeting-fixtures";
 
 const PORT_ENV = process.env.DELTAT_INTEGRATION_PORT;
@@ -114,7 +115,7 @@ describe.if(enabled)("messages about bookings against a live deltat", () => {
       ["group@example.com", "CANCEL"],
       ["one@example.com", "CANCEL"],
     ]);
-    expect(readFileSync(f.mailFile, "utf-8")).not.toContain("example.com");
+    expect(textOnDisk(f.mailFile)).not.toContain("example.com");
   });
 
   test("a full evening booked at once, then some cancel: the owner reads each booking once, in one message the next morning", async () => {
