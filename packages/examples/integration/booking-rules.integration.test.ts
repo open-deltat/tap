@@ -13,7 +13,7 @@ import { REQUESTS_ONLY, commitHold, holdSlot, holdTogether, openTime, releaseHol
 import { isOpaqueRef, openBookingDetailsStore } from "../src/lib/booking-details";
 import { createBookingPassService } from "../src/lib/booking-pass-service";
 import { openBookingPassStore } from "../src/lib/booking-passes";
-import { isOpenAt, plusDays, type BookingRulesInput } from "../src/lib/booking-rules";
+import { DEFAULT_RULES, isOpenAt, plusDays, type BookingRulesInput } from "../src/lib/booking-rules";
 import { searchCalendars } from "../src/lib/calendar-search";
 import { openCancelling } from "../src/lib/cancelling";
 import { createDirectBookings } from "../src/lib/direct-booking";
@@ -482,11 +482,12 @@ test.skipIf(!enabled)("a calendar stored before there were rules books as it alw
   const file = join(scratchDir, `old-${randomUUID()}.json`);
   const s = site(file);
   const id = await s.create();
-  // In a file, as it was then: opening the store moves it into the database.
+  // In a file, as it was then: the first look into the store moves it into the database.
   const oldFile = join(scratchDir, `old-${randomUUID()}.json`);
   const withoutRules = rowsOnDisk(file).map((r) => ({ ...(r as object), rules: undefined, requireLoginToBook: false }));
   writeFileSync(oldFile, JSON.stringify({ version: 1, records: withoutRules }));
   const old = { ...s, registry: openBookableRegistry(oldFile) };
+  expect(old.registry.get(id)?.rules).toEqual(DEFAULT_RULES);
   expect(textOnDisk(oldFile)).not.toContain('"rules"');
   expect((await holdSlot(old, id, at(60, 23), at(61, 0), ANNA)).ok).toBe(true);
   expect((await holdSlot(old, id, at(61, 0), at(61, 1), ANNA)).ok).toBe(false);
