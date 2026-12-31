@@ -3,6 +3,9 @@
 
 export const SLOT_MINUTES = 30;
 
+/** How far ahead the page looks for a shared evening, today included. */
+export const DAYS_SHOWN = 14;
+
 /** An evening commitment that eats part of a friend's free band: dinner at home, kids, a standing call. */
 export interface Commitment {
   h: [number, number]; // hours within the evening that are spoken for, e.g. [18, 19]

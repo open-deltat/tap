@@ -1,11 +1,13 @@
 "use client";
 
+import { useEffect } from "react";
 import { ChevronDown, Copy } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { formatTime } from "@open-deltat/shared/time";
 import { ACCENT_CTA } from "../lib/accent";
-import type { Booking, Resource } from "../lib/schemas";
+import { tellMyBookingsChanged } from "../lib/my-bookings-changed";
+import type { BookedResource, Booking } from "../lib/schemas";
 
 export interface BookingResult {
   /** Human headline, e.g. "2 seats · AA-100 JFK → LAX". */
@@ -15,7 +17,7 @@ export interface BookingResult {
   /** The rows deltat actually persisted. */
   bookings: Booking[];
   /** Resources referenced by the bookings, for resolving names + capacity/buffer. */
-  resources?: Resource[];
+  resources?: BookedResource[];
 }
 
 /**
@@ -34,6 +36,9 @@ export function BookingConfirmedModal({
 }) {
   const resourceById = new Map((result?.resources ?? []).map((r) => [r.id, r]));
   const count = result?.bookings.length ?? 0;
+  useEffect(() => {
+    if (result) tellMyBookingsChanged();
+  }, [result]);
 
   return (
     <Dialog open={result != null} onOpenChange={(open) => { if (!open) onClose(); }}>

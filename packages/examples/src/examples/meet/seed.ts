@@ -10,7 +10,7 @@ import {
   addLocalDays,
   startOfLocalDay,
 } from "../../actions/seed-helpers";
-import { FRIENDS, SLOT_MINUTES, type Commitment } from "./structure";
+import { FRIENDS, type Commitment } from "./structure";
 
 const H = 3_600_000;
 
@@ -34,7 +34,7 @@ async function ensureFriend(
   oneOffOffsets: number[] = [] // extra full evenings blocked, as day offsets from today
 ): Promise<string> {
   const existing = await findRootByName(name);
-  const id = existing ?? (await createVenue(name, { slotMinutes: SLOT_MINUTES, bufferMinutes: 0 })).id;
+  const id = existing ?? (await createVenue(name, 0)).id;
 
   // Block only the evenings this call actually opened. That keeps a top-up from re-blocking days
   // it already blocked, and stops newly opened evenings from reading as suspiciously wide open,

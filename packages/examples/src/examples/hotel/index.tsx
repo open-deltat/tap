@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition, useCallback, useMemo, useRef } from "react";
+import { useEffect, useState, useTransition, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import { Loader2, X, CalendarRange, Wand2 } from "lucide-react";
 import type { DateRange } from "react-day-picker";
@@ -9,13 +9,16 @@ import { Segmented } from "../../components/ui/segmented";
 import { Stage } from "../../components/stage";
 import { BookButton } from "../../components/book-button";
 import { ACCENT_GHOST } from "../../lib/accent";
-import type { Booking, Resource } from "../../lib/schemas";
+import type { Booking } from "../../lib/schemas";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 
-import { ensureHotel, type HotelRoomType } from "./seed";
+import type { HotelView } from "./read";
 import { CHECK_IN_HOUR, CHECK_OUT_HOUR } from "./policy";
-import { batchBookSlots, getBookingsForResource, cancelBooking } from "../../actions/bookings";
+import { batchBookSlots, getMultiResourceBookings, cancelBooking } from "../../actions/bookings";
+import { Connected, type FirstView } from "../../components/connected";
+import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
+import { tellMyBookingsChanged } from "../../lib/my-bookings-changed";
 import { formatError } from "../../lib/format-error";
 import { AvailabilityStrip } from "./availability-strip";
 import { occupancyByNight, bookedNightSets, stableOpenings } from "./occupancy";
@@ -37,66 +40,25 @@ const addDays = (ms: number, n: number) => {
   return x;
 };
 
-function asResource(rt: HotelRoomType): Resource {
-  return {
-    id: rt.id,
-    parentId: null,
-    name: rt.name,
-    capacity: rt.capacity,
-    bufferAfter: null,
-    slotMinutes: DAY / 60_000,
-    price: null,
-    bufferMinutes: 0,
-  };
+export default function HotelPage({ first }: { first: FirstView<HotelView> }) {
+  return <Connected first={first}>{(view) => <Hotel first={view} />}</Connected>;
 }
 
-export default function HotelPage() {
-  const [types, setTypes] = useState<HotelRoomType[]>([]);
-  const [rootId, setRootId] = useState<string | null>(null);
-  const [bookingsByType, setBookingsByType] = useState<Record<string, Booking[]>>({});
-  const [selTypeId, setSelTypeId] = useState<string | null>(null);
+function Hotel({ first }: { first: HotelView }) {
+  const [{ rootId, rooms: types, bookings: bookingsByType }, refresh] = useView(first, async (now) => ({
+    ...now,
+    bookings: await getMultiResourceBookings(now.rooms.map((r) => r.id)),
+  }));
+  const [selTypeId, setSelTypeId] = useState<string | null>(types[0]?.id ?? null);
   const [range, setRange] = useState<DateRange | undefined>();
-  const [loading, setLoading] = useState(true);
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<BookingResult | null>(null);
 
   const todayMs = useMemo(() => midnight(new Date()), []);
 
-  const refresh = useCallback(async (rooms: HotelRoomType[]) => {
-    const entries = await Promise.all(
-      rooms.map(async (rt) => [rt.id, await getBookingsForResource(rt.id)] as const)
-    );
-    setBookingsByType(Object.fromEntries(entries));
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const { rootId: rid, rooms } = await ensureHotel();
-        setRootId(rid);
-        setTypes(rooms);
-        setSelTypeId(rooms[0]?.id ?? null);
-        await refresh(rooms);
-      } catch {
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   // Live: every type bubbles to the hotel root, so one subscription re-reads occupancy whenever
-  // anyone books or cancels, debounced + ref-read so a burst coalesces with the latest types.
-  const typesRef = useRef(types);
-  typesRef.current = types;
-  const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const liveReload = useCallback(() => {
-    if (reloadTimer.current) clearTimeout(reloadTimer.current);
-    reloadTimer.current = setTimeout(() => void refresh(typesRef.current), 200);
-  }, [refresh]);
-  useEffect(() => () => clearTimeout(reloadTimer.current), []);
-  useWebSocket(rootId ? { type: "subscribe", resourceId: rootId, onChange: liveReload } : null);
+  // anyone books or cancels.
+  useWebSocket({ type: "subscribe", resourceId: rootId, onChange: () => void refresh() });
 
   const selType = types.find((t) => t.id === selTypeId) ?? types[0] ?? null;
   const selBookings = useMemo(
@@ -148,7 +110,7 @@ export default function HotelPage() {
     if (!selType) return;
     setRange({ from: new Date(firstOpenFrom(todayMs)) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selTypeId, types.length]);
+  }, [selTypeId]);
 
   // Two-anchor selection driven by the clicked day (not react-day-picker's range cycle, which
   // would keep `from` fixed when you click a later day and so freeze the amber boundary). While a
@@ -215,13 +177,13 @@ export default function HotelPage() {
           title: `${rt.name} · ${nights} night${nights > 1 ? "s" : ""}`,
           subtitle: `${fmt(start)} ${hourLabel(CHECK_IN_HOUR)} to ${fmt(end)} ${hourLabel(CHECK_OUT_HOUR)}`,
           bookings: created,
-          resources: [asResource(rt)],
+          resources: [{ ...rt, bufferMinutes: 0 }],
         });
         setRange(undefined);
-        await refresh(types);
+        await refresh();
       } catch (err) {
         toast.error(formatError((err as Error).message) ?? "Those dates just filled up");
-        await refresh(types);
+        await refresh();
       }
     });
   }
@@ -230,22 +192,12 @@ export default function HotelPage() {
     startTransition(async () => {
       try {
         await cancelBooking(b.id);
-        await refresh(types);
+        tellMyBookingsChanged();
+        await refresh();
       } catch (err) {
         toast.error(formatError((err as Error).message) ?? "Could not cancel");
       }
     });
-  }
-
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
   }
 
   const tray =
@@ -433,7 +385,7 @@ export default function HotelPage() {
   );
 }
 
-function RoomHeader({ rt }: { rt: HotelRoomType }) {
+function RoomHeader({ rt }: { rt: HotelView["rooms"][number] }) {
   return (
     <div className="flex items-baseline justify-between">
       <div className="text-sm font-semibold text-dt-ink">{rt.name}</div>

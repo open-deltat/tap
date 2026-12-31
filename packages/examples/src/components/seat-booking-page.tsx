@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useTransition } from "react";
+import { useEffect, useMemo, useState, useCallback, useTransition } from "react";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
 import { Segmented } from "./ui/segmented";
@@ -9,148 +9,67 @@ import { SeatMap } from "./seat-map";
 import { CancelBookingDialog } from "./booking-dialog";
 import { Stage, type StagePrimitive } from "./stage";
 import { BookingConfirmedModal, type BookingResult } from "./booking-confirmed-modal";
-import type { Resource, AvailabilitySlot, Booking } from "../lib/schemas";
-import type { SeatSection } from "../lib/seat-sections";
+import type { Booking } from "../lib/schemas";
 import type { Hold } from "@open-deltat/client";
-import { toLocalDateString, formatTime } from "@open-deltat/shared/time";
-import { buildSections, allSeatIds } from "../lib/seat-sections";
-import { usePersonalCalendar } from "./personal-calendar-provider";
+import { dayBounds, formatTime } from "@open-deltat/shared/time";
+import { askedOrFirst } from "../lib/asked-time";
+import { allSeatIds, type SeatSection } from "../lib/seat-sections";
+import { within } from "../lib/today";
+import { tellMyBookingsChanged } from "../lib/my-bookings-changed";
+import { Connected, type FirstView } from "./connected";
+import { useView } from "../hooks/use-view";
 import { useWebSocket } from "../hooks/use-websocket";
 import { useSeatHolds } from "../hooks/use-seat-holds";
 
-import { getResources } from "../actions/resources";
-import { getAvailability } from "../actions/availability";
-import { bookHeldSeats, cancelBooking, cancelBookingWithMirror } from "../actions/bookings";
+import { bookHeldSeats, cancelBooking } from "../actions/bookings";
 import { getSeatState } from "../actions/seat-state";
-import { askedOrFirst, askedTime } from "../lib/asked-time";
+import { readVenue, type SeatView, type VenueView } from "../actions/seat-view";
 import { formatError } from "../lib/format-error";
 
-export function SeatBookingPage({
-  seedFn,
-  primitive = { label: "Hold a seat, then book it", specId: "AVAIL-02" },
-}: {
-  seedFn: () => Promise<string[]>;
-  primitive?: StagePrimitive;
-}) {
-  const { calendarId } = usePersonalCalendar();
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [loading, setLoading] = useState(true);
+const PRIMITIVE: StagePrimitive = { label: "Hold a seat, then book it", specId: "AVAIL-02" };
+
+export function SeatBookingPage({ first, primitive = PRIMITIVE }: { first: FirstView<SeatView>; primitive?: StagePrimitive }) {
+  return <Connected first={first}>{(view) => <SeatBooker first={view} primitive={primitive} />}</Connected>;
+}
+
+function SeatBooker({ first, primitive }: { first: SeatView; primitive: StagePrimitive }) {
+  const { venues, asked } = first;
   const [isPending, startTransition] = useTransition();
 
-  const [venueIds, setVenueIds] = useState<string[]>([]);
-  const [venueId, setVenueId] = useState<string | null>(null);
-  const [date, setDate] = useState(toLocalDateString(new Date()));
+  // The one picked. Until its seats are here, the page keeps showing the venue before it.
+  const [pickedId, setPickedId] = useState(first.venue.id);
+  const [shown, refresh] = useView(first.venue, async (now): Promise<VenueView> =>
+    now.id === pickedId
+      ? { ...now, seats: await getSeatState(allSeatIds(now.sections), now.span.start, now.span.end) }
+      : readVenue(pickedId, now.span)
+  );
+  const { id: venueId, name: venueName, sections } = shown;
+  useEffect(() => {
+    if (pickedId !== venueId) void refresh();
+  }, [pickedId, venueId, refresh]);
 
-  const [venueSlots, setVenueSlots] = useState<AvailabilitySlot[]>([]);
-  const [selectedSlot, setSelectedSlot] = useState<{ start: number; end: number } | null>(null);
-
-  const [availability, setAvailability] = useState<Map<string, AvailabilitySlot[]>>(new Map());
-  const [bookings, setBookings] = useState<Map<string, Booking[]>>(new Map());
-  const [holds, setHolds] = useState<Map<string, Hold[]>>(new Map());
+  const [day] = useState(() => dayBounds(new Date(asked?.at ?? Date.now())));
+  const venueSlots = useMemo(() => within(shown.showtimes, { start: day.dayStart, end: day.dayEnd }), [shown.showtimes, day]);
+  const [pickedStart, setPickedStart] = useState<number | null>(null);
+  const selectedSlot = venueSlots.find((s) => s.start === pickedStart) ?? askedOrFirst(venueSlots, asked);
 
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
   const [bookingResult, setBookingResult] = useState<BookingResult | null>(null);
 
   const { selectedSeats, toggleSeat, clearSelection } = useSeatHolds();
+  useEffect(() => clearSelection(), [venueId, clearSelection]);
 
-  const venue = resources.find((r) => r.id === venueId) ?? null;
-  const sections = venueId ? buildSections(venueId, resources) : [];
-  const venues = resources.filter((r) => venueIds.includes(r.id));
-
-  useEffect(() => {
-    if (!venueId || !date) return;
-    const dayStart = new Date(`${date}T00:00`).getTime();
-    if (isNaN(dayStart)) return;
-    const dayEnd = dayStart + 86_400_000;
-
-    getAvailability(venueId, dayStart, dayEnd)
-      .then((slots) => {
-        setVenueSlots(slots);
-        setSelectedSlot(askedOrFirst(slots, askedTime()));
-        setAvailability(new Map());
-        setBookings(new Map());
-        setHolds(new Map());
-        clearSelection();
-      })
-      .catch((err) => {
-        console.error("Failed to get venue availability:", err);
-        setVenueSlots([]);
-      });
-  }, [venueId, date, resources, clearSelection]);
-
-  // Load seat data (availability, bookings, holds) for a time range
-  const loadSeatData = useCallback(
-    async (seatIds: string[], start: number, end: number) => {
-      if (seatIds.length === 0) return;
-      try {
-        const { availability: availMap, bookings: bookMap, holds: holdMap } =
-          await getSeatState(seatIds, start, end);
-        setAvailability(new Map(Object.entries(availMap)));
-        const filteredBookings = new Map<string, Booking[]>();
-        for (const [id, bks] of Object.entries(bookMap)) {
-          filteredBookings.set(id, bks.filter((b) => b.start < end && b.end > start));
-        }
-        setBookings(filteredBookings);
-        const now = Date.now();
-        const filteredHolds = new Map<string, Hold[]>();
-        for (const [id, hs] of Object.entries(holdMap)) {
-          filteredHolds.set(
-            id,
-            hs.filter((h) => h.start < end && h.end > start && h.expiresAt > now)
-          );
-        }
-        setHolds(filteredHolds);
-      } catch (err) {
-        console.error("Failed to load seat data:", err);
-        toast.error("Failed to load seat data");
-      }
-    },
-    []
-  );
-
-  useEffect(() => {
-    if (!selectedSlot || !venueId) return;
-    const seatIds = allSeatIds(buildSections(venueId, resources));
-    if (seatIds.length === 0) return;
-    loadSeatData(seatIds, selectedSlot.start, selectedSlot.end);
-    clearSelection();
-    // Only the slot is a dep: venueId/resources reload through their own effects, so listing them
-    // here would double-load whenever they change.
-  }, [selectedSlot]); // eslint-disable-line react-hooks/exhaustive-deps
+  const availability = useMemo(() => new Map(Object.entries(shown.seats.availability)), [shown.seats]);
+  const bookings = useMemo(() => new Map(Object.entries(shown.seats.bookings)), [shown.seats]);
 
   // Real-time updates via WebSocket (venue-level subscription)
   const onWsEvent = useCallback(() => {
     // Don't reload mid-booking: an event arriving during the confirm transition would re-read
     // stale state and momentarily re-show the just-booked seats as free.
-    if (isPending) return;
-    if (selectedSlot && venueId) {
-      const seatIds = allSeatIds(buildSections(venueId, resources));
-      if (seatIds.length > 0) loadSeatData(seatIds, selectedSlot.start, selectedSlot.end);
-    }
-  }, [selectedSlot, venueId, resources, loadSeatData, isPending]);
-  useWebSocket(venueId ? { type: "subscribe", resourceId: venueId, onChange: onWsEvent } : null);
-
-  useEffect(() => {
-    async function init() {
-      try {
-        const ids = await seedFn();
-        const all = await getResources();
-        setResources(all);
-        setVenueIds(ids);
-        const asked = askedTime();
-        if (asked) setDate(toLocalDateString(new Date(asked.at)));
-        if (ids.length > 0) setVenueId(ids.find((id) => id === asked?.on) ?? ids[0]);
-      } catch (err) {
-        console.error("Failed to seed:", err);
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    }
-    init();
-    // Seed once on mount; re-running on a new seedFn identity would reseed the venue.
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!isPending) void refresh();
+  }, [refresh, isPending]);
+  useWebSocket({ type: "subscribe", resourceId: venueId, onChange: onWsEvent });
 
   function handleToggleSeat(seatId: string) {
     if (!selectedSlot) return;
@@ -171,15 +90,9 @@ export function SeatBookingPage({
     startTransition(async () => {
       try {
         const seatList = Array.from(selectedSeats);
-        const bookedResources = resources.filter((r) => selectedSeats.has(r.id));
+        const bookedSeats = sections.flatMap((s) => s.seats).filter((s) => selectedSeats.has(s.id));
         const slotStart = selectedSlot.start;
         const slotEnd = selectedSlot.end;
-        const calendar = calendarId
-          ? {
-              resourceId: calendarId,
-              label: `${venue?.name ?? "Booking"} ${seatList.map(seatName).sort().join(", ")}`.trim(),
-            }
-          : undefined;
         // bookHeldSeats releases each seat's hold server-side BEFORE booking, so the atomic
         // batch can't conflict with the client's own holds. Closing the sockets first and then
         // booking raced the unawaited socket-close release and intermittently lost the booking.
@@ -187,20 +100,18 @@ export function SeatBookingPage({
           seatIds: seatList,
           start: slotStart,
           end: slotEnd,
-          label: venue?.name ?? "Booking",
-          calendar,
+          label: venueName,
         });
         // The holds were already released server-side by bookHeldSeats; this only closes the sockets.
         clearSelection();
         // Success → the shared modal: human receipt + the verbatim deltat rows.
         setBookingResult({
-          title: `${seatList.length} seat${seatList.length > 1 ? "s" : ""} · ${venue?.name ?? "Booking"}`,
+          title: `${seatList.length} seat${seatList.length > 1 ? "s" : ""} · ${venueName}`,
           subtitle: `${formatTime(slotStart)} to ${formatTime(slotEnd)}`,
           bookings: created,
-          resources: bookedResources,
+          resources: bookedSeats,
         });
-        const seatIds = allSeatIds(sections);
-        await loadSeatData(seatIds, slotStart, slotEnd);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
@@ -213,18 +124,14 @@ export function SeatBookingPage({
   }
 
   async function handleCancelConfirm() {
-    if (!cancelTarget || !selectedSlot) return;
+    if (!cancelTarget) return;
     setCancelDialogOpen(false);
     startTransition(async () => {
       try {
-        if (calendarId) {
-          await cancelBookingWithMirror(cancelTarget.id, calendarId, cancelTarget.start, cancelTarget.end);
-        } else {
-          await cancelBooking(cancelTarget.id);
-        }
+        await cancelBooking(cancelTarget.id);
         toast.success("Booking cancelled");
-        const seatIds = allSeatIds(sections);
-        await loadSeatData(seatIds, selectedSlot.start, selectedSlot.end);
+        tellMyBookingsChanged();
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
@@ -241,23 +148,7 @@ export function SeatBookingPage({
 
   // Filter out my own holds so they show as selected (green) not held (amber). selectedSeats mirrors
   // the open hold sockets, so it is the set of seats I hold.
-  const otherHolds = new Map<string, Hold[]>();
-  for (const [seatId, seatHolds] of holds) {
-    if (!selectedSeats.has(seatId)) {
-      otherHolds.set(seatId, seatHolds);
-    }
-  }
-
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
-  }
+  const otherHolds = new Map<string, Hold[]>(Object.entries(shown.seats.holds).filter(([seatId]) => !selectedSeats.has(seatId)));
 
   // Selectors live in context, right above the seat map they filter, not stranded at the top.
   const controls =
@@ -265,9 +156,9 @@ export function SeatBookingPage({
       <div className="mb-5 flex flex-col items-center gap-2">
         {venues.length > 1 && (
           <Segmented
-            items={venues.map((r) => ({ value: r.id, label: r.name ?? "Venue" }))}
-            value={venueId}
-            onChange={(v) => setVenueId(v)}
+            items={venues.map((v) => ({ value: v.id, label: v.name }))}
+            value={pickedId}
+            onChange={(v) => setPickedId(v)}
             ariaLabel="Venue"
           />
         )}
@@ -276,8 +167,8 @@ export function SeatBookingPage({
             items={venueSlots.map((s) => ({ value: s.start, label: formatTime(s.start) }))}
             value={selectedSlot?.start ?? null}
             onChange={(start) => {
-              const slot = venueSlots.find((s) => s.start === start);
-              if (slot) setSelectedSlot({ start: slot.start, end: slot.end });
+              setPickedStart(start);
+              clearSelection();
             }}
             ariaLabel="Showtime"
           />
@@ -310,10 +201,8 @@ export function SeatBookingPage({
     ) : undefined;
 
   const surface =
-    !venueId || venueSlots.length === 0 ? (
+    !selectedSlot || sections.length === 0 ? (
       <div className="py-16 text-center text-sm text-dt-ink-3">No availability right now.</div>
-    ) : !selectedSlot || sections.length === 0 ? (
-      <div className="py-16 text-center text-sm text-dt-ink-3">Loading seats…</div>
     ) : (
       <SeatMap
         sections={sections}
@@ -330,7 +219,7 @@ export function SeatBookingPage({
 
   return (
     <>
-      <Stage primitive={primitive} title={venue?.name ?? undefined} tray={bookingTray}>
+      <Stage primitive={primitive} title={venueName} tray={bookingTray}>
         {controls}
         {surface}
       </Stage>

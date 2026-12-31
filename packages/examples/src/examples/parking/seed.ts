@@ -1,9 +1,8 @@
 "use server";
 
 import { dt } from "../../lib/deltat";
-import * as store from "../../lib/store";
 import { ensureSchedule, findRootByName, baseMs } from "../../actions/seed-helpers";
-import { ALWAYS_OPEN, FLOORS, MAINTENANCE_ZONE, NAME, SLOT_MINUTES } from "./structure";
+import { ALWAYS_OPEN, FLOORS, MAINTENANCE_ZONE, NAME } from "./structure";
 
 // The floors and zones are in ./structure, which the hosted MCP's modelling guide reads too; this
 // file only builds them.
@@ -17,7 +16,6 @@ export async function seedParking(): Promise<string[]> {
 
   const base = baseMs();
   const garage = await dt.resources.create({ name: NAME });
-  store.set(garage.id, { slotMinutes: SLOT_MINUTES, price: null });
 
   await ensureSchedule(garage.id, ALWAYS_OPEN);
 
@@ -25,7 +23,6 @@ export async function seedParking(): Promise<string[]> {
 
   for (const floor of FLOORS) {
     const f = await dt.resources.create({ parentId: garage.id, name: floor.name });
-    store.set(f.id, { slotMinutes: SLOT_MINUTES, price: null });
 
     for (const zone of floor.zones) {
       const z = await dt.resources.create({
@@ -33,7 +30,6 @@ export async function seedParking(): Promise<string[]> {
         name: zone.name,
         capacity: zone.capacity,
       });
-      store.set(z.id, { slotMinutes: SLOT_MINUTES, price: zone.price });
       if (zone.name === MAINTENANCE_ZONE) maintenanceZoneId = z.id;
     }
   }

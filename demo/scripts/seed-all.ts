@@ -9,7 +9,7 @@
  */
 import { enabledExampleIds } from "@open-deltat/examples/config";
 import { SEEDS } from "@open-deltat/examples/seeds";
-import { getResources } from "@open-deltat/examples/actions/resources";
+import { dt } from "@open-deltat/examples/lib/deltat";
 
 const ids = enabledExampleIds();
 console.log(`Seeding ${ids.length} example(s): ${ids.join(", ")}\n`);
@@ -18,7 +18,7 @@ for (const id of ids) {
   console.log(`  ✓ ${id}`);
 }
 
-const all = await getResources();
+const all = await dt.resources.get();
 const roots = all.filter((r) => r.parentId === null);
 console.log(`\nDone. ${all.length} resources across ${roots.length} roots:`);
 for (const r of roots) {

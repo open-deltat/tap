@@ -1,7 +1,5 @@
 import { dt } from "../lib/deltat";
-import * as store from "../lib/store";
-import type { Resource, ResourceMeta } from "../lib/schemas";
-import type { Rule } from "@open-deltat/client";
+import type { Resource, Rule } from "@open-deltat/client";
 import {
   addLocalDays,
   coveredThrough,
@@ -14,23 +12,9 @@ import {
 
 export { addLocalDays, coveredThrough, daily, startOfLocalDay, type DaySchedule };
 
-function toMeta(opts: { slotMinutes: number; price: number | null }): ResourceMeta {
-  return { slotMinutes: opts.slotMinutes, price: opts.price };
-}
-
-export async function createVenue(
-  name: string,
-  opts: { slotMinutes: number; bufferMinutes: number },
-  parentId?: string
-): Promise<Resource> {
-  const r = await dt.resources.create({
-    parentId,
-    name,
-    bufferAfter: opts.bufferMinutes * 60_000 || undefined,
-  });
-  const m = toMeta({ slotMinutes: opts.slotMinutes, price: null });
-  store.set(r.id, m);
-  return { ...r, ...m, bufferMinutes: opts.bufferMinutes };
+/** A calendar, under `parentId` if there is one. */
+export async function createVenue(name: string, bufferMinutes: number, parentId?: string): Promise<Resource> {
+  return dt.resources.create({ parentId, name, bufferAfter: bufferMinutes * 60_000 || undefined });
 }
 
 /** Idempotency within a visitor subtree: find a direct child of `parentId` by name. */
@@ -39,39 +23,15 @@ export async function findChildByName(parentId: string, name: string): Promise<s
   return children.find((c) => c.name === name)?.id ?? null;
 }
 
-export async function createSection(
-  parentId: string,
-  name: string,
-  opts: { slotMinutes: number; bufferMinutes: number; price: number }
-): Promise<Resource> {
-  const r = await dt.resources.create({
-    parentId,
-    name,
-    bufferAfter: opts.bufferMinutes * 60_000 || undefined,
-  });
-  const m = toMeta({ slotMinutes: opts.slotMinutes, price: opts.price });
-  store.set(r.id, m);
-  return { ...r, ...m, bufferMinutes: opts.bufferMinutes };
-}
-
 export async function createSeats(
   parentId: string,
   rows: (string | number)[],
   cols: (string | number)[],
-  opts: { slotMinutes: number; bufferMinutes: number; price: number }
+  bufferMinutes: number
 ): Promise<Resource[]> {
-  const bufferAfter = opts.bufferMinutes * 60_000 || undefined;
+  const bufferAfter = bufferMinutes * 60_000 || undefined;
   // One multi-row INSERT for the whole grid instead of a round-trip per seat.
-  const items = rows.flatMap((row) =>
-    cols.map((col) => ({ parentId, name: `${row}${col}`, bufferAfter }))
-  );
-  const created = await dt.resources.createMany(items);
-
-  const m = toMeta({ slotMinutes: opts.slotMinutes, price: opts.price });
-  return created.map((r) => {
-    store.set(r.id, m);
-    return { ...r, ...m, bufferMinutes: opts.bufferMinutes };
-  });
+  return dt.resources.createMany(rows.flatMap((row) => cols.map((col) => ({ parentId, name: `${row}${col}`, bufferAfter }))));
 }
 
 export async function prebookSeats(

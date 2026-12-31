@@ -2,16 +2,24 @@
 
 import { getSessionId } from "@open-deltat/examples/lib/session";
 import { listBookings, clearSession, BOOKING_TTL_MS } from "@open-deltat/examples/lib/session-bookings";
-import type { Booking } from "@open-deltat/client";
 
-export async function getMyBookings(): Promise<{
-  bookings: { booking: Booking; expiresAt: number }[];
+export interface MyBookings {
+  /** `leftMs` counts from the answer: the visitor's clock may not agree with this one. */
+  bookings: { id: string; label: string | null; start: number; end: number; leftMs: number }[];
   ttlMs: number;
-}> {
+}
+
+export async function getMyBookings(): Promise<MyBookings> {
   const sid = await getSessionId();
-  if (!sid) return { bookings: [], ttlMs: BOOKING_TTL_MS };
+  const now = Date.now();
   return {
-    bookings: listBookings(sid).map((t) => ({ booking: t.booking, expiresAt: t.expiresAt })),
+    bookings: (sid ? listBookings(sid) : []).map(({ booking, expiresAt }) => ({
+      id: booking.id,
+      label: booking.label,
+      start: booking.start,
+      end: booking.end,
+      leftMs: expiresAt - now,
+    })),
     ttlMs: BOOKING_TTL_MS,
   };
 }

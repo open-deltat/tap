@@ -1,34 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
-import { toast } from "sonner";
+import { Connected, type FirstView } from "../../components/connected";
 import { ParkingGarage } from "./parking-garage";
-import { seedParking } from "./seed";
+import type { ParkingView } from "./read";
 
-export default function ParkingExample() {
-  const [garageId, setGarageId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    seedParking()
-      .then(([id]) => setGarageId(id))
-      .catch(() => toast.error("Failed to connect to Δt. Is it running?"))
-      .finally(() => setLoading(false));
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="flex h-full items-center justify-center dt-canvas text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
-  }
-
-  if (!garageId) return null;
-
-  return <ParkingGarage garageId={garageId} />;
+export default function ParkingExample({ first }: { first: FirstView<ParkingView> }) {
+  return <Connected first={first}>{(view) => <ParkingGarage first={view} />}</Connected>;
 }
