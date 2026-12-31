@@ -13,7 +13,7 @@ import {
   type Outcome,
 } from "./bookable-service";
 import type { GuestNotes } from "./guest-mail";
-import type { HoldBudget, HoldCaller } from "./hold-budget";
+import { TOO_MANY_HOLDS, type HoldBudget, type HoldCaller } from "./hold-budget";
 import { formatMoney } from "./money";
 import { cancelMyBooking, listMyBookings,type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { askedOf, isOpenAt, needsApproval, type Asked, type CancelRule } from "./booking-rules";
@@ -124,6 +124,8 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       input: { calendarId: string; names: readonly string[]; start: number; agreedCents: number | null }
     ): Promise<Outcome<HeldTime>> {
       const { calendarId, names, start, agreedCents } = input;
+      const blocked = deps.holdBudget.blocked(caller);
+      if (blocked !== null) return fail(blocked);
       const calendar = registry.get(calendarId);
       if (!calendar || isHiddenFrom(registry, calendar, caller.account)) return fail(NO_SUCH_CALENDAR);
       const byName = new Map(calendar.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
@@ -134,7 +136,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
       if (rose) return fail(rose);
       const counted = !ownsAll(registry, ids, caller.account);
-      if (counted && deps.holdBudget.ask(caller, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
+      if (counted && deps.holdBudget.ask(caller, ids.length) !== "allowed") return fail(deps.holdBudget.blocked(caller) ?? TOO_MANY_HOLDS);
       const end = start + calendar.slotMinutes * 60_000;
       const held = await holdTogether(deps, ids, start, end, caller.account);
       if (!held.ok) {
@@ -161,6 +163,8 @@ export function createDirectBookings(deps: DirectBookingDeps) {
      */
     async book(account: string, input: { holdId: string; name: string; email: string | null; answers?: unknown; agreedCents: number }): Promise<Outcome<Booked>> {
       const { holdId, name, email, answers, agreedCents } = input;
+      const blocked = deps.holdBudget.blocked({ account, address: null });
+      if (blocked !== null) return fail(blocked);
       const hold = mine(account, holdId);
       if (!hold) return fail(HOLD_GONE);
       const { calendarId } = hold;

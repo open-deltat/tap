@@ -110,7 +110,7 @@ export function createGuestDesk(site: DeskDeps): GuestDesk {
     if (!hold) return whatBecameOf(account, holdId);
     // Somebody else's hold gives the same answer as none, and tells nothing about it.
     if (hold.account !== account) return GONE;
-    const done = await bookPicked(deps, account, id, { holdId, filled: { name, email, answers }, seen });
+    const done = await bookPicked(deps, { account, address: from }, id, { holdId, filled: { name, email, answers }, seen });
     if (done.ok) {
       const { value } = done;
       return value.kind === "booked" ? { kind: "booked", bookingId: value.bookingId, calendarUid: value.calendarUid, title: value.title } : value;

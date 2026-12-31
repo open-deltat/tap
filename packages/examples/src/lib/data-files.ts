@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { accountsFile } from "./accounts";
+import { blocksFile } from "./blocks";
 import { bookingDetailsFile } from "./booking-details";
 import { bookingPassesFile } from "./booking-passes";
 import { cancellingFile } from "./cancelling";
@@ -18,6 +19,7 @@ import { purchasesFile } from "./purchases";
 /** In the database beside them (database.ts). These are where an older version had them, in one file each. */
 const MOVED: Readonly<Record<string, { readonly usual: string; readonly file: StoreFile }>> = {
   ACCOUNTS_PATH: { usual: "./data/accounts.json", file: accountsFile },
+  BLOCKS_PATH: { usual: "./data/blocks.json", file: blocksFile },
   BOOKING_DETAILS_PATH: { usual: "./data/booking-details.json", file: bookingDetailsFile },
   BOOKING_PASSES_PATH: { usual: "./data/booking-passes.json", file: bookingPassesFile },
   CANCELLING_PATH: { usual: "./data/cancelling.json", file: cancellingFile },

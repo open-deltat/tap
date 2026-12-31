@@ -20,7 +20,7 @@ import { createRateLimiter } from "../lib/rate-limit";
 import { callerIp } from "../lib/caller";
 import { authEnabled, getSessionPrincipal } from "../lib/auth-session";
 import { CEILINGS, type CancelRule, type Filled } from "../lib/booking-rules";
-import { holdBudget } from "../lib/hold-budget";
+import { holdBudget, type HoldCaller } from "../lib/hold-budget";
 import { ReleaseHoldInput } from "../lib/hold-release";
 import { readPlaceDay } from "../lib/place-service";
 import type { PlaceTime } from "../lib/place-times";
@@ -30,7 +30,7 @@ import { getPublicBookable } from "./public-bookables";
 // The booking edge. Same split as the create side: rate limiting and caller identity here, the
 // logic (including the registry gate on every entry point) in `lib/bookable-service`.
 
-const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments, mail: guestMail };
+const deps = { dt: dtPublic, registry: publicRegistry, details: bookingDetails, openHolds, requests: meetingRequests, payments, mail: guestMail, budget: holdBudget };
 
 const HOUR_MS = 3_600_000;
 
@@ -44,6 +44,7 @@ function reached<T>(name: string, found: { readonly ok: true; readonly value: T 
 }
 
 const accountHere = async (): Promise<string | null> => (await getSessionPrincipal())?.principalId ?? null;
+const caller = async (): Promise<HoldCaller> => ({ account: await accountHere(), address: await callerIp() });
 
 // Releasing is bounded here rather than in the beacon route handler because this action is a public
 // endpoint in its own right (a Next action id is discoverable in the page bundle), so the two share
@@ -84,16 +85,16 @@ export async function holdPublicSlot(
 ): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
   const parsed = PickedIds.safeParse(picked);
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Pick again." };
-  const guest = { account: await accountHere(), address: await callerIp() };
+  const guest = await caller();
   const far = readFarIds(parsed.data);
   if (far) return farBookings.hold(far.name, far.ids, start, end, guest);
-  return holdPicked({ ...deps, budget: holdBudget, canSignIn: authEnabled() }, guest, parsed.data, start, end);
+  return holdPicked({ ...deps, canSignIn: authEnabled() }, guest, parsed.data, start, end);
 }
 
 export async function commitPublicHold(id: string, holdId: string, filled: Filled, seen: Price): Promise<Outcome<Confirmation>> {
-  const account = await accountHere();
+  const guest = await caller();
   const far = readFarId(id);
-  return far ? farBookings.book(far, account, { holdId, filled, seen }) : bookPicked(deps, account, id, { holdId, filled, seen });
+  return far ? farBookings.book(far, guest, { holdId, filled, seen }) : bookPicked(deps, guest, id, { holdId, filled, seen });
 }
 
 /**

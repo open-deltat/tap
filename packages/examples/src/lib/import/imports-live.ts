@@ -1,4 +1,5 @@
 import { canonicalPrincipalId } from "../auth-config";
+import { blocks } from "../blocks-live";
 import { bookingDetails } from "../booking-details-live";
 import { dtPublic } from "../deltat";
 import { guestMail } from "../guest-mail-live";
@@ -9,6 +10,7 @@ import { publicFetch } from "../public-fetch-live";
 import { publicRegistry } from "../public-registry";
 import { createRateLimiter } from "../rate-limit";
 import { LIMITS } from "../site-limits";
+import { importsUnlessBlocked } from "../while-blocked";
 import { createImportService, type ImportService } from "./import-service";
 import { openImports } from "./imports";
 import { stillTaken } from "./still-taken-live";
@@ -19,7 +21,7 @@ const path = process.env.IMPORTS_PATH?.trim() || "./data/imports.json";
 // One per process, on globalThis for the registry's reason (public-registry.ts).
 const shared = globalThis as typeof globalThis & { __deltatImports?: ImportService };
 
-export const imports: ImportService = (shared.__deltatImports ??= createImportService({
+export const imports: ImportService = (shared.__deltatImports ??= importsUnlessBlocked(blocks, createImportService({
   dt: dtPublic,
   registry: publicRegistry,
   details: bookingDetails,
@@ -34,4 +36,4 @@ export const imports: ImportService = (shared.__deltatImports ??= createImportSe
   limiter: createRateLimiter({ limit: 120, windowMs: 3_600_000 }),
   perDay: createRateLimiter({ limit: LIMITS.importsPerDay, windowMs: 86_400_000 }),
   fetchPublic: publicFetch,
-}));
+})));

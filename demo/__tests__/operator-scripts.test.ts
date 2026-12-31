@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openAccounts, readWelcome } from "@open-deltat/examples/lib/accounts";
+import { openBlocks } from "@open-deltat/examples/lib/blocks";
+import { openBookingDetailsStore } from "@open-deltat/examples/lib/booking-details";
 import { dataSettings } from "@open-deltat/examples/lib/data-files";
 import { openBookableRegistry } from "@open-deltat/examples/lib/public-bookables";
 
@@ -51,6 +53,32 @@ test("people are linked to their old calendars while the site runs", async () =>
   expect([applied.code, applied.err]).toEqual([0, ""]);
   expect(JSON.parse(readFileSync(at("IDENTITY_LINKS_PATH.json"), "utf-8")).links).toMatchObject([{ identity: `${NEW}#ada-new`, principal: `${OLD}#ada` }]);
   expect(registry.listOwned(`${OLD}#ada`)).toHaveLength(2);
+}, 30_000);
+
+test("an account is found by its email, blocked, listed and let in again while the site runs", async () => {
+  const { at, run } = setup();
+  const ADA = `${OLD}#ada`;
+  const details = openBookingDetailsStore(at("BOOKING_DETAILS_PATH.json"));
+  await details.put({ bookingId: "b1", calendarId: "c1", name: "Ada", email: "ada@example.org", note: null, account: ADA, source: "web", createdAt: 0 });
+  const site = openBlocks(at("BLOCKS_PATH.json"), { contact: () => "us", knowsAddresses: () => true });
+  const why = () => site.why({ kind: "account", id: ADA });
+  site.tooFast({ kind: "address", id: "203.0.113.9" });
+
+  const who = await run("blocks.ts", "who", "Ada@example.org");
+  expect([who.code, who.err, who.out.split("\n")[0]]).toEqual([0, "", ADA]);
+  expect((await run("blocks.ts", "block", "ada@example.org")).code).toBe(1);
+  expect((await run("blocks.ts", "block", ADA, "--days", "soon")).code).toBe(1);
+  expect(why()).toBeNull();
+  const blocked = await run("blocks.ts", "block", ADA, "--days", "7", "--note", "sells our times");
+  expect([blocked.code, blocked.err]).toEqual([0, ""]);
+  expect(why()).toContain("UTC; write to us");
+  const list = await run("blocks.ts");
+  expect(list.out).toContain(`account ${ADA}`);
+  expect(list.out).toContain("sells our times");
+  // This process was told that it knows addresses, and the script was not: it lists what is there.
+  expect(list.out).toContain("address 203.0.113.9");
+  expect((await run("blocks.ts", "unblock", ADA)).code).toBe(0);
+  expect(why()).toBeNull();
 }, 30_000);
 
 test("a link to set a password is made while the site runs, and for the first person before there is any database", async () => {

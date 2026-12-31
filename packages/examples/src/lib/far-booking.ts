@@ -5,7 +5,7 @@ import { farId, isDeltatId, type FarId } from "./far-id";
 import type { FloorPlan } from "./floor-plan";
 import type { Confirmation, ToBook } from "./guest-booking";
 import type { MailReach } from "./guest-mail";
-import type { HoldBudget, HoldCaller } from "./hold-budget";
+import { TOO_MANY_HOLDS, type HoldBudget, type HoldCaller } from "./hold-budget";
 import type { MyBooking } from "./my-bookings";
 import type { NameHub, Reply } from "./name-hub";
 import { Ask, type FarCalendar, type Place, type Read } from "./name-wire";
@@ -107,7 +107,7 @@ export function createFarBookings({ hub, budget, reads }: FarDeps) {
       const question = Ask.safeParse({ kind: "hold", guest: who.guest, ids, start, end }).data;
       if (question?.kind !== "hold") return { ok: false, error: "That is not one of the times offered here. Pick one from the list." };
       // The owner's server has its own limit. This one is for the guest who goes from name to name.
-      if (budget.ask(caller, ids.length) !== "allowed") return { ok: false, error: "Too many holds just now. Try again later." };
+      if (budget.ask(caller, ids.length) !== "allowed") return { ok: false, error: budget.blocked(caller) ?? TOO_MANY_HOLDS };
       const reply = await who.asked.ask(name, question);
       if (reply.ok && reply.value.ok) {
         const { holdId, forMs, cancel } = reply.value.value;
@@ -119,9 +119,12 @@ export function createFarBookings({ hub, budget, reads }: FarDeps) {
       return reply.value.ok ? { ok: false, error: notReached(name, "lost") } : reply.value;
     },
 
-    async book({ name, id }: FarId, account: string | null, { holdId, filled, seen }: ToBook): Promise<Outcome<Confirmation>> {
+    async book({ name, id }: FarId, caller: HoldCaller, { holdId, filled, seen }: ToBook): Promise<Outcome<Confirmation>> {
       // Not a refusal: whoever asks a second time must not read it as "not booked".
       const notAsked = (why: string): Outcome<Confirmation> => ({ ok: true, value: { kind: "not_asked", why } });
+      const blocked = budget.blocked(caller);
+      if (blocked !== null) return notAsked(blocked);
+      const { account } = caller;
       const who = guestAt(name, account);
       if ("ok" in who) return notAsked(account === null ? "Your sign-in has ended. Sign in again in another tab, then come back to this one." : who.error);
       const { name: guestName, email = null, answers = {} } = filled;

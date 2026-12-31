@@ -54,6 +54,19 @@ export const COUNTS = {
   importedBookings: { setting: "LIMIT_IMPORTED_BOOKINGS", usual: 5_000 },
   /** Old calendars one account can bring over in a day. Looking at one first is not counted. */
   importsPerDay: { setting: "LIMIT_IMPORTS_PER_DAY", usual: 10 },
+  /** Meeting requests of one account in an hour, each of them a message to an owner. */
+  requestsPerHour: { setting: "LIMIT_REQUESTS_PER_HOUR", usual: 30 },
+  /**
+   * Whoever is over a number per hour is blocked for this long, and twice as long each time it happens
+   * again (blocks.ts). `none`: nobody is, and they wait for the hour to end.
+   */
+  blockFirstSeconds: { setting: "LIMIT_BLOCK_FIRST_SECONDS", usual: 30 },
+  /** No block that comes by itself is longer. A week. */
+  blockLongestHours: { setting: "LIMIT_BLOCK_LONGEST_HOURS", usual: 168, highest: 8_760 },
+  /** After so long without a new one, the next block is the first again. */
+  blockQuietHours: { setting: "LIMIT_BLOCK_QUIET_HOURS", usual: 168, highest: 8_760 },
+  /** Both of these for an internet address, which many people can share. */
+  blockAddressHours: { setting: "LIMIT_BLOCK_ADDRESS_HOURS", usual: 1, highest: 24 },
 } as const satisfies Record<string, Limit>;
 
 type Name = keyof typeof COUNTS;

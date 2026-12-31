@@ -1,3 +1,5 @@
+import type { Blocks, Who } from "./blocks";
+import { blocks } from "./blocks-live";
 import { signsInByItself } from "./own-site";
 import { createRateLimiter, type RateLimiter } from "./rate-limit";
 import { LIMITS } from "./site-limits";
@@ -11,8 +13,13 @@ export interface HoldCaller {
 }
 export type HoldVerdict = "allowed" | "wait" | "sign-in";
 
+/** What somebody reads who has to wait and is not blocked. */
+export const TOO_MANY_HOLDS = "Too many holds just now. Try again later.";
+
 export interface HoldBudget {
-  /** Before the hold is placed. */
+  /** Why this caller can hold and book nothing for a while (blocks.ts), or null. `address` null: not known here. */
+  blocked(caller: { readonly account: string | null; readonly address: string | null }): string | null;
+  /** Before the hold is placed. Whoever has to wait can be blocked from then on. */
   ask(caller: HoldCaller, seats?: number): HoldVerdict;
   /** After an allowed hold that Δt or the place refused: nothing went off sale, so only the try counts. */
   refused(caller: HoldCaller, seats: number): void;
@@ -21,7 +28,8 @@ export interface HoldBudget {
 interface Budget {
   readonly limiter: RateLimiter;
   readonly key: string;
-  readonly whenEmpty: Exclude<HoldVerdict, "allowed">;
+  /** Who is blocked when it is empty. Null for the one that everybody shares: signing in leads past it. */
+  readonly who: Who | null;
 }
 
 /**
@@ -37,8 +45,11 @@ interface Budget {
  *
  * A group costs as many as the tables or seats in it. An owner on their own calendars is not asked
  * (`ownsAll`, bookable-service.ts).
+ *
+ * With `blocks`, whoever empties a budget is blocked, and has a full one again after that: the block
+ * takes the place of waiting for the hour to end. Without, or where nobody is blocked for it, they wait.
  */
-export function createHoldBudget({ anybodySignsUp, now = Date.now }: { anybodySignsUp: () => boolean; now?: () => number }): HoldBudget {
+export function createHoldBudget({ anybodySignsUp, blocks, now = Date.now }: { anybodySignsUp: () => boolean; blocks?: Pick<Blocks, "why" | "tooFast">; now?: () => number }): HoldBudget {
   const upTo = (limit: number) => createRateLimiter({ limit, windowMs: HOUR_MS, now });
   const perAccount = upTo(LIMITS.holdsPerHour);
   const perAddress = upTo(LIMITS.holdsPerHour);
@@ -48,21 +59,30 @@ export function createHoldBudget({ anybodySignsUp, now = Date.now }: { anybodySi
   const budgetsOf = ({ account, address }: HoldCaller): Budget[] => {
     const own: Budget[] =
       account !== null
-        ? [{ limiter: perAccount, key: account, whenEmpty: "wait" }]
+        ? [{ limiter: perAccount, key: account, who: { kind: "account", id: account } }]
         : [
-            { limiter: perAddress, key: address, whenEmpty: "wait" },
-            { limiter: anonymous, key: "all", whenEmpty: "sign-in" },
+            { limiter: perAddress, key: address, who: { kind: "address", id: address } },
+            { limiter: anonymous, key: "all", who: null },
           ];
-    return anybodySignsUp() ? [{ limiter: acrossAccounts, key: address, whenEmpty: "wait" }, ...own] : own;
+    return anybodySignsUp() ? [{ limiter: acrossAccounts, key: address, who: { kind: "address", id: address } }, ...own] : own;
   };
 
+  /** An address stops those with an account only where it has a budget for them too. */
+  const blocked: HoldBudget["blocked"] = ({ account, address }) =>
+    (account === null ? null : (blocks?.why({ kind: "account", id: account }) ?? null)) ??
+    (address !== null && (account === null || anybodySignsUp()) ? (blocks?.why({ kind: "address", id: address }) ?? null) : null);
+
   return {
+    blocked,
     ask(caller, seats = 1) {
+      if (blocked(caller) !== null) return "wait";
       const asked: Budget[] = [];
       for (const budget of budgetsOf(caller)) {
         if (!budget.limiter.check(budget.key, seats).allowed) {
           for (const { limiter, key } of asked) limiter.forgive(key, seats);
-          return budget.whenEmpty;
+          if (budget.who === null) return "sign-in";
+          if (blocks?.tooFast(budget.who)) budget.limiter.forgive(budget.key, Infinity);
+          return "wait";
         }
         asked.push(budget);
       }
@@ -77,4 +97,4 @@ export function createHoldBudget({ anybodySignsUp, now = Date.now }: { anybodySi
 // One budget however somebody asks, on the site or through an assistant. On globalThis for the
 // registry's reason (public-registry.ts).
 const shared = globalThis as typeof globalThis & { __deltatHoldBudget?: HoldBudget };
-export const holdBudget = (shared.__deltatHoldBudget ??= createHoldBudget({ anybodySignsUp: signsInByItself }));
+export const holdBudget = (shared.__deltatHoldBudget ??= createHoldBudget({ anybodySignsUp: signsInByItself, blocks }));

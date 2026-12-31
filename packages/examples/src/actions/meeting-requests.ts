@@ -14,7 +14,6 @@ import { createRateLimiter } from "../lib/rate-limit";
 // endpoint whatever the UI shows, so each input is parsed before it reaches the service.
 
 const HOUR_MS = 3_600_000;
-const perPrincipalRequests = createRateLimiter({ limit: 30, windowMs: HOUR_MS });
 const perPrincipalAnswers = createRateLimiter({ limit: 300, windowMs: HOUR_MS });
 
 const Id = z.string().min(1).max(64);
@@ -81,8 +80,6 @@ export async function requestMeeting(raw: z.input<typeof RequestInput>): Promise
   if (!input.success) return { ok: false, error: "That request is not in a shape this server accepts." };
   const session = await getSession();
   if (!session) return { ok: false, error: "SIGN_IN_REQUIRED" };
-  const gate = perPrincipalRequests.check(session.principal.principalId);
-  if (!gate.allowed) return { ok: false, error: slowDown(gate.retryAfterMs) };
 
   const verified = await myContact();
   const { email } = input.data;

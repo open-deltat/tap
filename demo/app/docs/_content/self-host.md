@@ -125,10 +125,32 @@ Put any of these in `.env` and run `docker compose up -d`. A count takes a whole
 | `LIMIT_RECORDS` | The same for the whole site | 100000 |
 | `LIMIT_IMPORTED_BOOKINGS` | Bookings one owner brings over from old calendars | 5000 |
 | `LIMIT_IMPORTS_PER_DAY` | Old calendars one owner brings over in a day | 10 |
+| `LIMIT_REQUESTS_PER_HOUR` | Requests one account sends in an hour | 30 |
+| `LIMIT_BLOCK_FIRST_SECONDS` | How long the first block is, in seconds; `none` for no blocks | 30 |
+| `LIMIT_BLOCK_LONGEST_HOURS` | The longest block that comes by itself, in hours, up to 8760 | 168 |
+| `LIMIT_BLOCK_QUIET_HOURS` | Hours without a block after which the next one is short again, up to 8760 | 168 |
+| `LIMIT_BLOCK_ADDRESS_HOURS` | Both of these for an internet address, up to 24 | 1 |
 
 `LIMIT_RECORDS` is about memory. Once a day the site reads all of them to delete the old ones: with 300,000 that takes about 1 GB and a second on a fast computer, in which nobody gets an answer. Imports fill at most half of it.
 
 A calendar with other lengths than the usual ones cannot be found from other sites, and does not show under a name at delt.at.
+
+### Blocks
+
+Whoever goes past the holds or the requests for an hour is blocked for 30 seconds. Each time it happens again, the block is twice as long: a minute, two, four, up to a week. Asking again during a block does not make it longer. A blocked person cannot hold, book, ask for a time or set up a calendar. They still see and cancel what they booked, and they read until when it lasts.
+
+People without an account are blocked by their internet address, for an hour at most, because an office can share one. That needs `TRUST_PROXY=1`, which the setup sets when your site has an address of its own. The address is deleted within about ten minutes once an hour has passed since the block ended. Your notice about privacy should say so.
+
+You can also block an account yourself:
+
+```bash
+docker compose exec site bun run scripts/blocks.ts                       # who is blocked now
+docker compose exec site bun run scripts/blocks.ts who ada@example.org   # the accounts that used this email
+docker compose exec site bun run scripts/blocks.ts block ACCOUNT --days 7
+docker compose exec site bun run scripts/blocks.ts unblock ACCOUNT
+```
+
+Leave out `--days` to block until you lift it. Put the account in quotes, because it has a `#` in it.
 
 ## Backups
 

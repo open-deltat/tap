@@ -109,6 +109,8 @@ export interface BookingDetailsStore {
   accountRows(account: string): BookingDetails[];
   /** How many rows these calendars and tables have, at this very moment. */
   countOn(calendarIds: readonly string[]): number;
+  /** The accounts that booked with this email, for whoever runs the site (demo/scripts/blocks.ts). */
+  accountsWith(email: string): string[];
   /** Do `work` while no other process writes, so that what it counted still holds when it writes. */
   alone<T>(work: () => T): T;
   /**
@@ -358,6 +360,7 @@ export function openBookingDetailsStore(
     },
     accountRows,
     countOn: (calendarIds) => rows.countWhere("calendarId", calendarIds),
+    accountsWith: (email) => rows.all().flatMap((d) => (d.email !== null && sameEmail(d.email, email) ? (d.account ?? []) : [])),
     passOn({ calendarIds, from, to, isTheirs }) {
       const entered = rows.where("calendarId", calendarIds).filter((d) => d.account === from && !isTheirs(d.bookingId));
       rows.change(entered.map((d) => [d.bookingId, { ...d, account: to }]));

@@ -4,13 +4,13 @@ import * as service from "./bookable-service";
 import type { Outcome } from "./bookable-service";
 import { CEILINGS, type CancelRule, type Filled } from "./booking-rules";
 import { aboutCalendars, type GuestNotes, type MailReach } from "./guest-mail";
-import type { HoldBudget, HoldCaller } from "./hold-budget";
+import { TOO_MANY_HOLDS, type HoldBudget, type HoldCaller } from "./hold-budget";
 
 // What a guest does on a booking page, with who they are already known: hold, and book at the price they
 // saw. The page of this site asks here (actions/public-booking.ts), and so does a guest who comes through
 // this server's name at delt.at (guest-desk.ts), so the same limits hold for both.
 
-export type GuestDeps = service.LimitedHoldDeps & { readonly mail: GuestNotes };
+export type GuestDeps = service.LimitedHoldDeps & { readonly mail: GuestNotes; readonly budget: HoldBudget };
 
 export const PickedIds = z.array(z.string()).min(1, "Pick one.").max(CEILINGS.together, `At most ${CEILINGS.together} can be booked together.`);
 
@@ -19,7 +19,7 @@ export const PickedIds = z.array(z.string()).min(1, "Pick one.").max(CEILINGS.to
  * who a confirmation can still go to, so that the form can say before booking when none will come.
  */
 export async function holdPicked(
-  deps: GuestDeps & { readonly budget: HoldBudget; /** Whether signing in is possible here, so that asking for it leads somewhere. */ readonly canSignIn: boolean },
+  deps: GuestDeps & { /** Whether signing in is possible here, so that asking for it leads somewhere. */ readonly canSignIn: boolean },
   guest: HoldCaller,
   ids: readonly string[],
   start: number,
@@ -29,10 +29,12 @@ export async function holdPicked(
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
   if (ids.some((id) => service.holdNeedsSignIn(deps.registry.get(id), account !== null))) return service.SIGN_IN_REQUIRED;
+  const blocked = deps.budget.blocked(guest);
+  if (blocked !== null) return { ok: false, error: blocked };
   const counted = !service.ownsAll(deps.registry, ids, account);
   const verdict = counted ? deps.budget.ask(guest, ids.length) : "allowed";
   if (verdict === "sign-in" && deps.canSignIn) return service.SIGN_IN_REQUIRED;
-  if (verdict !== "allowed") return { ok: false, error: "Too many holds just now. Try again later." };
+  if (verdict !== "allowed") return { ok: false, error: deps.budget.blocked(guest) ?? TOO_MANY_HOLDS };
   const held = await service.holdTogether(deps, ids, start, end, account);
   if (!held.ok) {
     if (counted) deps.budget.refused(guest, ids.length);
@@ -53,11 +55,13 @@ export interface ToBook {
 }
 
 /** Book what is held at the price the visitor saw, or say what it costs now, with nothing booked, when that is more. */
-export async function bookPicked(deps: GuestDeps, account: string | null, id: string, { holdId, filled, seen }: ToBook): Promise<Outcome<Settled>> {
+export async function bookPicked(deps: GuestDeps, guest: HoldCaller, id: string, { holdId, filled, seen }: ToBook): Promise<Outcome<Settled>> {
+  const blocked = deps.budget.blocked(guest);
+  if (blocked !== null) return { ok: false, error: blocked };
   const agreed = Price.safeParse(seen);
   if (!agreed.success) return { ok: false, error: "Load this page again to see the price." };
   const price = priceToAsk(deps, holdId, agreed.data);
   if (price) return { ok: true, value: { kind: "costs_more", price } };
-  const booked = await service.commitHold(deps, id, holdId, filled.name, filled.email ?? null, account, filled.answers);
+  const booked = await service.commitHold(deps, id, holdId, filled.name, filled.email ?? null, guest.account, filled.answers);
   return booked.ok ? { ok: true, value: { kind: "booked", ...booked.value } } : booked;
 }

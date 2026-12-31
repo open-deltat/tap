@@ -38,6 +38,8 @@ These keep room for everybody, and no owner can change them. They are the number
 
 A calendar counts what is booked and what was: a booking leaves the count about a week after it is over, or within a day or so of being cancelled.
 
+Whoever holds more than 20 times or sends more than 30 requests in an hour is blocked for 30 seconds, then for a minute, and each time for twice as long, up to a week. During a block they can still see and cancel what they booked.
+
 You are not bound by your own rules. On your calendar you can book a full day, a time that starts in five minutes, or leave a required question open. Only how far your hours are written ahead counts for you too.
 
 Rules that leave nobody a time to book are refused, for example 14 days of notice when people see 7 days ahead, a weekend on a calendar that opens Monday to Friday, or dates that are over. This is worked out from your opening hours. If it happens later, because the dates run out or you change the hours, the dashboard says so, and so does your assistant. Days you close for once are not looked at.
