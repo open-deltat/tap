@@ -32,9 +32,8 @@ function enabledSet(): Set<string> | null {
   return new Set(raw.split(",").map((s) => s.trim()).filter(Boolean));
 }
 
-export function isExampleEnabled(id: string): boolean {
-  const s = enabledSet();
-  return s ? s.has(id) : true;
+export function isExampleEnabled(id: string): id is ExampleId {
+  return enabledExampleIds().some((enabled) => enabled === id);
 }
 
 export function enabledExampleIds(): ExampleId[] {

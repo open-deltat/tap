@@ -1,8 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Stage } from "../../components/stage";
 import { ACCENT_CTA } from "../../lib/accent";
@@ -10,28 +9,27 @@ import { WeekHoursEditor } from "../../components/week-hours-editor";
 import { cn } from "@open-deltat/shared/utils";
 import { LabeledTimeline, type TimelineRow, type TimelineBox } from "../../components/labeled-timeline";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
-import type { Resource, Booking, AvailabilitySlot } from "../../lib/schemas";
+import type { Booking, AvailabilitySlot } from "../../lib/schemas";
 import { formatTime } from "@open-deltat/shared/time";
 import { formatError } from "../../lib/format-error";
+import { within } from "../../lib/today";
 
 import {
-  DEFAULT_WEEK,
   DOW_LABEL,
   rulesToWeek,
   shortHour,
   weekProblem,
   type WeekHours,
 } from "./schedule";
-import { ensureBuilderCalendar, saveBuilderWeek } from "./seed";
-import { getRulesForResource } from "../../actions/rules";
-import { getResources } from "../../actions/resources";
-import { getAvailability } from "../../actions/availability";
-import { getMultiResourceBookings, batchBookSlots } from "../../actions/bookings";
+import { readDays, type BuilderView } from "./read";
+import { saveBuilderWeek } from "./seed";
+import { BUFFER_MINUTES, DAYS_SHOWN, NAME } from "./structure";
+import { batchBookSlots } from "../../actions/bookings";
+import { Connected, type FirstView } from "../../components/connected";
+import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
 
 const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
-const STRIP_DAYS = 7;
 
 interface DayResult {
   dow: number;
@@ -44,72 +42,46 @@ interface DayResult {
 // Re-exported so app code can name the weekly-hours shape without reaching into an internal path.
 export type { WeekHours, TimeRange } from "./schedule";
 
-export default function BuilderExample() {
-  const [resourceId, setResourceId] = useState<string | null>(null);
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [week, setWeek] = useState<WeekHours>(DEFAULT_WEEK);
-  const [strip, setStrip] = useState<DayResult[]>([]);
-  const [ruleCount, setRuleCount] = useState<number | null>(null);
-  const [loading, setLoading] = useState(true);
+/** The next days, each with what is open and what is booked on it. */
+function stripOf({ free, booked }: BuilderView): DayResult[] {
+  // True local midnights per day (not fixed 24h steps) so the strip stays correct across a DST
+  // change, since the rules themselves are built from local wall-clock times.
+  const midnightAt = (i: number) => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + i);
+    return d.getTime();
+  };
+  const open = within(free, { start: midnightAt(0), end: midnightAt(DAYS_SHOWN) });
+  return Array.from({ length: DAYS_SHOWN }, (_, i) => {
+    const dayMidnight = midnightAt(i);
+    const dayEnd = midnightAt(i + 1);
+    return {
+      dow: new Date(dayMidnight).getDay(),
+      dayMidnight,
+      free: open.filter((s) => s.start < dayEnd && s.end > dayMidnight),
+      booked: booked.filter((b) => b.start < dayEnd && b.end > dayMidnight),
+    };
+  });
+}
+
+export default function BuilderExample({ first }: { first: FirstView<BuilderView> }) {
+  return <Connected first={first}>{(view) => <Builder first={view} />}</Connected>;
+}
+
+function Builder({ first }: { first: BuilderView }) {
+  const [view, refresh] = useView(first, (now) => readDays(now.id));
+  const resourceId = view.id;
+  const strip = useMemo(() => stripOf(view), [view]);
+  const ruleCount = view.rules.filter((r) => !r.blocking).length;
+  // The saved schedule, so the editor mirrors what deltat actually stores.
+  const [week, setWeek] = useState<WeekHours>(() => rulesToWeek(first.rules));
   const [saving, startSaving] = useTransition();
   const [result, setResult] = useState<BookingResult | null>(null);
 
-  const loadStrip = useCallback(async (id: string) => {
-    // True local midnights per day (not fixed 24h steps) so the strip stays correct across a DST
-    // change, since the rules themselves are built from local wall-clock times.
-    const midnightAt = (i: number) => {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() + i);
-      return d.getTime();
-    };
-    const ds = midnightAt(0);
-    const de = midnightAt(STRIP_DAYS);
-
-    const [free, bookMap, rules] = await Promise.all([
-      getAvailability(id, ds, de),
-      getMultiResourceBookings([id]),
-      getRulesForResource(id),
-    ]);
-    const booked = ((bookMap[id] ?? []) as Booking[]).filter((b) => b.start < de && b.end > ds);
-
-    const days: DayResult[] = [];
-    for (let i = 0; i < STRIP_DAYS; i++) {
-      const dayMidnight = midnightAt(i);
-      const dayEnd = midnightAt(i + 1);
-      days.push({
-        dow: new Date(dayMidnight).getDay(),
-        dayMidnight,
-        free: free.filter((s) => s.start < dayEnd && s.end > dayMidnight),
-        booked: booked.filter((b) => b.start < dayEnd && b.end > dayMidnight),
-      });
-    }
-    setStrip(days);
-    setRuleCount(rules.filter((r) => !r.blocking).length);
-  }, []);
-
-  useEffect(() => {
-    (async () => {
-      try {
-        const id = await ensureBuilderCalendar();
-        setResourceId(id);
-        setResources(await getResources());
-        // Load the saved schedule into the editor so it mirrors what deltat actually stores.
-        const rules = await getRulesForResource(id);
-        setWeek(rulesToWeek(rules));
-        await loadStrip(id);
-      } catch {
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [loadStrip]);
-
-  useWebSocket(resourceId ? { type: "subscribe", resourceId, onChange: () => resourceId && loadStrip(resourceId) } : null);
+  useWebSocket({ type: "subscribe", resourceId, onChange: () => void refresh() });
 
   function save() {
-    if (!resourceId) return;
     const problem = weekProblem(week);
     if (problem !== null) {
       toast.error(problem);
@@ -119,7 +91,7 @@ export default function BuilderExample() {
       try {
         const n = await saveBuilderWeek(week);
         toast.success(`Saved ${n} rules for the next 4 weeks`);
-        await loadStrip(resourceId);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
@@ -127,7 +99,6 @@ export default function BuilderExample() {
   }
 
   function bookFirstOpenHour() {
-    if (!resourceId) return;
     const day = strip.find((d) => d.free.length > 0);
     if (!day) {
       toast.error("No open time to book. Set some hours and save first.");
@@ -143,24 +114,13 @@ export default function BuilderExample() {
           title: "Booked",
           subtitle: `${formatTime(start)} to ${formatTime(end)}`,
           bookings: created,
-          resources: resources.filter((r) => r.id === resourceId),
+          resources: [{ id: resourceId, name: NAME, capacity: 1, bufferMinutes: BUFFER_MINUTES }],
         });
-        await loadStrip(resourceId);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
     });
-  }
-
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
   }
 
   const stripRows: TimelineRow[] = strip.map((d) => {
@@ -200,7 +160,7 @@ export default function BuilderExample() {
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium text-dt-ink">Weekly availability</div>
         <div className="text-xs tabular-nums text-dt-ink-3">
-          {ruleCount != null ? `${ruleCount} time blocks in Δt` : "…"} · for the next 4 weeks
+          {ruleCount} time blocks in Δt · for the next 4 weeks
         </div>
       </div>
       <Button

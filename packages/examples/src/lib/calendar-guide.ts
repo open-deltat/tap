@@ -257,17 +257,19 @@ const GUIDES: Record<ExampleId, () => ExampleGuide> = {
   stadium: () => ({
     example: "stadium",
     title: "Stadium tickets",
-    what: `${stadium.NAME}: about ${stadium.TIERS.reduce((n, t) => n + t.sections * t.capacity, 0).toLocaleString("en-US")} places in tiers of sections.`,
+    what: `${stadium.NAME}: ${stadium.TIERS.reduce((n, t) => n + t.places, 0).toLocaleString("en-US")} places in tiers of blocks.`,
     organised: [
-      "The stadium is the top calendar; each tier is a calendar under it, and each section a calendar under its tier.",
+      "The stadium is the top calendar; each tier is a calendar under it, and each block a calendar under its tier.",
       ...stadium.TIERS.map((t) =>
-        t.assigned ? `${t.name}: ${t.sections} boxes, each reserved outright (capacity 1).` : `${t.name}: ${t.sections} sections of ${t.capacity} places each (capacity ${t.capacity}).`
+        t.assigned
+          ? `${t.name}: ${t.sections} boxes, each reserved outright (capacity 1).`
+          : `${t.name}: ${t.sections} blocks with ${t.places.toLocaleString("en-US")} seats between them; a block's capacity is its number of seats.`
       ),
     ],
     settings: `Events of ${stadium.EVENT_DUR} minutes, twice a day.`,
     mcp_can_build: "no",
     steps: [],
-    cannot_yet: `The MCP cannot build this shape yet: it needs sections under tiers (sub-calendars), more than ${MAX_CALENDARS_PER_OWNER} calendars, capacities above ${MAX_CAPACITY}, and ${stadium.EVENT_DUR}-minute bookings.`,
+    cannot_yet: `The MCP cannot build this shape yet: it needs blocks under tiers (sub-calendars), more than ${MAX_CALENDARS_PER_OWNER} calendars, capacities above ${MAX_CAPACITY}, and ${stadium.EVENT_DUR}-minute bookings.`,
   }),
   airline: () =>
     longShowGuide(

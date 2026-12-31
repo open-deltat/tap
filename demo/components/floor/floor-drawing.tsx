@@ -1,6 +1,7 @@
 import { useId, type KeyboardEvent, type ReactNode, type SVGProps } from "react";
 import type { FloorBox, FloorItem, FloorMark, FloorPlan } from "@open-deltat/examples/lib/floor-plan";
 import { cn } from "@/lib/utils";
+import { CHAIR_DEEP, chairsOf } from "./seats";
 
 // How a floor plan looks: for people booking, for the owner's evening, and in the editor. One grid
 // unit is one SVG unit, so a position on the plan is a position in the drawing.
@@ -40,25 +41,29 @@ interface SurfaceProps extends SVGProps<SVGSVGElement> {
   /** What is in it, which the drawing then fits. The editor leaves it out: a drawing that changed its size while a table is dragged would slip from under the pointer. */
   drawn?: Pick<FloorPlan, "items" | "marks">;
   label: string;
+  /** Laid over the drawing, and scrolls with it. */
+  over?: ReactNode;
   children: ReactNode;
 }
 
-export function FloorSurface({ room, drawn, label, children, className, ...svg }: SurfaceProps) {
+export function FloorSurface({ room, drawn, label, over, children, className, ...svg }: SurfaceProps) {
   const view = drawn ? used([...drawn.items, ...drawn.marks]) : { x: 0, y: 0, ...room };
   const apart = drawn ? closest(drawn.items) : 2;
   return (
     // A little padding, so the focus ring of a table at the wall is not cut off.
     <div className="dt-scroll-hint overflow-x-auto p-1">
-      <svg
-        viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
-        role="group"
-        aria-label={label}
-        style={{ minWidth: (view.width * CLOSEST_PX) / apart, maxWidth: view.width * LARGEST_UNIT_PX }}
-        className={cn("mx-auto block w-full select-none", className)}
-        {...svg}
-      >
-        {children}
-      </svg>
+      <div className="relative mx-auto" style={{ minWidth: (view.width * CLOSEST_PX) / apart, maxWidth: view.width * LARGEST_UNIT_PX }}>
+        <svg
+          viewBox={`${view.x} ${view.y} ${view.width} ${view.height}`}
+          role="group"
+          aria-label={label}
+          className={cn("block w-full select-none", className)}
+          {...svg}
+        >
+          {children}
+        </svg>
+        {over}
+      </div>
     </div>
   );
 }
@@ -73,29 +78,6 @@ const TONES: Record<ItemTone, { shape: string; chair: string; text: string }> = 
   held: { shape: "fill-dt-held-soft stroke-dt-held", chair: "fill-dt-held/50", text: "fill-dt-held-ink" },
   quiet: { shape: "fill-dt-surface stroke-dt-ink-3", chair: "fill-dt-line-strong", text: "fill-dt-ink-2" },
 };
-
-const CHAIR = { deep: 0.4, wide: 0.9 };
-
-/** One chair for each person, drawn inside the item's own ground so that neighbours never touch. */
-function chairsOf({ shape, width, height, people }: Pick<FloorItem, "shape" | "width" | "height" | "people">) {
-  if (Math.min(width, height) < 2 || people < 2) return [];
-  if (shape === "round") {
-    const wide = Math.min(CHAIR.wide, (Math.min(width, height) * Math.PI * 0.7) / people);
-    return Array.from({ length: people }, (_, i) => ({ x: (width - wide) / 2, y: 0, width: wide, height: CHAIR.deep, turn: (360 / people) * i }));
-  }
-  // Along the two long sides, the odd one on the first.
-  const [long, short] = [Math.max(width, height), Math.min(width, height)];
-  return [Math.ceil(people / 2), Math.floor(people / 2)].flatMap((count, side) =>
-    Array.from({ length: count }, (_, i) => {
-      const wide = Math.min(CHAIR.wide, (long / count) * 0.8);
-      const along = ((i + 0.5) * long) / count - wide / 2;
-      const across = side === 0 ? 0 : short - CHAIR.deep;
-      return width >= height
-        ? { x: along, y: across, width: wide, height: CHAIR.deep, turn: 0 }
-        : { x: across, y: along, width: CHAIR.deep, height: wide, turn: 0 };
-    })
-  );
-}
 
 /** How wide a letter is, as a share of the text size. */
 const LETTER = 0.6;
@@ -123,7 +105,7 @@ export function ItemShape({
   const { x, y, width, height, turn, shape, name } = item;
   const look = TONES[tone];
   const chairs = chairsOf(item);
-  const inset = chairs.length > 0 ? CHAIR.deep + 0.08 : 0.06;
+  const inset = chairs.length > 0 ? CHAIR_DEEP + 0.08 : 0.06;
   const inner = { width: width - 2 * inset, height: height - 2 * inset };
   // Written upright whatever the turn, so it has to fit the narrower side once turned.
   const room = turn % 180 === 0 ? inner.width : Math.min(inner.width, inner.height);

@@ -387,24 +387,61 @@ describe.skipIf(!enabled)("many at once", () => {
     }
   });
 
-  test("a calendar that is held or booked gets its first plan only once it is free", async () => {
-    const { dt, booking, create, hold, draw, planOf, under, firstHour } = site();
+  test("a booking from before the first plan stays, and nothing on the plan is offered at its time", async () => {
+    const { dt, mine, booking, create, hold, draw, tableOf, readDay, under, firstHour, disagreements } = site();
     const { id } = await create();
     const time = await firstHour(id);
 
     const held = must(await hold(id, time, ANNA));
-    expect(refusal(await draw(id, tables("A")))).toContain("Someone is booking Place right now");
-    const { bookingId } = must(await commitHold(booking, id, held.holdId, "Anna", null, ANNA));
-    expect(refusal(await draw(id, tables("A")))).toContain("Place has bookings that are still to come");
+    expect(refusal(await draw(id, tables("A", "B")))).toContain("Someone is booking Place right now");
     expect(await under(id)).toEqual([]);
+    const { bookingId } = must(await commitHold(booking, id, held.holdId, "Anna", null, ANNA));
 
-    await dt.bookings.cancel(bookingId);
-    must(await draw(id, tables("A")));
-    expect(planOf(id).items).toHaveLength(1);
+    must(await draw(id, tables("A", "B")));
+    expect(must(await getOwnedCalendar(mine, { id, owner: OWNER })).bookings.map((b) => [b.id, b.resourceId, b.who?.name])).toEqual([[bookingId, id, "Anna"]]);
+    expect((await readDay(id)).map((t) => t.start)).toEqual([1, 2, 3].map((hours) => time.start + hours * HOUR));
+    expect(await disagreements(id)).toEqual([]);
+    expect((await hold(tableOf(id, "A"), time)).ok).toBe(false);
     expect(refusal(await hold(id, time))).toBe(PICK_FROM_PLAN);
+
+    must(await cancelOwnedBooking(mine, { id, owner: OWNER, bookingId }));
+    expect(await dt.bookings.get(id)).toEqual([]);
+    must(await hold(tableOf(id, "A"), time));
   });
 
-  test("a first plan drawn while people book the calendar itself: never both", async () => {
+  test("a class of twelve gets a plan and gives it back: twelve again, and its bookings with it", async () => {
+    const s = site();
+    const { id } = await s.create({ capacity: 12 });
+    const time = await s.firstHour(id);
+    for (const _ of [1, 2, 3]) must(await s.book(id, time));
+
+    must(await s.draw(id, tables("A", "B")));
+    expect(s.planOf(id).placesBefore).toBe(12);
+    expect(await s.readDay(id)).toHaveLength(3);
+    // Kept when the plan is saved again.
+    must(await s.draw(id, tables("A", "B", "C")));
+    expect(s.planOf(id).placesBefore).toBe(12);
+
+    must(await s.draw(id, null));
+    expect(await s.dt.resources.find(id)).toMatchObject({ capacity: 12 });
+    expect(await s.dt.bookings.get(id)).toHaveLength(3);
+    const more = await Promise.all(Array.from({ length: 10 }, () => s.book(id, time)));
+    expect(more.filter((b) => b.ok)).toHaveLength(9);
+  });
+
+  test("a plan that is refused halfway leaves the calendar with all its places", async () => {
+    const s = site();
+    const { id } = await s.create({ capacity: 12 });
+    // Room for one of the two, and the other one is saved right before this calendar is changed.
+    for (const _ of [1, 2, 3]) await s.place(seats(300));
+    const other = await s.create();
+    const interrupted = atStep(s.dt, 4, async () => must(await s.draw(other.id, seats(60))));
+    expect(refusal(await s.over(interrupted.dt).draw(id, seats(60)))).toContain(`One account can have ${MAX_ITEMS_PER_OWNER}`);
+    expect(await s.dt.resources.find(id)).toMatchObject({ capacity: 12 });
+    expect(await s.under(id)).toEqual([]);
+  });
+
+  test("a first plan drawn while people book the calendar itself: whoever got a time has it alone", async () => {
     const s = site();
     const ends = await waves(async (i, apart) => {
       const owner = person();
@@ -412,11 +449,16 @@ describe.skipIf(!enabled)("many at once", () => {
       const time = await s.firstHour(id);
       const later = Bun.sleep(i * apart);
       const draw = () => s.draw(id, tables("A"), owner);
-      await Promise.all(i % 2 ? [s.book(id, time), later.then(draw)] : [later.then(() => s.book(id, time)), draw()]);
-      return { drawn: s.registry.get(id)?.floor != null, booked: (await s.dt.bookings.get(id)).length > 0 };
+      const [booked] = await Promise.all(i % 2 ? [s.book(id, time), later.then(draw)] : [later.then(() => s.book(id, time)), draw()]);
+      const drawn = s.registry.get(id)?.floor != null;
+      const table = drawn ? (await s.book(s.tableOf(id, "A"), time)).ok : null;
+      return { drawn, table, booked: booked.ok, kept: (await s.dt.bookings.get(id)).length };
     });
-    expect(ends.filter((e) => e.drawn && e.booked)).toEqual([]);
-    expect(new Set(ends.map((e) => e.drawn))).toEqual(new Set([true, false]));
+    for (const { drawn, table, booked, kept } of ends) {
+      expect(kept).toBe(booked ? 1 : 0);
+      if (drawn) expect(table).toBe(!booked);
+    }
+    expect(ends.some((e) => e.drawn)).toBe(true);
   }, 20_000);
 
   test("a booking pass used while the first plan is drawn does not take the whole place off sale", async () => {
@@ -500,7 +542,7 @@ describe.skipIf(!enabled)("one after the other, at every step", () => {
     "removes A": { before: tables("A", "B"), calls: 6, act: (s: Services, r: Room) => s.draw(r.id, tables("B"), r.owner) },
     "replaces A": { before: tables("A", "B"), calls: 6, act: (s: Services, r: Room) => s.draw(r.id, tables("B", "New"), r.owner) },
     "removes the plan": { before: tables("A", "B"), calls: 7, act: (s: Services, r: Room) => s.draw(r.id, null, r.owner) },
-    "draws the first plan": { before: null, calls: 5, act: (s: Services, r: Room) => s.draw(r.id, tables("A", "B"), r.owner) },
+    "draws the first plan": { before: null, calls: 4, act: (s: Services, r: Room) => s.draw(r.id, tables("A", "B"), r.owner) },
     "deletes the calendar": { before: tables("A", "B"), calls: 7, act: (s: Services, r: Room) => s.calendars.delete(r.owner, r.id) },
     "deletes a calendar without a plan": { before: null, calls: 5, act: (s: Services, r: Room) => s.calendars.delete(r.owner, r.id) },
   } as const;
@@ -555,7 +597,7 @@ describe.skipIf(!enabled)("one after the other, at every step", () => {
     const wrong = [
       ...(under.join() === s.planned(id).join() ? [] : [`deltat has ${under.length} tables, the plan ${s.planned(id).length}`]),
       ...(lost.length ? ["a confirmed booking is gone"] : []),
-      ...(s.registry.get(id)?.floor && onCalendar.length ? ["the calendar itself is booked, under its plan"] : []),
+      ...(s.registry.get(id)?.floor && onCalendar.length && (await s.readDay(id)).some((t) => t.start === time.start) ? ["the calendar itself is booked, and its tables are offered at the same time"] : []),
       ...(s.registry.get(id)?.floor && held_.length ? ["the calendar itself is held, under its plan"] : []),
       ...(!s.registry.get(id) && (await s.dt.resources.find(id)) ? ["the calendar is gone here but not in deltat"] : []),
     ];
@@ -1126,7 +1168,7 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
   });
 
   test("without its plan the calendar itself is booked again, and the tables are gone", async () => {
-    const { id, table, time, bookingId, draw, booking, dt, hold, book, under, registry } = await setup();
+    const { id, table, time, bookingId, draw, booking, dt, hold, book, readDay, under, registry } = await setup();
     const a = table("A");
     must(await cancelOwnedBooking(booking, { id, owner: OWNER, bookingId }));
     must(await draw(null));
@@ -1136,7 +1178,10 @@ describe.skipIf(!enabled)("changing a plan that is in use", () => {
     expect((await hold(a, time)).ok).toBe(false);
     must(await book(id, time));
     expect(await dt.bookings.get(id)).toHaveLength(1);
-    expect(refusal(await draw(tables("A")))).toContain("has bookings that are still to come");
+    // Drawn again, that booking stays and keeps its time.
+    must(await draw(tables("A")));
+    expect(await dt.bookings.get(id)).toHaveLength(1);
+    expect((await readDay(id)).some((t) => t.start === time.start)).toBe(false);
   });
 
   test("turnover: more is refused while there are bookings, less works, and every table has the same", async () => {

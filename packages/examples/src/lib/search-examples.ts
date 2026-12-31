@@ -112,7 +112,7 @@ export type SearchExampleId = keyof typeof EXAMPLES;
 const IDS = Object.keys(EXAMPLES) as SearchExampleId[];
 
 export interface ExampleTime extends Slot {
-  /** The room or screen it is in, which its page needs to open there (asked-time.ts). */
+  /** The room or screen it is in, which its page needs to open there (asked.ts). */
   readonly on: string;
 }
 

@@ -17,7 +17,11 @@ import {
   type CalendarState,
   type Feature,
 } from "../../components/ui/kibo-ui/calendar";
-import { getPublicSchedule, getScheduleWindow, bookGymClass, type PublicClass } from "./actions";
+import { Connected, type FirstView } from "../../components/connected";
+import { useAddress, useAsked } from "../../hooks/use-address";
+import { useView } from "../../hooks/use-view";
+import { getPublicSchedule, bookGymClass } from "./actions";
+import type { GymView, PublicClass } from "./read";
 
 // CSS variables rather than hex so the dots follow the light/dark theme: free, nearly full, full.
 const OPEN = "var(--dt-accent)";
@@ -30,36 +34,27 @@ function colorFor(c: PublicClass): string {
   return OPEN;
 }
 
-export default function GymExample() {
-  const [range, setRange] = useState<{ start: number; end: number } | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    getScheduleWindow()
-      .then(setRange)
-      .catch(() => {
-        setFailed(true);
-        toast.error("Failed to connect to Δt. Is it running?");
-      });
-  }, []);
-
+export default function GymExample({ first }: { first: FirstView<GymView> }) {
   return (
-    <Stage primitive={{ label: "Weekly classes, embeddable and bookable", specId: "EDGE-03" }} title="FitFlow Studio">
-      <CalendarProvider startDay={1} className="w-full">
-        <GymCalendar range={range} failed={failed} />
-      </CalendarProvider>
-    </Stage>
+    <Connected first={first}>
+      {(view) => (
+        <Stage primitive={{ label: "Weekly classes, embeddable and bookable", specId: "EDGE-03" }} title="FitFlow Studio">
+          <CalendarProvider startDay={1} className="w-full">
+            <GymCalendar first={view} />
+          </CalendarProvider>
+        </Stage>
+      )}
+    </Connected>
   );
 }
 
-function GymCalendar({ range, failed }: { range: { start: number; end: number } | null; failed: boolean }) {
+function GymCalendar({ first }: { first: GymView }) {
   const [month, setMonth] = useCalendarMonth();
   const [year, setYear] = useCalendarYear();
-  const ready = range !== null;
 
-  const [classes, setClasses] = useState<PublicClass[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const asked = useAsked();
+  /** Some moment in the day that was picked. */
+  const [picked, setPicked] = useState(asked.at);
   const [bookingId, setBookingId] = useState<string | null>(null);
 
   const { windowStart, windowEnd } = useMemo(
@@ -70,60 +65,45 @@ function GymCalendar({ range, failed }: { range: { start: number; end: number } 
     [year, month]
   );
 
+  const [{ schedule }, refresh] = useView(first, async (now) => ({
+    ...now,
+    schedule: await getPublicSchedule(windowStart, windowEnd),
+  }));
+  const loading = schedule.start > windowStart || schedule.end < windowEnd;
+  useEffect(() => {
+    if (loading) void refresh();
+  }, [loading, windowStart, refresh]);
+  const classes = useMemo(
+    () => (loading ? [] : schedule.classes.filter((c) => c.start < windowEnd && c.end > windowStart)),
+    [loading, schedule, windowStart, windowEnd]
+  );
+
   // Clamp navigation to the months the seed actually covers, so the pager can never land on an empty
   // grid (the seeded window is fixed; "today" floats).
+  const { coverage } = first;
   const nav = useMemo(() => {
-    if (range) {
-      const s = new Date(range.start);
-      const e = new Date(range.end - 1);
-      return {
-        min: new Date(s.getFullYear(), s.getMonth(), 1),
-        max: new Date(e.getFullYear(), e.getMonth(), 1),
-      };
-    }
-    const now = new Date();
+    const s = new Date(coverage.start);
+    const e = new Date(coverage.end - 1);
     return {
-      min: new Date(now.getFullYear(), now.getMonth(), 1),
-      max: new Date(now.getFullYear(), now.getMonth() + 1, 1),
+      min: new Date(s.getFullYear(), s.getMonth(), 1),
+      max: new Date(e.getFullYear(), e.getMonth(), 1),
     };
-  }, [range]);
+  }, [coverage]);
 
-  // On load, snap the displayed month into the seeded range. Today may sit outside it on a
-  // long-lived deployment, and this also clears any stale month left in the shared calendar state.
+  // On load, show the month a link asks for, else this one, snapped into the seeded range: today may
+  // sit outside it on a long-lived deployment. The month is in shared calendar state, so it can
+  // also be a stale one.
   useEffect(() => {
-    if (!range) return;
-    const cur = new Date(year, month, 1).getTime();
-    if (cur < nav.min.getTime()) {
-      setYear(nav.min.getFullYear());
-      setMonth(nav.min.getMonth() as CalendarState["month"]);
-    } else if (cur > nav.max.getTime()) {
-      setYear(nav.max.getFullYear());
-      setMonth(nav.max.getMonth() as CalendarState["month"]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range]);
+    const shown = new Date(Math.min(Math.max(asked.at ?? Date.now(), nav.min.getTime()), nav.max.getTime()));
+    setYear(shown.getFullYear());
+    setMonth(shown.getMonth() as CalendarState["month"]);
+  }, [asked, nav, setYear, setMonth]);
 
-  // Navigating months clears last month's classes (so the detail panel never shows them under a new
-  // month's heading) and re-defaults the selection to today when it's in view.
-  useEffect(() => {
-    setClasses([]);
-    const today = new Date();
-    const onThisMonth = today.getFullYear() === year && today.getMonth() === month;
-    setSelectedDay(onThisMonth ? today.getDate() : null);
-  }, [year, month]);
-
-  useEffect(() => {
-    if (!ready) return;
-    let cancelled = false;
-    setLoading(true);
-    getPublicSchedule(windowStart, windowEnd)
-      .then((rows) => !cancelled && setClasses(rows))
-      .catch(() => !cancelled && toast.error("Failed to load schedule"))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [ready, windowStart, windowEnd]);
+  // Without a pick in the month in view it is today, if that is in it.
+  const inView = (at: number) => at >= windowStart && at < windowEnd;
+  const shownDay = [picked, Date.now()].find((at) => at !== null && inView(at)) ?? null;
+  const selectedDay = shownDay === null ? null : new Date(shownDay).getDate();
+  useAddress({ at: picked !== null && inView(picked) ? picked : null });
 
   const features: Feature[] = useMemo(
     () =>
@@ -155,10 +135,6 @@ function GymCalendar({ range, failed }: { range: { start: number; end: number } 
         })
       : null;
 
-  async function refresh() {
-    setClasses(await getPublicSchedule(windowStart, windowEnd));
-  }
-
   async function book(ruleId: string) {
     setBookingId(ruleId);
     try {
@@ -171,14 +147,6 @@ function GymCalendar({ range, failed }: { range: { start: number; end: number } 
       await refresh();
       setBookingId(null);
     }
-  }
-
-  if (failed) {
-    return (
-      <div className="flex min-h-[20rem] items-center justify-center text-sm text-dt-ink-3">
-        Couldn&apos;t reach the schedule.
-      </div>
-    );
   }
 
   return (
@@ -201,7 +169,8 @@ function GymCalendar({ range, failed }: { range: { start: number; end: number } 
           <CalendarBody
             features={features}
             max={3}
-            onSelectDay={(date) => setSelectedDay(date.getDate())}
+            // Its noon, which is the same day in most time zones.
+            onSelectDay={(date) => setPicked(new Date(date).setHours(12, 0, 0, 0))}
           >
             {({ feature }) => {
               const c = byId.get(feature.id);

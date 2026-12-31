@@ -4,37 +4,39 @@ import { useCallback, useEffect, useState } from "react";
 import { RotateCcw, Clock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatTime } from "@/lib/time";
-import { getMyBookings, clearMyBookings } from "@/app/actions/session";
+import { useNow } from "@/lib/use-now";
+import { onMyBookingsChanged } from "@open-deltat/examples/lib/my-bookings-changed";
+import { getMyBookings, clearMyBookings, type MyBookings } from "@/app/actions/session";
 
-interface MyBooking {
-  booking: { id: string; resourceId: string; start: number; end: number; label: string | null };
-  expiresAt: number;
-}
+const untilWhen = ({ bookings }: MyBookings) =>
+  bookings.map(({ leftMs, ...booking }) => ({ booking, expiresAt: Date.now() + leftMs }));
 
-export function SessionSidebar() {
-  const [bookings, setBookings] = useState<MyBooking[]>([]);
-  const [ttlMs, setTtlMs] = useState(30_000);
-  const [now, setNow] = useState(() => Date.now());
+export function SessionSidebar({ first }: { first: MyBookings }) {
+  const { ttlMs } = first;
+  const [mine, setMine] = useState(() => untilWhen(first));
+  const now = useNow();
   const [clearing, setClearing] = useState(false);
+
+  // They clear on their own when their time is up, here as on the server, so there is nothing to ask.
+  const bookings = now === null ? [] : mine.filter((b) => b.expiresAt > now);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await getMyBookings();
-      setBookings(res.bookings);
-      setTtlMs(res.ttlMs);
+      setMine(untilWhen(await getMyBookings()));
     } catch {
       /* ignore transient errors */
     }
   }, []);
 
-  // Poll once a second: refreshes the list AND ticks the countdowns.
   useEffect(() => {
-    refresh();
-    const id = setInterval(() => {
-      setNow(Date.now());
-      refresh();
-    }, 1000);
-    return () => clearInterval(id);
+    const again = () => void refresh();
+    const stop = onMyBookingsChanged(again);
+    // Something may have been booked in another tab.
+    window.addEventListener("focus", again);
+    return () => {
+      stop();
+      window.removeEventListener("focus", again);
+    };
   }, [refresh]);
 
   async function reset() {
@@ -48,7 +50,7 @@ export function SessionSidebar() {
   }
 
   const soonest = bookings.reduce((min, b) => Math.min(min, b.expiresAt), Infinity);
-  const headlineSecs = bookings.length > 0 ? Math.max(0, Math.ceil((soonest - now) / 1000)) : null;
+  const headlineSecs = now !== null && bookings.length > 0 ? Math.floor((soonest - now) / 1000) : null;
 
   return (
     <aside className="hidden h-full w-64 shrink-0 flex-col border-r border-dt-line bg-dt-surface text-dt-ink sm:flex">
@@ -75,8 +77,7 @@ export function SessionSidebar() {
         ) : (
           <ul className="space-y-1.5">
             {bookings.map(({ booking, expiresAt }) => {
-              const remaining = Math.max(0, (expiresAt - now) / 1000);
-              const frac = Math.max(0, Math.min(1, remaining / (ttlMs / 1000)));
+              const frac = Math.min(1, (expiresAt - (now ?? 0)) / ttlMs);
               return (
                 <li key={booking.id} className="dt-rise rounded-xl border border-dt-line bg-dt-sunken p-2.5">
                   <div className="truncate text-[13px] font-medium text-dt-ink">

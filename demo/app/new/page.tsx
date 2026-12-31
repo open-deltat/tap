@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { getSessionPrincipal, authEnabled } from "@open-deltat/examples/lib/auth-session";
 import { maySetUpCalendars } from "@open-deltat/examples/lib/accounts-live";
-import { ALLOWED_SLOT_MINUTES } from "@open-deltat/examples/lib/bookable-service";
 import { DEFAULT_DAYS_AHEAD } from "@open-deltat/examples/lib/booking-rules";
 import { calendarZones } from "@open-deltat/examples/lib/my-calendars";
 import { ALLOWED_CURRENCIES } from "@open-deltat/examples/lib/owned-calendar-service";
@@ -40,7 +39,6 @@ export default async function NewCalendarPage() {
             siteHost={new URL(publicBaseUrl ?? SITE.url).host}
             mcpUrl={MCP_URL}
             limits={{
-              slotMinutes: ALLOWED_SLOT_MINUTES,
               nameLength: MAX_BOOKABLE_NAME_LENGTH,
               currencies: ALLOWED_CURRENCIES,
               zones: calendarZones(),

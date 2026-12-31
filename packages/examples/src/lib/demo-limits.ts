@@ -33,6 +33,8 @@ const TOO_MANY = `Book at most ${DEMO_LIMITS.together} at once.`;
 
 export const DemoSlot = z.object({ resourceId: Id, label: Label }).and(Time);
 export const DemoSlots = z.array(DemoSlot).min(1).max(DEMO_LIMITS.together, TOO_MANY);
+/** What is held is what is booked afterwards, so the same rules. */
+export const DemoHold = z.object({ places: z.array(Id).min(1).max(DEMO_LIMITS.together, TOO_MANY) }).and(Time);
 export const DemoSeats = z
   .object({ seatIds: z.array(Id).min(1).max(DEMO_LIMITS.together, TOO_MANY), label: Label, calendar: z.object({ resourceId: Id, label: z.string().max(400) }).optional() })
   .and(Time);

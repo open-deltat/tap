@@ -1,10 +1,13 @@
 // The examples' shared control vocabulary, written once so every booker looks and behaves the same.
-// Colours come from the site's dt-* tokens (demo/app/globals.css): ink is the action and the
-// selection, emerald means free or live, amber means someone else holds it.
+// Colours come from the site's dt-* tokens (demo/app/globals.css): green is the action and means free
+// or live, ink is the selection, amber means someone else holds it.
 
 /** The primary "commit the booking" button: the island's one action. */
 export const ACCENT_CTA =
-  "rounded-full bg-dt-ink text-dt-on-ink shadow-none hover:bg-dt-ink/85 active:scale-[0.97] transition-[transform,background-color,opacity] duration-150 disabled:opacity-40";
+  "rounded-full bg-dt-action text-dt-on-action shadow-none hover:bg-dt-action/90 active:scale-[0.97] transition-[transform,background-color,opacity] duration-150 disabled:opacity-40";
+
+/** The dark band at the top of a page with something live in it (docs/look.md), with its slanted foot. */
+export const BAND = "bg-[#0a2540] bg-[url(/band.webp)] bg-cover bg-center [clip-path:polygon(0_0,100%_0,100%_82%,0_100%)]";
 
 /** A rounded-full selector pill (ribbon chips, duration/party toggles, slot chips). */
 export const PILL_BASE =

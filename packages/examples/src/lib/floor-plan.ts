@@ -24,36 +24,6 @@ export const MAX_FLOOR_ITEMS = 300;
 export const mostTogetherAt = ({ rules, floor }: { readonly rules: Pick<BookingRules, "mostTogether">; readonly floor: { readonly items: readonly unknown[]; readonly kind?: "list" } }): number =>
   rules.mostTogether ?? (floor.kind === "list" ? 1 : Math.min(CEILINGS.together, Math.max(2, Math.floor(floor.items.length / 4))));
 
-type Seats = Pick<FloorItem, "people">;
-
-/**
- * Where a party sits: the smallest table that is large enough, and otherwise the fewest that do together,
- * at `most` (mostTogetherAt). Null when even those are too few. Of equal ones the first given is taken.
- */
-export function tablesFor<T extends Seats>(people: number, free: readonly T[], most: number): readonly T[] | null {
-  const left = free.toSorted((a, b) => a.people - b.people);
-  const group: T[] = [];
-  let missing = people;
-  while (group.length < most) {
-    const enough = left.find((t) => t.people >= missing);
-    if (enough) return [...group, enough];
-    const largest = left.find((t) => t.people === left.at(-1)?.people);
-    if (!largest) return null;
-    left.splice(left.indexOf(largest), 1);
-    group.push(largest);
-    missing -= largest.people;
-  }
-  return null;
-}
-
-/** The most people `tablesFor` finds room for. */
-export const largestParty = (free: readonly Seats[], most: number): number =>
-  free
-    .map((t) => t.people)
-    .sort((a, b) => b - a)
-    .slice(0, most)
-    .reduce((sum, n) => sum + n, 0);
-
 export const MAX_FLOOR_MARKS = 60;
 export const MIN_FLOOR_SIDE = 4;
 export const MAX_FLOOR_SIDE = 200;
@@ -85,7 +55,7 @@ const box = {
 };
 
 const ItemFields = z.strictObject({
-  name: text("table or seat name", MAX_ITEM_NAME_LENGTH),
+  name: text("name", MAX_ITEM_NAME_LENGTH),
   people: whole("People", 1, MAX_ITEM_PEOPLE).default(1),
   priceCents: whole("A price in cents", 0, 1_000_000).nullable().default(null),
   ...box,
@@ -103,8 +73,8 @@ export const FloorPlanInputSchema = z.strictObject({
   items: z
     /** `id` keeps an item that is already there; without one, an item of the same name is kept. */
     .array(ItemFields.extend({ id: z.string().max(64).optional() }))
-    .min(1, "Draw at least one table or seat.")
-    .max(MAX_FLOOR_ITEMS, `A plan has at most ${MAX_FLOOR_ITEMS} tables or seats.`),
+    .min(1, "Draw at least one thing people can book.")
+    .max(MAX_FLOOR_ITEMS, `A plan has at most ${MAX_FLOOR_ITEMS} things to book.`),
   marks,
   /** The revision this was drawn from. Saving over a plan is refused without it, and when that plan has changed since. */
   revision: z.number().int().optional(),
@@ -118,6 +88,8 @@ const StoredFloorPlan = z.object({
   marks,
   /** Minutes kept free after each booking. A copy of what deltat has on every item, so the times on offer can be told without asking. */
   turnoverMinutes: z.number().int().min(0),
+  /** How many bookings the calendar itself took at the same time before it had a plan. It gets that back when the plan is taken away. */
+  placesBefore: z.number().int().min(1).optional(),
   revision: z.number().int(),
 });
 

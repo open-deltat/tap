@@ -38,7 +38,7 @@ export const metadata = { title: "Dashboard" };
 /** All of an example is in one time zone, so its rows say what else sets them apart. */
 const exampleAbout = (record: BookableRecord): string => {
   if (isListed(record)) return record.floor.items.map((i) => i.name).join(", ");
-  if (record.floor) return `${record.floor.items.length} tables and seats on a floor plan`;
+  if (record.floor) return `${record.floor.items.length} to book on a floor plan`;
   if (record.priceCents) return `${formatMoney(record.priceCents, record.currency)} each`;
   return record.bookingMode === "request" ? "You approve each booking" : "Booked separately";
 };

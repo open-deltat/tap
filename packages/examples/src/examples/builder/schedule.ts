@@ -127,13 +127,6 @@ export function shortHour(offsetMs: number): string {
   return `${h12}${ap}`;
 }
 
-/** Half-hour options "00:00".."23:30" for the time dropdowns. A closing time can also be "24:00". */
-export const TIME_OPTIONS: string[] = Array.from({ length: 48 }, (_, i) => {
-  const h = Math.floor(i / 2);
-  const m = i % 2 === 0 ? "00" : "30";
-  return `${pad(h)}:${m}`;
-});
-
 /** Rebuild the weekly editor state from the concrete rules deltat stores, so the editor always
  * reflects what is actually saved. Each weekday's distinct time-of-day ranges are collected once
  * (the same range repeats every week). Blocking rules are ignored, this edits open hours only. */

@@ -13,7 +13,7 @@ import { FloorSurface, ItemShape, MarkShape, type ItemTone } from "@/components/
 import { PHONE_SHEET, keepInView } from "@/components/floor/phone-sheet";
 import { useLocale } from "@/lib/use-locale";
 import { cn } from "@/lib/utils";
-import { BookedList, whoBooked } from "./booked-list";
+import { BEFORE_PLAN, BookedList, whoBooked } from "./booked-list";
 import { BookingsMonth } from "./bookings-month";
 import { ClosedForOnce, during } from "./closed-for-once";
 import { DayOrMonth, type ViewMode } from "./day-or-month";
@@ -27,9 +27,6 @@ import { usePlaceBookings, type HeldItem } from "./use-place-bookings";
 
 /** More rows than this and only those with a booking are listed. */
 const MAX_EMPTY_ROWS = 40;
-
-/** What the colour of a table says, in words. */
-const STATE: Record<ItemTone, string> = { picked: "Booked", held: "Being booked", taken: "Closed", quiet: "Free", free: "Free" };
 
 type Span = { start: number; end: number };
 
@@ -74,13 +71,19 @@ export function PlaceBookings({
   /** Closed for once at that time: everything, or this one table. */
   const isClosed = (span: Span, itemId?: string) => closed.some((c) => (c.resourceId === place.id || c.resourceId === itemId) && during(c, span));
 
-  const at = (item: FloorItem): { tone: ItemTone; note: string | null } => {
-    if (!time) return { tone: "quiet", note: null };
+  /** Booked on the calendar itself, which keeps that time from everything drawn. */
+  const isFromBefore =(b: LiveBooking) => b.resourceId === place.id;
+
+  /** Its colour, what is written on it, and the same in words. */
+  const at = (item: FloorItem): { tone: ItemTone; note: string | null; state: string } => {
+    const free = { tone: "quiet", note: null, state: "Free" } as const;
+    if (!time) return free;
     const booking = bookings.find((b) => b.drawn && b.resourceId === item.id && during(b, time));
-    if (booking) return { tone: "picked", note: whoBooked(booking) };
+    if (booking) return { tone: "picked", note: whoBooked(booking), state: "Booked" };
     const held = holds.some((h) => h.resourceId === item.id && h.expiresAt > now && during(h, time));
-    if (held) return { tone: "held", note: "booking…" };
-    return isClosed(time, item.id) ? { tone: "taken", note: "closed" } : { tone: "quiet", note: null };
+    if (held) return { tone: "held", note: "booking…", state: "Being booked" };
+    if (isClosed(time, item.id)) return { tone: "taken", note: "closed", state: "Closed" };
+    return bookings.some((b) => b.drawn && isFromBefore(b) && during(b, time)) ? { tone: "taken", note: "not offered", state: "Not offered" } : free;
   };
   const states = floor.items.map((item) => ({ item, ...at(item) }));
   const bookedAt = (span: Span) => floor.items.filter((item) => bookings.some((b) => b.drawn && b.resourceId === item.id && during(b, span))).length;
@@ -89,7 +92,8 @@ export function PlaceBookings({
 
   const view = dayView(day, timezone, week, bookings, holds);
   const onItem = <T extends { resourceId: string }>(spans: readonly T[], id: string) => spans.filter((s) => s.resourceId === id);
-  const rows = floor.items
+  const before = view.bookings.some(isFromBefore) ? [{ id: place.id, name: BEFORE_PLAN }] : [];
+  const rows = [...before, ...floor.items]
     .filter((item) => floor.items.length <= MAX_EMPTY_ROWS || onItem(view.bookings, item.id).length > 0)
     .map((item) => ({
       label: item.name,
@@ -203,8 +207,8 @@ export function PlaceBookings({
                   <div>
                     <h3 className="text-lg font-semibold tracking-tight text-dt-ink">{opened.name}</h3>
                     <p className="tabular-nums text-dt-ink-2">
-                      {opened.people > 1 ? `Seats ${opened.people}. ` : ""}
-                      {STATE[openedNow?.tone ?? "quiet"]} at {clock.format(time.start)}
+                      {opened.people > 1 ? `For ${opened.people}. ` : ""}
+                      {openedNow?.state} at {clock.format(time.start)}
                     </p>
                   </div>
                   <Button variant="ghost" size="icon" className="-mt-1 -mr-1 max-sm:size-11" aria-label="Back to the whole plan" onClick={() => setOpenItem(null)}>
@@ -222,7 +226,8 @@ export function PlaceBookings({
                 {guests > bookedNow.length ? <p className="text-dt-ink-2">Places for {guests} people</p> : null}
                 {closing(null)}
                 {/* Closing cancels nothing, so whoever booked before is here to be told or cancelled. */}
-                {isClosed(time) ? listed(onDay.filter((b) => during(b, time)), { named: true }) : null}
+                {listed(onDay.filter((b) => isFromBefore(b) || (isClosed(time) && during(b, time))), { named: true })}
+                {onDay.some(isFromBefore) ? <p className="text-pretty text-dt-ink-2">While somebody comes who booked before there was a plan, nothing on it is offered.</p> : null}
               </>
             )}
           </div>

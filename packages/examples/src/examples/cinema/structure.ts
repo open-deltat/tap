@@ -18,6 +18,8 @@ export const SCREENS = [
 ];
 
 export const RUNTIME = 150; // minutes
+/** How many days can be picked, and have their other guests. */
+export const GUEST_DAYS = 14;
 export const BUFFER_MINUTES = 30;
 
 /** Every screen's seating: rows A to E, seats 1 to 8. */

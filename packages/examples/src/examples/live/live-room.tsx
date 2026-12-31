@@ -1,39 +1,24 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
-import { Loader2, Wifi } from "lucide-react";
+import { Wifi } from "lucide-react";
 import { BookButton } from "../../components/book-button";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 import { cn } from "@open-deltat/shared/utils";
 import { Stage } from "../../components/stage";
 import { SeatMap } from "../../components/seat-map";
 import { useWebSocket, wsUrl, type StreamStatus } from "../../hooks/use-websocket";
-import { buildSections, allSeatIds } from "../../lib/seat-sections";
-import type { Resource, AvailabilitySlot, Booking } from "../../lib/schemas";
+import { useView } from "../../hooks/use-view";
+import { allSeatIds } from "../../lib/seat-sections";
+import { within } from "../../lib/today";
 import type { Hold } from "@open-deltat/client";
 import { dayBounds, formatTime } from "@open-deltat/shared/time";
 import { formatError } from "../../lib/format-error";
 
-import { seedLive } from "./seed";
-import { getResources } from "../../actions/resources";
-import { getAvailability } from "../../actions/availability";
 import { bookHeldSeats } from "../../actions/bookings";
 import { getSeatState } from "../../actions/seat-state";
-
-type Sections = ReturnType<typeof buildSections>;
-
-interface SeatState {
-  availability: Map<string, AvailabilitySlot[]>;
-  bookings: Map<string, Booking[]>;
-  holds: Map<string, Hold[]>;
-}
-
-const EMPTY_STATE: SeatState = {
-  availability: new Map(),
-  bookings: new Map(),
-  holds: new Map(),
-};
+import type { VenueView } from "../../actions/seat-view";
 
 // Who each panel is: you in ink (the selection colour), the other person in a quieter grey.
 const PERSON = {
@@ -52,53 +37,16 @@ type Person = keyof typeof PERSON;
  * seat the loser's hold is rejected. This is the holds + race-condition + streaming demo in its
  * truest form: two real users racing on one source of truth.
  */
-export function LiveRoom() {
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [venueId, setVenueId] = useState<string | null>(null);
-  const [slot, setSlot] = useState<{ start: number; end: number } | null>(null);
-  const [loading, setLoading] = useState(true);
+export function LiveRoom({ first }: { first: VenueView }) {
+  const [slot] = useState(() => {
+    const { dayStart, dayEnd } = dayBounds(new Date());
+    return within(first.showtimes, { start: dayStart, end: dayEnd })[0] ?? null;
+  });
 
   // The server pauses idle streams (DoS guard). Either booker can report the stream status; bumping
   // streamKey remounts BOTH so "keep watching" reopens them with a fresh server clock.
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("connecting");
   const [streamKey, setStreamKey] = useState(0);
-
-  const sections = useMemo(
-    () => (venueId ? buildSections(venueId, resources) : []),
-    [venueId, resources]
-  );
-
-  // Seed → resources → single showtime slot. Both bookers read their own seat state from there.
-  useEffect(() => {
-    (async () => {
-      try {
-        const id = await seedLive();
-        const all = await getResources();
-        setResources(all);
-        setVenueId(id);
-
-        const { dayStart, dayEnd } = dayBounds(new Date());
-        const [showtime] = await getAvailability(id, dayStart, dayEnd);
-        if (showtime) setSlot({ start: showtime.start, end: showtime.end });
-      } catch (err) {
-        console.error(err);
-        toast.error("Failed to connect to Δt. Is it running?");
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, []);
-
-  if (loading) {
-    return (
-      <div className="dt-canvas flex h-full items-center justify-center text-dt-ink-3">
-        <div className="flex items-center gap-2 text-sm">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Connecting to Δt…
-        </div>
-      </div>
-    );
-  }
 
   return (
     <Stage
@@ -113,16 +61,8 @@ export function LiveRoom() {
         {/* Two independent bookers on the one surface, parted by a hairline: beside each other on
             desktop, one above the other on a phone. */}
         <div key={streamKey} className="grid grid-cols-1 divide-y divide-dt-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-          <Booker
-            label="You"
-            person="you"
-            venueId={venueId}
-            slot={slot}
-            sections={sections}
-            resources={resources}
-            onStatus={setStreamStatus}
-          />
-          <Booker label="Someone else" person="other" venueId={venueId} slot={slot} sections={sections} resources={resources} />
+          <Booker label="You" person="you" first={first} slot={slot} onStatus={setStreamStatus} />
+          <Booker label="Someone else" person="other" first={first} slot={slot} />
         </div>
       </div>
     </Stage>
@@ -133,21 +73,17 @@ export function LiveRoom() {
 function Booker({
   label,
   person,
-  venueId,
+  first,
   slot,
-  sections,
-  resources,
   onStatus,
 }: {
   label: string;
   person: Person;
-  venueId: string | null;
+  first: VenueView;
   slot: { start: number; end: number } | null;
-  sections: Sections;
-  resources: Resource[];
   onStatus?: (s: StreamStatus) => void;
 }) {
-  const [seatState, setSeatState] = useState<SeatState>(EMPTY_STATE);
+  const { id: venueId, sections } = first;
   const [selectedSeats, setSelectedSeats] = useState<Set<string>>(new Set());
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<BookingResult | null>(null);
@@ -158,36 +94,21 @@ function Booker({
   const holdWsRef = useRef(new Map<string, WebSocket>());
   const pulseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const seatIds = useMemo(() => allSeatIds(sections), [sections]);
-
   function closeAllHolds() {
     for (const ws of holdWsRef.current.values()) ws.close();
     holdWsRef.current.clear();
   }
 
-  const loadSeatState = useCallback(async () => {
-    if (!slot || seatIds.length === 0) return;
+  const [{ seats }, refresh] = useView(first, async (now) => {
     const t0 = performance.now();
-    const { availability: availMap, bookings: bookMap, holds: holdMap } = await getSeatState(
-      seatIds,
-      slot.start,
-      slot.end
-    );
-    const availability = new Map(Object.entries(availMap));
-    const bookings = new Map<string, Booking[]>();
-    for (const [id, bks] of Object.entries(bookMap)) {
-      bookings.set(id, (bks as Booking[]).filter((b) => b.start < slot.end && b.end > slot.start));
-    }
-    const now = Date.now();
-    const holds = new Map<string, Hold[]>();
-    for (const [id, hs] of Object.entries(holdMap)) {
-      holds.set(id, (hs as Hold[]).filter((h) => h.start < slot.end && h.end > slot.start && h.expiresAt > now));
-    }
-    setSeatState({ availability, bookings, holds });
+    const span = slot ?? now.span;
+    const read = await getSeatState(allSeatIds(sections), span.start, span.end);
     setPerf((p) => ({ ...p, read: performance.now() - t0 }));
-  }, [slot, seatIds]);
+    return { ...now, seats: read };
+  });
+  const availability = useMemo(() => new Map(Object.entries(seats.availability)), [seats]);
+  const bookings = useMemo(() => new Map(Object.entries(seats.bookings)), [seats]);
 
-  useEffect(() => { loadSeatState(); }, [loadSeatState]);
   useEffect(() => () => { closeAllHolds(); }, []);
   useEffect(() => () => { if (pulseTimer.current) clearTimeout(pulseTimer.current); }, []);
 
@@ -199,8 +120,8 @@ function Booker({
       holdSentAt.current = null;
       setPerf((p) => ({ ...p, live: performance.now() - sent }));
     }
-    loadSeatState();
-  }, [isPending, loadSeatState]);
+    void refresh();
+  }, [isPending, refresh]);
 
   const onWsEvent = useCallback(() => {
     reload();
@@ -209,7 +130,7 @@ function Booker({
     pulseTimer.current = setTimeout(() => setLive(false), 700);
   }, [reload]);
 
-  const { status } = useWebSocket(venueId ? { type: "subscribe", resourceId: venueId, onChange: onWsEvent } : null);
+  const { status } = useWebSocket({ type: "subscribe", resourceId: venueId, onChange: onWsEvent });
   useEffect(() => { onStatus?.(status); }, [status, onStatus]);
 
   function handleToggleSeat(seatId: string) {
@@ -229,7 +150,7 @@ function Booker({
     };
     ws.onopen = () => {
       holdSentAt.current = performance.now();
-      ws.send(JSON.stringify({ type: "hold", resourceId: seatId, start: slot.start, end: slot.end }));
+      ws.send(JSON.stringify({ type: "hold", places: [seatId], start: slot.start, end: slot.end }));
     };
     ws.onerror = revert;
     // The server rejects a hold with a {type:"error"} MESSAGE (not a transport error), so onerror
@@ -255,14 +176,13 @@ function Booker({
     startTransition(async () => {
       try {
         const seatList = Array.from(selectedSeats);
-        const venue = resources.find((r) => r.id === venueId);
-        const bookedResources = resources.filter((r) => selectedSeats.has(r.id));
+        const bookedSeats = sections.flatMap((s) => s.seats).filter((s) => selectedSeats.has(s.id));
         const t0 = performance.now();
         const created = await bookHeldSeats({
           seatIds: seatList,
           start: slot.start,
           end: slot.end,
-          label: venue?.name ?? "Live booking",
+          label: first.name,
         });
         setPerf((p) => ({ ...p, book: performance.now() - t0 }));
         closeAllHolds();
@@ -271,9 +191,9 @@ function Booker({
           title: `${seatList.length} seat${seatList.length > 1 ? "s" : ""} · ${label}`,
           subtitle: `${formatTime(slot.start)} to ${formatTime(slot.end)}`,
           bookings: created,
-          resources: bookedResources,
+          resources: bookedSeats,
         });
-        loadSeatState();
+        void refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
@@ -294,10 +214,10 @@ function Booker({
   const myHeld = new Set(holdWsRef.current.keys());
   const otherHolds = useMemo(() => {
     const m = new Map<string, Hold[]>();
-    for (const [seatId, hs] of seatState.holds) if (!myHeld.has(seatId)) m.set(seatId, hs);
+    for (const [seatId, hs] of Object.entries(seats.holds)) if (!myHeld.has(seatId)) m.set(seatId, hs);
     return m;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seatState.holds, selectedSeats]);
+  }, [seats.holds, selectedSeats]);
 
   const noSurface = !slot || sections.length === 0;
 
@@ -337,8 +257,8 @@ function Booker({
           ) : (
             <SeatMap
               sections={sections}
-              availabilityByResource={seatState.availability}
-              bookingsByResource={seatState.bookings}
+              availabilityByResource={availability}
+              bookingsByResource={bookings}
               holdsByResource={otherHolds}
               slotStart={slot.start}
               slotEnd={slot.end}

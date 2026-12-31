@@ -86,10 +86,10 @@ deltat-cli find <calendar> --from 2026-10-01T09:00:00+02:00 --to 2026-10-01T18:0
 | **Calendar** | Resource management with weekly and daily views and recurring rules |
 | **Scheduling** | Multi-resource availability finder with threshold modes |
 | **Availability** | Calendly-style owner and booker flow with hold-to-confirm |
-| **Restaurant** | Party size to floor plan to time slot to reservation |
+| **Restaurant** | Party size, day and time to a held table, without picking one |
 | **Parking** | Multi-floor garage with zone grids and duration-based booking |
 
-Every demo uses a WebSocket for live updates. The hold-based ones follow a connection-lifecycle pattern: opening a socket places a hold, sending `{type: "confirm"}` converts it into a booking, and closing the socket releases it. (The demo server still confirms with a release-then-book two-step; it moves to the SDK's atomic `holds.commit` once a deltat release ships the commit surface.)
+Every demo uses a WebSocket for live updates. The hold-based ones follow a connection-lifecycle pattern: sending `{type: "hold", places, start, end}` places a hold or moves it, sending `{type: "confirm"}` turns it into the booking in one step (`holds.commitMany`), and closing the socket releases it.
 
 ## Run the demos
 
@@ -130,7 +130,7 @@ export default { transpilePackages: ["@open-deltat/examples"] };
 Then import a whole example, or the pieces beneath it, by subpath:
 
 ```ts
-import Gym from "@open-deltat/examples/gym";                    // a full example component
+import { EXAMPLES } from "@open-deltat/examples/pages";         // whole examples, for a server component: <EXAMPLES.gym />
 import { Stage } from "@open-deltat/examples/components/stage"; // shared booker UI
 import { dt } from "@open-deltat/examples/lib/deltat";          // the deltat client
 import { enabledExampleIds } from "@open-deltat/examples/config";

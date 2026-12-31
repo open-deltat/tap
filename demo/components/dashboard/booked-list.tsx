@@ -7,6 +7,8 @@ import { sayTimes } from "./day-view";
 import { atTheSameTime, type LiveBooking } from "./live-booking";
 
 export const whoBooked = (b: LiveBooking): string => b.name ?? "Booked";
+/** In place of a table's name, for a booking on the calendar itself: made before there was a plan to pick from. */
+export const BEFORE_PLAN = "Before the plan";
 
 /** Bookings on a place, with who booked and the way to cancel. A group is one line, under the first of its tables. */
 export function BookedList({
@@ -29,7 +31,7 @@ export function BookedList({
 }) {
   const { timezone, floor } = place;
   const locale = useLocale();
-  const nameOf = new Map(itemsOf(floor).map((i) => [i.id, i.name]));
+  const nameOf = new Map([[place.id, BEFORE_PLAN], ...itemsOf(floor).map((i) => [i.id, i.name] as const)]);
   const namesOf = (ids: readonly string[]) => ids.map((id) => nameOf.get(id) ?? "").join(", ");
   const others = (b: LiveBooking) => atTheSameTime(b, all).map((o) => `${whoBooked(o)}, ${sayTimes(o, timezone, locale)}`).join("; ");
   return (

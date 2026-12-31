@@ -48,6 +48,21 @@ export function roomForTurnover(free: readonly Slot[], taken: readonly Slot[], s
   });
 }
 
+/**
+ * What deltat would call free if these holds were gone. It leaves out each hold and the turnover after
+ * it. Of that turnover only what was open comes back: when free time follows right after it, or when the
+ * place closes in it (`hours`).
+ */
+export function asIfReleased(free: readonly Slot[], holds: readonly Slot[], bufferAfter: number, hours: readonly Slot[]): Slot[] {
+  const latestFirst = [...holds].sort((a, b) => b.start - a.start);
+  return latestFirst.reduce<Slot[]>((spans, { start, end }) => {
+    const after = end + bufferAfter;
+    const closes = hours.find((h) => h.start < end && h.end >= end)?.end ?? end;
+    const until = spans.some((s) => s.start === after) ? after : closes <= after ? closes : end;
+    return joined([...spans, { start, end: until }].sort((a, b) => a.start - b.start));
+  }, [...free]);
+}
+
 /** The longest span deltat answers for in one question about what is free. */
 const MAX_READ_MS = 90 * 86_400_000;
 

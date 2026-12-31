@@ -60,13 +60,13 @@ const mayTouch = (a: FloorBox, b: FloorBox) => {
   const [ca, cb] = [centre(a), centre(b)];
   return Math.hypot(ca.x - cb.x, ca.y - cb.y) < (Math.hypot(a.width, a.height) + Math.hypot(b.width, b.height)) / 2;
 };
-const clash = (a: FloorBox, b: FloorBox) => mayTouch(a, b) && overlap(a, b);
+export const clash = (a: FloorBox, b: FloorBox) => mayTouch(a, b) && overlap(a, b);
 
 const NEARLY = 1e-6;
-const inside = (draft: Pick<Draft, "width" | "height">, box: FloorBox) =>
+export const inside = (draft: Pick<Draft, "width" | "height">, box: FloorBox) =>
   cornersOf(box).every((c) => c.x >= -NEARLY && c.y >= -NEARLY && c.x <= draft.width + NEARLY && c.y <= draft.height + NEARLY);
 
-/** What cannot stay where it is: on top of another table or seat, or through the wall. */
+/** What cannot stay where it is: on top of something else people book, or through the wall. */
 export function misplaced(draft: Draft): ReadonlySet<string> {
   const items = itemsOf(draft);
   const onTop = items.flatMap((a, i) => items.slice(i + 1).flatMap((b) => (clash(a, b) ? [a.key, b.key] : [])));
@@ -150,15 +150,17 @@ const adding = (draft: Draft, things: readonly Drawn[]): Added => ({
   keys: new Set(things.map((t) => t.key)),
 });
 
-export type TableSize = Pick<FloorItem, "shape" | "width" | "height" | "people">;
-export const TABLES = {
-  "Table for 2": { shape: "round", width: 3, height: 3, people: 2 },
-  "Table for 4": { shape: "rect", width: 4, height: 4, people: 4 },
-  "Long table": { shape: "rect", width: 8, height: 4, people: 8 },
-} as const satisfies Record<string, TableSize>;
+/** What the first word of its name is, and how it looks. All of them are the same kind of thing, so renamed it can be a court or a chair. */
+export type Thing = Pick<FloorItem, "shape" | "width" | "height" | "people"> & { readonly word: string };
+export const THINGS = {
+  Table: { word: "Table", shape: "round", width: 4, height: 4, people: 4 },
+  Desk: { word: "Desk", shape: "rect", width: 3, height: 2, people: 1 },
+  Room: { word: "Room", shape: "rect", width: 8, height: 6, people: 6 },
+  "Parking spot": { word: "Spot", shape: "rect", width: 3, height: 5, people: 1 },
+} as const satisfies Record<string, Thing>;
 
-export function addTable(draft: Draft, size: TableSize): Added {
-  const name = nextName("Table ", new Set(itemsOf(draft).map((i) => lower(i.name))));
+export function addThing(draft: Draft, { word, ...size }: Thing): Added {
+  const name = nextName(`${word} `, new Set(itemsOf(draft).map((i) => lower(i.name))));
   return adding(draft, [{ kind: "item", key: newKey(), name, priceCents: null, turn: 0, ...size, ...(freeSpot(draft, size) ?? { x: 0, y: 0 }) }]);
 }
 

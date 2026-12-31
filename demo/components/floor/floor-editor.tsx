@@ -19,10 +19,10 @@ import {
 import { AskFirst } from "@/components/dashboard/ask-first";
 import { cn } from "@/lib/utils";
 import {
-  TABLES,
+  THINGS,
   addLabel,
   addRow,
-  addTable,
+  addThing,
   draftOf,
   duplicate,
   inputOf,
@@ -35,10 +35,13 @@ import {
   resizeRoom,
   turn,
   type Draft,
+  type DraftItem,
   type Drawn,
 } from "./draft";
 import { FloorSurface, Grid, ItemShape, MarkShape } from "./floor-drawing";
-import { FloorStart } from "./floor-start";
+import { BookedBefore, FloorStart } from "./floor-start";
+import { PeopleStepper } from "./people-stepper";
+import { seatEach, type Seating } from "./seats";
 
 const NONE: ReadonlySet<string> = new Set();
 const HISTORY = 100;
@@ -55,6 +58,10 @@ type Gesture = { from: Draft; x: number; y: number; changed?: boolean } & (
 interface EditorProps {
   calendarId: string;
   floor: FloorPlan | null;
+  /** How many bookings the calendar takes at the same time without a plan. */
+  places: number;
+  /** Bookings still to come on the calendar itself, from before there was a plan. */
+  booked: number;
   /** The calendar's own price, which a table without one costs. */
   priceLabel: string;
   currency: string;
@@ -65,11 +72,11 @@ interface EditorProps {
 /** The tab where an owner draws the room: from a start to pick from, then the drawing itself. */
 export function FloorEditor(props: EditorProps) {
   const [start, setStart] = useState<Draft | null>(() => (props.floor ? draftOf(props.floor) : null));
-  if (!start) return <FloorStart mcpUrl={props.mcpUrl} onStart={setStart} />;
+  if (!start) return <FloorStart places={props.places} booked={props.booked} mcpUrl={props.mcpUrl} onStart={setStart} />;
   return <Drawing {...props} start={start} onGone={() => setStart(null)} />;
 }
 
-function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: EditorProps & { start: Draft; onGone: () => void }) {
+function Drawing({ calendarId, floor, booked, priceLabel, currency, start, onGone }: EditorProps & { start: Draft; onGone: () => void }) {
   const router = useRouter();
   const [draft, setDraft] = useState(start);
   const [past, setPast] = useState<readonly Draft[]>([]);
@@ -79,6 +86,10 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
   const [box, setBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const [rowOf, setRowOf] = useState(10);
   const [error, setError] = useState<string | null>(null);
+  /** What the last change of people did to the drawing beyond the chairs. */
+  const [note, setNote] = useState<Seating["note"]>(null);
+  /** While a finger or the mouse is down on the drawing. */
+  const [pressing, setPressing] = useState(false);
   const [saving, startSaving] = useTransition();
   const svg = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
@@ -110,13 +121,20 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
     if (next === draft) return;
     if (field === null || field !== lastField.current) remember(draft);
     lastField.current = field;
+    setNote(null);
     recheck(next);
     setDraft(next);
+  };
+  const seatThem = (them: readonly DraftItem[], people: (item: DraftItem) => number, field: string | null = null) => {
+    const seated = seatEach(draft, them, people);
+    edit(seated.draft, field);
+    setNote(seated.note);
   };
   const undo = () => {
     const before = past.at(-1);
     if (!before) return;
     lastField.current = null;
+    setNote(null);
     setPast(past.slice(0, -1));
     setDraft(before);
     recheck(before);
@@ -176,6 +194,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
   };
   const begin = (e: PointerEvent, next: Gesture) => {
     gesture.current = next;
+    setPressing(true);
     svg.current?.setPointerCapture(e.pointerId);
   };
   const pressThing = (e: PointerEvent, thing: Drawn) => {
@@ -226,23 +245,30 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
     const g = gesture.current;
     gesture.current = null;
     setBox(null);
+    setPressing(false);
     if (!g || g.kind === "select") return;
     if (g.changed) {
       lastField.current = null;
+      setNote(null);
       recheck(draft);
       remember(g.from);
     } else if (g.kind === "move") setSelected(new Set([g.pressed]));
   };
 
   const ARROWS: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  /** Without Shift the plus key is "=" on many keyboards. */
+  const PEOPLE: Record<string, number> = { "+": 1, "=": 1, "-": -1 };
   const onKey = (e: KeyboardEvent) => {
     const command = e.metaKey || e.ctrlKey;
     const step = ARROWS[e.key];
+    const more = PEOPLE[e.key];
     if (command && e.key === "z") undo();
     else if (command && e.key === "a") setSelected(new Set(draft.things.map((t) => t.key)));
     else if (selected.size === 0) return;
     else if (command && e.key === "d") add(duplicate(draft, selected));
     else if (step && !command) edit(move(draft, selected, ...step), "arrows");
+    // With Command they are the browser's own zoom.
+    else if (more && !command) seatThem(items.filter((i) => selected.has(i.key)), (i) => i.people + more);
     else if (e.key === "Delete" || e.key === "Backspace") removeSelected();
     else if (e.key === "Escape") setSelected(NONE);
     else return;
@@ -266,36 +292,45 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        {Object.entries(TABLES).map(([label, size]) => (
-          <Tool key={label} onClick={() => add(addTable(draft, size))}>
+        {Object.entries(THINGS).map(([label, thing]) => (
+          <Tool key={label} onClick={() => add(addThing(draft, thing))}>
             {label}
           </Tool>
         ))}
+        <Tool onClick={() => add(addLabel(draft))}>Label</Tool>
         <span className="flex items-center gap-1">
           <Tool onClick={() => add(addRow(draft, rowOf))}>Row of seats</Tool>
           <NumberBox label="Seats in a row" value={rowOf} min={1} max={50} onChange={setRowOf} className="w-16" />
         </span>
-        <Tool onClick={() => add(addLabel(draft))}>Label</Tool>
-        <Button variant="ghost" className="h-11 sm:h-9" onClick={undo} disabled={past.length === 0}>
-          <Undo2 /> Undo
-        </Button>
-        <Button className="ml-auto h-11 sm:h-9" onClick={save} disabled={saving || !dirty}>
-          {saving ? <Loader2 className="animate-spin" /> : dirty ? null : <Check />}
-          {dirty ? "Save plan" : "Saved"}
-        </Button>
+        <span className="ml-auto flex items-center gap-2">
+          <Button variant="ghost" className="h-11 sm:h-9" onClick={undo} disabled={past.length === 0}>
+            <Undo2 /> Undo
+          </Button>
+          <Button className="h-11 sm:h-9" onClick={save} disabled={saving || !dirty}>
+            {saving ? <Loader2 className="animate-spin" /> : dirty ? null : <Check />}
+            {dirty ? "Save plan" : "Saved"}
+          </Button>
+        </span>
       </div>
       {error ? (
         <p role="alert" className="rounded-lg bg-dt-held-soft px-3 py-2 text-sm text-dt-held-ink">
           {error}
         </p>
       ) : null}
+      {saved ? null : <BookedBefore count={booked} />}
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_16rem] lg:items-start">
         <div className="rounded-2xl border border-dt-line bg-dt-surface p-3 sm:p-5" onKeyDown={onKey}>
           <FloorSurface
             ref={svg}
             room={draft}
-            label="The room. Move with the arrow keys, remove with Delete."
+            label="The room. Move with the arrow keys, more or fewer people with plus and minus, remove with Delete."
+            over={
+              // It scrolls itself into view, which would drag the table along under a finger that is still down.
+              only?.kind === "item" && !pressing ? (
+                <PeopleStepper key={only.key} room={draft} item={only} onStep={(by) => seatThem([only], (i) => i.people + by)} />
+              ) : null
+            }
             onPointerDown={pressRoom}
             onPointerMove={drag}
             onPointerUp={drop}
@@ -334,6 +369,10 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
             ) : null}
             {box ? <rect {...box} strokeWidth={0.06} className="pointer-events-none fill-dt-ink/5 stroke-dt-ink" /> : null}
           </FloorSurface>
+          {/* Its line is kept free, so that the drawing does not jump when something is said. */}
+          <p role="status" className={cn("mt-2 min-h-5 px-1 text-sm text-pretty", note?.fits === false ? "text-dt-held-ink" : "text-dt-ink-2")}>
+            {note?.text}
+          </p>
         </div>
 
         <div className="flex flex-col gap-4">
@@ -343,7 +382,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
               {saved ? (
                 <AskFirst
                   label="Remove plan"
-                  question="Remove the plan for good? People then book one time for the whole calendar, not a table or seat."
+                  question="Remove the plan for good? People then book the whole calendar again, not one part of it."
                   yes="Yes, remove it"
                   run={takeAway}
                 />
@@ -360,6 +399,7 @@ function Drawing({ calendarId, floor, priceLabel, currency, start, onGone }: Edi
               draft={draft}
               chosen={chosen}
               edit={edit}
+              onPeople={(people) => seatThem(items.filter((i) => selected.has(i.key)), () => people, "people")}
               priceLabel={priceLabel}
               currency={currency}
             />
@@ -398,7 +438,7 @@ function Room({ draft, edit }: { draft: Draft; edit: Edit }) {
   return (
     <>
       <p className="text-lg font-semibold tracking-tight tabular-nums text-dt-ink">
-        {items.length === 0 ? "Add your first table or seat" : `${items.length} to book, for ${people} ${people === 1 ? "person" : "people"}`}
+        {items.length === 0 ? "Nothing to book yet" : `${items.length} to book${people > items.length ? `, for ${people} people` : ""}`}
       </p>
       <div className="grid grid-cols-2 gap-3">
         <NumberField label="Squares across" value={draft.width} min={4} max={MAX_FLOOR_SIDE} onChange={(width) => edit(resizeRoom(draft, { width }), "room")} />
@@ -409,7 +449,7 @@ function Room({ draft, edit }: { draft: Draft; edit: Edit }) {
 }
 
 /** Fields for one thing, or the ones that make sense for several at once: a whole row gets one price. */
-function Selected({ draft, chosen, edit, priceLabel, currency }: { draft: Draft; chosen: readonly Drawn[]; edit: Edit; priceLabel: string; currency: string }) {
+function Selected({ draft, chosen, edit, onPeople, priceLabel, currency }: { draft: Draft; chosen: readonly Drawn[]; edit: Edit; onPeople: (people: number) => void; priceLabel: string; currency: string }) {
   const nameId = useId();
   const priceId = useId();
   const [only] = chosen.length === 1 ? chosen : [];
@@ -446,7 +486,7 @@ function Selected({ draft, chosen, edit, priceLabel, currency }: { draft: Draft;
       )}
       {first ? (
         <div className="grid grid-cols-2 gap-3">
-          <NumberField label="People" value={first.people} min={1} max={MAX_ITEM_PEOPLE} onChange={(people) => all({ people }, "people")} />
+          <NumberField label="People" value={first.people} min={1} max={MAX_ITEM_PEOPLE} onChange={onPeople} />
           <Field label={`Price (${currency})`} htmlFor={priceId}>
             <Input id={priceId} className="h-11 sm:h-9" inputMode="decimal" placeholder={same ? priceLabel : "Different"} value={price} onChange={(e) => typePrice(e.target.value)} />
           </Field>
