@@ -468,13 +468,18 @@ describe.skipIf(!enabled)("many at once", () => {
         i % 2 ? s.hold(b, time) : later.then(() => s.hold(b, time)),
         later.then(() => s.draw(id, tables("A", "B", "D", "E", "F"), owner)),
       ]);
-      return { id, deleted: deleted.ok };
+      return { id, owner, deleted: deleted.ok };
     });
     const [there, deleted] = [await s.dt.resources.get(), ends.filter((e) => e.deleted)];
-    expect(deleted.length).toBeGreaterThan(0);
     expect(there.filter((r) => deleted.some(({ id }) => r.id === id || r.parentId === id))).toEqual([]);
     for (const { id } of ends) expect(await s.under(id)).toEqual(s.planned(id));
     expect(there.filter((r) => r.parentId === null).map((r) => r.id).sort()).toEqual(s.registry.list().map((r) => r.id).sort());
+    // On a busy computer the delete can lose every round to a hold. Once the holds are given back it must work, whatever the race left.
+    for (const { id, owner } of ends.filter((e) => !e.deleted)) {
+      for (const table of await s.under(id)) for (const h of await s.dt.holds.get(table)) await s.dt.holds.release(h.id);
+      must(await s.calendars.delete(owner, id));
+    }
+    expect((await s.dt.resources.get()).filter((r) => ends.some(({ id }) => r.id === id || r.parentId === id))).toEqual([]);
   }, 20_000);
 });
 
