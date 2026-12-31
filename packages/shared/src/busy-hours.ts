@@ -23,6 +23,11 @@ const RESTAURANT_WEEK = [0.8, 0.65, 0.65, 0.75, 0.85, 1, 1] as const;
 /** Lunch at one, dinner at seven, and seven is full on a Monday too. Friday and Saturday are full from six to half past eight. */
 export const restaurantDemand: Demand = (hour, weekday) => between(RESTAURANT_DAY, hour) * RESTAURANT_WEEK[weekday];
 
+const STADIUM_DAY = [[12, 0.3], [14, 0.4], [18, 0.85], [19, 0.95], [22, 0.8]] as const;
+
+/** A show in the early afternoon fills a third of a stadium, one in the evening nearly all of it. */
+export const stadiumDemand = (hour: number): number => between(STADIUM_DAY, hour);
+
 /** From 0 up to 1, always the same for the same words: a seed that runs twice makes the same day. */
 export function chance(words: string): number {
   const hash = Array.from(words).reduce((h, c) => Math.imul(h ^ (c.codePointAt(0) ?? 0), 16777619), 2166136261);

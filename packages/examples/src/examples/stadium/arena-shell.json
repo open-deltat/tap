@@ -1,0 +1,6 @@
+{
+  "source": "Bayerische Vermessungsverwaltung, https://www.geodaten.bayern.de",
+  "licence": "CC BY 4.0, https://creativecommons.org/licenses/by/4.0/",
+  "changes": "Their 3D building as one cross section, in metres: [distance from the inner edge, height], from the roof's opening to the façade",
+  "roof": [[1, 47], [6, 47], [12, 49], [18, 50], [30, 52], [54, 52], [60, 50], [66, 47], [70, 43]]
+}

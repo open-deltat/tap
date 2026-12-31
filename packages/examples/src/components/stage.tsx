@@ -51,22 +51,7 @@ export function Stage({
       <div className={cn("flex min-h-0 flex-1 flex-col items-center", inline ? "pb-24 sm:pb-28" : "overflow-auto pb-32", !chrome && !inline && "pt-4 sm:pt-6")}>
         {chrome && (title || primitive) && (
           <header className="w-full shrink-0 px-5 pb-5 pt-8 text-center sm:pt-12">
-            {/* h2: the page that hosts an example owns the h1 (the demo route renders it on the server). */}
-            {title && (
-              <h2 className="text-balance text-[1.6rem] font-semibold leading-tight tracking-[-0.02em] text-dt-ink sm:text-[2rem]">
-                {title}
-              </h2>
-            )}
-            {primitive && (
-              <p className="mx-auto mt-2 flex max-w-md flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] text-dt-ink-3">
-                <span className="text-balance">{primitive.label}</span>
-                {primitive.specId && (
-                  <span className="rounded-full border border-dt-line px-2 py-px font-mono text-[10.5px] text-dt-ink-3">
-                    {primitive.specId}
-                  </span>
-                )}
-              </p>
-            )}
+            <StageTitle title={title} primitive={primitive} />
           </header>
         )}
 
@@ -86,11 +71,42 @@ export function Stage({
             inline ? "absolute z-10 pb-4 sm:pb-6" : "fixed z-30 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:absolute sm:pb-6"
           )}
         >
-          <div className="dt-rise pointer-events-auto w-full max-w-xl rounded-2xl border border-dt-line bg-dt-raised p-2.5 pl-4 shadow-dt-float backdrop-blur-xl backdrop-saturate-150">
-            {tray}
-          </div>
+          <Island>{tray}</Island>
         </div>
       )}
+    </div>
+  );
+}
+
+/** An example's title and the one line under it, for an example that brings its own surface too. */
+export function StageTitle({ title, primitive }: { title?: string; primitive?: StagePrimitive }) {
+  return (
+    <>
+      {/* h2: the page that hosts an example owns the h1 (the demo route renders it on the server). */}
+      {title && (
+        <h2 className="text-balance text-[1.6rem] font-semibold leading-tight tracking-[-0.02em] text-dt-ink sm:text-[2rem]">
+          {title}
+        </h2>
+      )}
+      {primitive && (
+        <p className="mx-auto mt-2 flex max-w-md flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] text-dt-ink-3">
+          <span className="text-balance">{primitive.label}</span>
+          {primitive.specId && (
+            <span className="rounded-full border border-dt-line px-2 py-px font-mono text-[10.5px] text-dt-ink-3">
+              {primitive.specId}
+            </span>
+          )}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The bar you act in. Whoever shows it says where it floats. */
+export function Island({ children }: { children: ReactNode }) {
+  return (
+    <div className="dt-rise pointer-events-auto w-full max-w-xl rounded-2xl border border-dt-line bg-dt-raised p-2.5 pl-4 shadow-dt-float backdrop-blur-xl backdrop-saturate-150">
+      {children}
     </div>
   );
 }

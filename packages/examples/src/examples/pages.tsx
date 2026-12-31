@@ -9,6 +9,7 @@ import { seedAirline } from "./airline/seed";
 import { seedTheater } from "./theater/seed";
 import { seedCinema } from "./cinema/seed";
 import { GUEST_DAYS } from "./cinema/structure";
+import { readStadium } from "./stadium/read";
 import { readHotel } from "./hotel/read";
 import { readRestaurant } from "./restaurant/read";
 import { readParking } from "./parking/read";
@@ -45,7 +46,7 @@ export const EXAMPLES: Record<ExampleId, ExamplePage> = {
   theater: withFirstView(inBrowser.Theater, async (asked) => readSeats(await seedTheater(), asked)),
   cinema: withFirstView(inBrowser.Cinema, async (asked) => readSeats(await seedCinema(), asked, GUEST_DAYS)),
   live: withFirstView(inBrowser.Live, async () => readSeats([await seedLive()], NOTHING_ASKED)),
-  stadium: inBrowser.Stadium,
+  stadium: withFirstView(inBrowser.Stadium, readStadium),
   hotel: withFirstView(inBrowser.Hotel, readHotel),
   restaurant: withFirstView(inBrowser.Restaurant, readRestaurant),
   parking: withFirstView(inBrowser.Parking, readParking),
