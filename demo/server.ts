@@ -7,6 +7,7 @@ import next from "next";
 import { WebSocketServer, type WebSocket } from "ws";
 import { z } from "zod";
 import { dt, dtPublic } from "@open-deltat/examples/lib/deltat";
+import { DEMO_LIMITS, DemoSlot, demoBudget, readDemo } from "@open-deltat/examples/lib/demo-limits";
 import { trackBookings } from "@open-deltat/examples/lib/session-bookings";
 import { publicRegistry } from "@open-deltat/examples/lib/public-registry";
 import { isOwnersOnly } from "@open-deltat/examples/lib/public-bookables";
@@ -84,7 +85,7 @@ const InitMessage = z.discriminatedUnion("type", [
     end: z.number().int(),
   }),
 ]);
-const ConfirmMessage = z.object({ type: z.literal("confirm"), label: z.string().max(10_000).optional() });
+const ConfirmMessage = z.object({ type: z.literal("confirm"), label: z.string().max(DEMO_LIMITS.labelLength).optional() });
 
 type InitMessage = z.infer<typeof InitMessage>;
 type ConfirmMessage = z.infer<typeof ConfirmMessage>;
@@ -97,6 +98,8 @@ interface WsState {
   end: number | null;
 }
 
+const spend = (ws: WebSocket) => demoBudget(wsIp.get(ws) ?? "unknown", 1);
+
 async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
   if (!mayAccess(msg.resourceId, msg.database)) {
     throw new Error("Unknown bookable");
@@ -105,6 +108,10 @@ async function handleInit(ws: WebSocket, state: WsState, msg: InitMessage) {
   // page and the assistants' tools know the account, and they are the ways in.
   if (msg.type === "hold" && msg.database === "public") {
     throw new Error("This connection only shows changes. Book on the calendar's own page.");
+  }
+  if (msg.type === "hold") {
+    readDemo(DemoSlot, msg);
+    spend(ws);
   }
   state.resourceId = msg.resourceId;
   const client = clientFor(msg.database);
@@ -137,6 +144,7 @@ async function handleConfirm(ws: WebSocket, state: WsState, msg: ConfirmMessage)
   }
 
   try {
+    spend(ws);
     const holdId = state.holdId;
     state.holdId = null;
 
