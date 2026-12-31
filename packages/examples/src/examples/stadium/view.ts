@@ -79,7 +79,7 @@ export function wholeView(frame: Frame): Orbit {
   const free = Math.max(120, frame.height - frame.top - frame.bottom);
   const upright = frame.width < free * 1.05;
   // Upright, a steeper look fills more of the height.
-  const base = { target: { x: 0, y: 12, z: 0 }, azimuth: upright ? 0.24 : Math.PI / 2 - 0.42, elevation: upright ? 1 : 0.72 };
+  const base = { target: { x: 0, y: 12, z: 0 }, azimuth: upright ? 0.12 : Math.PI / 2 - 0.42, elevation: upright ? 1 : 0.72 };
   const scale = pixelScale(frame.height, ORBIT_FOV);
   /** What the building takes up in the picture, and how far to the right its middle is. */
   const outline = (distance: number) => {
@@ -128,7 +128,7 @@ export function sectionView(section: Section, frame: Frame): Orbit {
   if (section.isBox) {
     const place = seatPlace(section, 0);
     const close = standView({ theta: place.theta, depth: 45.6 }, frame);
-    return { ...close, target: { x: place.x, y: place.y + 1.4, z: place.z }, elevation: 0.3, distance: close.distance * 1.7 };
+    return { ...close, target: { x: place.x, y: place.y + 1.4, z: place.z }, elevation: 0.3, distance: close.distance * (frame.width < 640 ? 1.7 : 1.25) };
   }
   const centre = sectionCentre(section);
   return standView({ theta: centre.theta, depth: locate(centre.x, centre.z).depth }, frame);

@@ -16,6 +16,8 @@ export interface Palette {
   matter: Record<Matter, { colour: string; glow: number }>;
   /** `rest` is the headrest that tells a club seat from the others. */
   seat: { unknown: string; free: string; taken: string; mine: string; rest: string };
+  /** What the crowd wears, darkest first: muted, and none of it a colour that means something here. */
+  cloth: [string, string, string, string, string, string];
   arrival: string;
   grass: [string, string];
   apron: string;
@@ -40,13 +42,14 @@ const NIGHT: Palette = {
     wall: { colour: "#232428", glow: 0 },
     steel: { colour: "#d6d7da", glow: 0.03 },
     glass: { colour: "#0d1015", glow: 0 },
-    ribbon: { colour: "#34d399", glow: 0.42 },
+    ribbon: { colour: "#1f9d72", glow: 0.3 },
     window: { colour: "#ffbe78", glow: 0.62 },
     door: { colour: "#07080a", glow: 0 },
     box: { colour: "#ffce94", glow: 0.6 },
     boxTaken: { colour: "#4a4238", glow: 0.1 },
   },
   seat: { unknown: "#454952", free: "#12906a", taken: "#7b7e87", mine: "#ffffff", rest: "#e8d9bd" },
+  cloth: ["#4b4e57", "#525d74", "#6b5f5a", "#8a8377", "#a3a7b2", "#c9c5bd"],
   arrival: "#fbbf24",
   grass: ["#2f7242", "#3b844d"],
   apron: "#1c4029",
@@ -78,6 +81,7 @@ const DUSK: Palette = {
     boxTaken: { colour: "#8a8378", glow: 0 },
   },
   seat: { unknown: "#b9bcc4", free: "#12a274", taken: "#b9bdc6", mine: "#0a0a0f", rest: "#f3e6cc" },
+  cloth: ["#5a5e69", "#64708a", "#85756d", "#aba08f", "#c0c4ce", "#e4dfd5"],
   arrival: "#d97706",
   grass: ["#579a5f", "#66a96d"],
   apron: "#437f4e",

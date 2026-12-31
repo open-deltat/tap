@@ -75,22 +75,21 @@ export function StadiumView(props: StadiumViewProps) {
         if (!stand) return [];
         const open = taken ? openSeats(section, taken) : section.capacity;
         const fill = fillOf(open, section.capacity);
-        const note = fill === "plenty" ? null : fill === "full" ? (section.isBox ? "Taken" : "Full") : `${open.toLocaleString("en-US")} left`;
+        const note = fill === "plenty" ? null : fill === "full" ? (section.isBox ? "Taken" : "Full") : `${open.toLocaleString("en-US")} open`;
         return [{ section: i, name: stand.name, note, urgent: fill === "nearly full" }];
       }),
     );
   }, [scene, stands, seats]);
 
   useEffect(() => {
-    // Every seat gets its light; neighbours share one name.
-    const named = (section: Section, cells: Iterable<number>, text?: string) => {
-      const names = new Map(seatRuns(section, cells).map((run) => [run.cell, text ?? run.text]));
-      return [...cells].map((cell) => ({ section, cell, text: names.get(cell) ?? null }));
-    };
-    const own = (seats ?? []).flatMap((s, i) => (s ? named(SECTIONS[i], s.mine, "Yours") : []));
-    const picked = selection ? named(selection.section, selection.cells, selection.section.isBox ? "Your box" : undefined) : [];
-    scene?.setMine([...own, ...picked]);
-  }, [scene, seats, selection]);
+    // Every seat gets its light. Picked neighbours share one name, own seats of a stand one "Yours".
+    const lit = (section: Section, cells: readonly number[], names: ReadonlyMap<number, string>) => cells.map((cell) => ({ section, cell, text: names.get(cell) ?? null }));
+    const own = (seats ?? []).flatMap((s, i) => (s ? lit(SECTIONS[i], s.mine, new Map(s.mine.slice(0, 1).map((cell) => [cell, "Yours"]))) : []));
+    if (!selection) return scene?.setMine(own);
+    const { section, cells } = selection;
+    const names = section.isBox ? [[0, stands[section.index]?.name ?? ""] as const] : seatRuns(section, cells).map((run) => [run.cell, run.text] as const);
+    scene?.setMine([...own, ...lit(section, [...cells], new Map(names))]);
+  }, [scene, stands, seats, selection]);
 
   return (
     <div className={cn("absolute inset-0 transition-opacity duration-700 ease-dt motion-reduce:transition-none", drawn ? "opacity-100" : "opacity-0")}>

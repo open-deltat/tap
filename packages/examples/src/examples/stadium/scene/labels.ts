@@ -8,7 +8,7 @@ import type { Orbit } from "../view";
 export interface StandLabel {
   section: number;
   name: string;
-  /** Said from any distance: "Full", "112 left". */
+  /** Said from any distance: "Full", "112 open". */
   note: string | null;
   /** The last seats of a stand are worth noticing; a full one is not. */
   urgent: boolean;
@@ -35,7 +35,7 @@ const HIGH = 19;
  * Pixels to a metre from which every stand has room for its name, and up to which it needs one. The
  * upper stands get theirs later, when the roof's ribs no longer cross it out.
  */
-const NAMES = { from: 5.2, roofGone: 11, to: 26 };
+const NAMES = { from: 4.8, roofGone: 11, to: 26 };
 
 interface Spot {
   x: number;
@@ -95,7 +95,9 @@ export function createLabels(layer: HTMLElement) {
     setStands(labels: readonly StandLabel[]) {
       for (const label of labels) {
         stands[label.section].label = label;
-        stands[label.section].el.className = label.urgent ? LOUD : label.note || SECTIONS[label.section].isBox ? QUIET : NAME;
+        // Club seats are striped by their headrests, and boxes are lit: a bare name is lost on both.
+        const { ring, isBox } = SECTIONS[label.section];
+        stands[label.section].el.className = label.urgent ? LOUD : label.note || ring === 1 || isBox ? QUIET : NAME;
       }
       order.sort((a, b) => weight(b.label) - weight(a.label));
     },

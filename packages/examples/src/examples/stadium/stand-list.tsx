@@ -44,11 +44,16 @@ export function StandList(props: StandListProps) {
                     aria-pressed={section.isBox ? picked : undefined}
                     onClick={() => (section.isBox ? onPick(section, 0) : setOpen(section))}
                     className={cn(
-                      "flex h-14 w-full items-center justify-between rounded-2xl border px-3.5 text-left transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] disabled:opacity-50",
+                      "relative flex h-16 w-full items-center justify-between rounded-2xl border px-3.5 text-left transition-[background-color,border-color,transform] duration-150 active:scale-[0.98] disabled:opacity-50",
                       picked ? "border-dt-ink bg-dt-ink text-dt-on-ink" : "border-dt-line bg-dt-surface text-dt-ink hover:border-dt-line-strong",
                     )}
                   >
-                    <span>
+                    {free !== null && !section.isBox && (
+                      <span aria-hidden className="absolute inset-x-3.5 bottom-2 h-[3px] overflow-hidden rounded-full bg-current/10">
+                        <span className="block h-full rounded-full bg-current opacity-60" style={{ width: `${(1 - free / section.capacity) * 100}%` }} />
+                      </span>
+                    )}
+                    <span className={cn(!section.isBox && "pb-2")}>
                       <span className="block text-[14px] font-medium leading-tight">{stand.name}</span>
                       <span className={cn("block text-[12px] leading-tight tabular-nums", picked ? "opacity-70" : "text-dt-ink-3")}>{standing(section, free, mine)}</span>
                     </span>

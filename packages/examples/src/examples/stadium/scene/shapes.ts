@@ -46,22 +46,31 @@ export function chairGeometry(): BufferGeometry {
 /** Shoulders down to the seat, as radius and height. */
 const BODY = [[0.15, 0.46], [0.172, 0.66], [0.205, 0.86], [0.19, 0.96], [0.115, 1.03], [0.05, 1.07]] as const;
 
-/**
- * Somebody seated, as calm as a chess piece: shoulders, a lap and a head, no limbs. Few corners on
- * purpose: there can be tens of thousands of these.
- */
+/** Above this height is the head, below the other one the legs. */
+export const NECK = 1.075;
+export const LAP = 0.6;
+
+/** Somebody seated, hands on their knees. Few corners on purpose: there can be tens of thousands. */
 export function figureGeometry(): BufferGeometry {
-  const body = new LatheGeometry(BODY.map(([r, y]) => new Vector2(r, y)), 10);
-  body.scale(1, 1, 0.62);
-  body.translate(0, 0, 0.05);
-  const lap = new CapsuleGeometry(0.085, 0.17, 2, 7);
-  lap.rotateZ(Math.PI / 2);
-  lap.scale(1, 1, 2.4);
-  lap.translate(0, 0.52, -0.12);
+  const body = new LatheGeometry(BODY.map(([r, y]) => new Vector2(r, y)), 9);
+  body.scale(0.94, 1, 0.6);
+  body.translate(0, 0, 0.06);
+  const limbs = [-1, 1].flatMap((side) => {
+    const thigh = new CapsuleGeometry(0.078, 0.3, 1, 6);
+    thigh.rotateX(Math.PI / 2);
+    thigh.translate(side * 0.095, 0.53, -0.14);
+    const shin = new CapsuleGeometry(0.058, 0.34, 1, 5);
+    shin.translate(side * 0.1, 0.27, -0.33);
+    const arm = new CapsuleGeometry(0.048, 0.4, 1, 5);
+    arm.rotateX(0.62);
+    arm.rotateZ(side * 0.1);
+    arm.translate(side * 0.2, 0.79, -0.06);
+    return [thigh, shin, arm];
+  });
   const head = new SphereGeometry(0.1, 9, 7);
   head.scale(0.92, 1.14, 1);
   head.translate(0, 1.19, 0.03);
-  return merge([body, lap, head]);
+  return merge([body, ...limbs, head]);
 }
 
 export function instanced(base: BufferGeometry): InstancedBufferGeometry {

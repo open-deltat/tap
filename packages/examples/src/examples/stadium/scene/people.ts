@@ -1,17 +1,19 @@
 import { Color, InstancedBufferAttribute, Mesh, ShaderMaterial } from "three";
 import { SEAT } from "../seat-states";
 import type { Light } from "./light";
-import type { Palette } from "./palette";
+import { PALETTES, type Palette } from "./palette";
 import { PLAIN_FRAGMENT, POOL, type SeatArrays } from "./seats";
-import { figureGeometry, instanced } from "./shapes";
+import { figureGeometry, instanced, LAP, NECK } from "./shapes";
 
 // Whoever has booked a seat sits on it: small plain figures, like the ones in an architect's model.
 // That a seat is taken shows by somebody being there, not by a colour.
 
+const CLOTHS = PALETTES.dark.cloth.length;
+
 const VERTEX = /* glsl */ `
 attribute vec4 iPlace;
 attribute vec3 iLook;
-uniform vec3 uTaken, uMine;
+uniform vec3 uCloth[${CLOTHS}], uMine;
 uniform float uPixels, uTime;
 varying vec3 vColour, vNormal, vWorld;
 void main() {
@@ -26,17 +28,23 @@ void main() {
   float c = cos(facing), s = sin(facing);
   vec3 world = iPlace.xyz + vec3(p.z * c + p.x * s, p.y, p.z * s - p.x * c);
   vNormal = vec3(normal.z * c + normal.x * s, normal.y, normal.z * s - normal.x * c);
-  vColour = iLook.x > 2.5 ? uMine : uTaken * (0.62 + other * 0.6) * mix(0.55, 1.0, smoothstep(0.42, 0.8, position.y));
+  // Coats, trousers and hair, each picked on its own, so no two neighbours are the same person.
+  vec3 coat = uCloth[int(fract(iLook.y * 91.7) * ${CLOTHS}.0)] * (0.85 + other * 0.3);
+  vec3 trousers = uCloth[int(fract(iLook.y * 53.1) * 3.0)] * 0.7;
+  vec3 hair = uCloth[int(fract(iLook.y * 17.9) * 4.0)] * 0.8;
+  vec3 worn = position.y > ${NECK} ? hair : position.y < ${LAP} && position.z < 0.0 ? trousers : coat;
+  vColour = iLook.x > 2.5 ? uMine : worn;
   vWorld = world;
   gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
 }`;
 
 export function createPeople(light: Light, shared: { uPixels: { value: number }; uTime: { value: number } }) {
-  const [taken, mine] = [new Color(), new Color()];
+  const mine = new Color();
+  const cloth = PALETTES.dark.cloth.map(() => new Color());
   const geometry = instanced(figureGeometry());
   const mesh = new Mesh(
     geometry,
-    new ShaderMaterial({ vertexShader: VERTEX, fragmentShader: PLAIN_FRAGMENT, uniforms: { ...light.uniforms, ...shared, uTaken: { value: taken }, uMine: { value: mine } } }),
+    new ShaderMaterial({ vertexShader: VERTEX, fragmentShader: PLAIN_FRAGMENT, uniforms: { ...light.uniforms, ...shared, uCloth: { value: cloth }, uMine: { value: mine } } }),
   );
   mesh.frustumCulled = false;
   mesh.visible = false;
@@ -44,7 +52,7 @@ export function createPeople(light: Light, shared: { uPixels: { value: number };
   return {
     mesh,
     apply(p: Palette) {
-      taken.set(p.seat.taken);
+      cloth.forEach((c, i) => c.set(p.cloth[i]));
       mine.set(p.seat.mine);
     },
     update(seats: SeatArrays) {

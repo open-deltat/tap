@@ -350,7 +350,8 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
       const hit = state.seated ? null : hitAt(x, y);
       if (!hit) return;
       const near = orbitNow().distance < DETAIL;
-      if (!near) flyOrbit(hit.section.isBox ? sectionView(hit.section, state.frame) : standView({ theta: hit.theta, depth: hit.depth }, state.frame));
+      // Boxes and the few club rows fit the picture whole; a big stand opens where it was tapped.
+      if (!near) flyOrbit(hit.section.ring % 2 === 1 ? sectionView(hit.section, state.frame) : standView({ theta: hit.theta, depth: hit.depth }, state.frame));
       events.tap({ section: hit.section, cell: hit.cell, near });
     },
     hover(at) {

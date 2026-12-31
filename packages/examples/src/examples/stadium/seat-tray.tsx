@@ -16,6 +16,7 @@ const VIEW = { width: 104, height: 60 };
 export function SeatTray({
   selection,
   stand,
+  time,
   scene,
   seated,
   busy,
@@ -24,6 +25,7 @@ export function SeatTray({
 }: {
   selection: Selection;
   stand: string;
+  time: string;
   scene: StadiumScene | null;
   seated: boolean;
   busy: boolean;
@@ -50,7 +52,7 @@ export function SeatTray({
           aria-label={`See the pitch from ${section.isBox ? stand : `seat ${seatName(section, last)}`}`}
           className="group relative -my-0.5 -ml-2 shrink-0 overflow-hidden rounded-[14px] bg-dt-sunken outline-offset-2 transition-transform duration-150 active:scale-[0.97]"
         >
-          <canvas ref={canvas} width={VIEW.width * 2} height={VIEW.height * 2} style={{ width: VIEW.width, height: VIEW.height }} className="block" />
+          <canvas ref={canvas} width={VIEW.width * 2} height={VIEW.height * 2} className="block h-[60px] w-[104px] object-cover max-sm:w-20" />
           <span className="absolute bottom-1 right-1 flex size-6 items-center justify-center rounded-full bg-dt-ink text-dt-on-ink transition-transform duration-150 group-hover:scale-110">
             <Eye className="size-3.5" />
           </span>
@@ -59,17 +61,12 @@ export function SeatTray({
       <div className="min-w-0 flex-1">
         <div className="truncate text-[15px] font-semibold tabular-nums text-dt-ink">{seats}</div>
         <div className="truncate text-[12.5px] tabular-nums text-dt-ink-3">
-          {section.isBox ? (
-            tier
-          ) : (
-            <>
-              <span className="max-sm:hidden">{tier} · </span>
-              {stand}
-            </>
-          )}
+          <span className="max-sm:hidden">{tier} · </span>
+          {!section.isBox && `${stand} · `}
+          {time}
         </div>
       </div>
-      <Button onClick={onBook} disabled={busy} className={cn("h-12 shrink-0 px-5 text-sm font-semibold tabular-nums sm:h-11 sm:px-6", ACCENT_CTA)}>
+      <Button onClick={onBook} disabled={busy} className={cn("h-12 shrink-0 px-4 text-sm font-semibold tabular-nums sm:h-11 sm:px-6", ACCENT_CTA)}>
         {busy && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
         Book{picked.length > 1 && ` ${picked.length}`} · ${(picked.length * price).toLocaleString("en-US")}
       </Button>

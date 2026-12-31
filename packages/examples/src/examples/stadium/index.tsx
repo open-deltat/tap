@@ -23,8 +23,8 @@ import { TIERS } from "./structure";
 import { useStadium } from "./use-stadium";
 
 const MAX_QTY = 8;
-/** What the camera buttons at the bottom take up. */
-const BOTTOM = 76;
+/** What the camera buttons at the bottom take up, and some air above them. */
+const BOTTOM = 96;
 
 export default function StadiumExample() {
   const { stadium, show, seats, choose, read } = useStadium();
@@ -74,7 +74,9 @@ export default function StadiumExample() {
   );
 
   const onTap = (hit: Pointed) => {
-    if (hit.near && hit.cell !== null) pick(hit.section, hit.cell);
+    // A box is booked whole, so flying to it already means it; a stand still needs a seat.
+    const chosen = selection?.section === hit.section && selection.cells.size > 0;
+    if (hit.section.isBox ? hit.near || !chosen : hit.near && hit.cell !== null) pick(hit.section, hit.cell ?? 0);
   };
 
   function describe({ section, cell, near }: Pointed): string | null {
@@ -153,8 +155,8 @@ export default function StadiumExample() {
       </header>
 
       {inFront && (
-        <p className="dt-rise pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 text-center sm:top-7">
-          <span className="inline-flex h-9 items-center gap-2 rounded-full border border-dt-line bg-dt-raised px-4 text-[13px] tabular-nums text-dt-ink-2 shadow-dt-float backdrop-blur-xl">
+        <p className="dt-rise pointer-events-none absolute inset-x-0 top-[4.75rem] z-10 text-center sm:top-6">
+          <span className="inline-flex h-10 items-center gap-2 rounded-full border border-dt-line bg-dt-surface px-4 text-[13px] tabular-nums text-dt-ink-2 shadow-dt-float backdrop-blur-xl">
             <span className="font-semibold text-dt-ink">
               {stands[inFront.index]?.name}
               {view.place === "seat" && satOn !== null && !inFront.isBox && ` · Seat ${seatName(inFront, satOn)}`}
@@ -200,7 +202,7 @@ export default function StadiumExample() {
         {mode === "3d" && <CameraControls scene={scene} view={view} />}
         {picked && (
           <Island>
-            <SeatTray selection={picked} stand={stands[picked.section.index]?.name ?? ""} scene={mode === "3d" ? scene : null} seated={view.place === "seat"} busy={busy} onSit={(cell) => {
+            <SeatTray selection={picked} stand={stands[picked.section.index]?.name ?? ""} time={show ? formatTime(show.start) : ""} scene={mode === "3d" ? scene : null} seated={view.place === "seat"} busy={busy} onSit={(cell) => {
               setSatOn(cell);
               scene?.sit(picked.section, cell);
             }} onBook={book} />

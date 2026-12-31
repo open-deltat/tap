@@ -95,6 +95,13 @@ float rooms() {
   return mix(0.18, 1.0, lamp * lamp) * mix(0.35, 1.15, fract(room.y) / 0.6);
 }
 
+/** Where a line of sight is along the room after so many metres: from the middle of a bay, and which. */
+vec2 across(vec3 sight, float metres, float bay) {
+  vec3 p = vWorld + sight * metres;
+  float along = atan(p.z, p.x) * length(vWorld.xz) / bay;
+  return vec2((fract(along) - 0.5) * bay, floor(along));
+}
+
 // The room behind a premium box's glass, found by following the line of sight to its back wall,
 // ceiling or floor: it has depth from every side without being built.
 float lounge() {
@@ -105,9 +112,22 @@ float lounge() {
   float reach = min(3.2 / into, (sight.y > 0.0 ? HIGH - from : from) / max(abs(sight.y), 0.001));
   float high = from + sight.y * reach;
   float deep = into * reach;
-  if (deep < 3.19) return high > 1.0 ? mix(0.75, 1.5, smoothstep(0.35, 0.0, abs(deep - 1.4))) : 0.16 + 0.1 * deep;
-  float bar = smoothstep(1.06, 1.02, high);
-  return mix(0.65 + 0.55 * high / HIGH, 0.16, bar) + 0.6 * smoothstep(0.05, 0.0, abs(high - 1.08));
+
+  // What stands in the room, nearest first: a row of armchairs, then lamps hanging over the bar.
+  vec2 chair = across(sight, 1.1 / into, 1.3);
+  vec2 seat = abs(vec2(chair.x, from + sight.y * 1.1 / into - 0.45)) - vec2(0.3, 0.33);
+  if (reach > 1.1 / into && length(max(seat, 0.0)) < 0.12) return 0.2 + 0.12 * smoothstep(-0.1, 0.1, seat.y);
+  vec2 lamp = across(sight, 2.4 / into, 1.05);
+  float hung = from + sight.y * 2.4 / into - 2.05;
+  if (reach > 2.4 / into && length(vec2(lamp.x, hung)) < 0.13) return 1.9;
+  if (reach > 2.4 / into && abs(lamp.x) < 0.014 && hung > 0.0) return 0.25;
+
+  if (deep < 3.19) return high > 1.0 ? 0.62 : 0.16 + 0.1 * deep;
+  vec2 wall = across(sight, reach, 0.9);
+  if (high < 1.05) return 0.2 + 0.7 * smoothstep(0.05, 0.0, 1.05 - high);
+  // Light falls down the back wall from every lamp; seams divide it into panels.
+  float fall = 0.55 + 0.6 * exp(-2.2 * length(vec2(across(sight, reach, 1.05).x, (high - 1.9) * 0.7)));
+  return fall * (1.0 - 0.45 * smoothstep(0.03, 0.01, abs(abs(wall.x) - 0.45)));
 }
 
 void main() {
