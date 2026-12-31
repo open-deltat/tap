@@ -16,6 +16,9 @@ export const TURNOVER_MINUTES = 30;
 /** How often a seating can begin. */
 export const STEP_MINUTES = 30;
 
+/** How many tables one party can book together, which the owner decides. With 1, a party gets one table. */
+export const TABLES_TOGETHER = 12;
+
 /** How many days have other guests (guests.ts), and can be picked. */
 export const GUEST_DAYS = 14;
 

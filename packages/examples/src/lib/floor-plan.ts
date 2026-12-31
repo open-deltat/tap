@@ -24,36 +24,6 @@ export const MAX_FLOOR_ITEMS = 300;
 export const mostTogetherAt = ({ rules, floor }: { readonly rules: Pick<BookingRules, "mostTogether">; readonly floor: { readonly items: readonly unknown[]; readonly kind?: "list" } }): number =>
   rules.mostTogether ?? (floor.kind === "list" ? 1 : Math.min(CEILINGS.together, Math.max(2, Math.floor(floor.items.length / 4))));
 
-type Seats = Pick<FloorItem, "people">;
-
-/**
- * Where a party sits: the smallest table that is large enough, and otherwise the fewest that do together,
- * at `most` (mostTogetherAt). Null when even those are too few. Of equal ones the first given is taken.
- */
-export function tablesFor<T extends Seats>(people: number, free: readonly T[], most: number): readonly T[] | null {
-  const left = free.toSorted((a, b) => a.people - b.people);
-  const group: T[] = [];
-  let missing = people;
-  while (group.length < most) {
-    const enough = left.find((t) => t.people >= missing);
-    if (enough) return [...group, enough];
-    const largest = left.find((t) => t.people === left.at(-1)?.people);
-    if (!largest) return null;
-    left.splice(left.indexOf(largest), 1);
-    group.push(largest);
-    missing -= largest.people;
-  }
-  return null;
-}
-
-/** The most people `tablesFor` finds room for. */
-export const largestParty = (free: readonly Seats[], most: number): number =>
-  free
-    .map((t) => t.people)
-    .sort((a, b) => b - a)
-    .slice(0, most)
-    .reduce((sum, n) => sum + n, 0);
-
 export const MAX_FLOOR_MARKS = 60;
 export const MIN_FLOOR_SIDE = 4;
 export const MAX_FLOOR_SIDE = 200;

@@ -119,6 +119,9 @@ export function shownFromStart(record: Pick<BookableRecord, "bookingMode" | "req
         return record.bookingMode !== "instant";
       case "requireLoginToBook":
         return !record.requireLoginToBook;
+      // Whether one booking can have several tables is asked of every owner with a plan.
+      case "mostTogether":
+        return true;
       default:
         return record.rules[name] !== DEFAULT_RULES[name];
     }

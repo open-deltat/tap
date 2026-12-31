@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { restaurantPlan, screenPlan } from "../example-plans";
 import { toFloorPlanInput } from "../floor-plan-mcp";
-import { MAX_FLOOR_ITEMS, checkFloorPlan, largestParty, matchItems, overlap, readFloorPlan, tablesFor, type FloorBox, type FloorItem, type FloorPlan } from "../floor-plan";
+import { largestParty, tablesFor } from "../party";
+import { MAX_FLOOR_ITEMS, checkFloorPlan, matchItems, overlap, readFloorPlan, type FloorBox, type FloorItem, type FloorPlan } from "../floor-plan";
 import { openBookableRegistry } from "../public-bookables";
 import { OWNER, tmpPath } from "./meeting-fixtures";
 
