@@ -69,6 +69,7 @@ export async function ensureHotel(): Promise<{ rootId: string; rooms: HotelRoomT
   const children = await dt.resources.get({ parentId: hotelId });
   return {
     rootId: hotelId,
-    rooms: children.map((c) => ({ id: c.id, name: c.name ?? "Room", capacity: c.capacity })),
+    // Δt answers in no fixed order, and the page opens on the first room type.
+    rooms: ROOM_TYPES.flatMap(({ name }) => children.filter((c) => c.name === name).map(({ id, capacity }) => ({ id, name, capacity }))),
   };
 }

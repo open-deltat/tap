@@ -65,12 +65,12 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
   });
 
   test("every seat has its price", () => {
-    const prices = ({ venue }: ExampleViews["airline"]) => new Map(venue.sections.map((s) => [s.name, s.price]));
-    expect(prices(views.airline)).toEqual(new Map(FLIGHTS[0].cabins.map((c) => [c.name, c.price])));
-    expect(prices(views.theater)).toEqual(new Map(SECTIONS.map((s) => [s.name, s.price])));
-    expect([...prices(views.cinema).values()]).toEqual([SCREENS[0].price]);
-    // It shows the cinema's first screen.
-    expect([...prices(views.live).values()]).toEqual([SCREENS[0].price]);
+    const prices = ({ venue }: ExampleViews["airline"]) => venue.sections.map(({ name, price }) => ({ name, price }));
+    expect(prices(views.airline)).toEqual(FLIGHTS[0].cabins.map(({ name, price }) => ({ name, price })));
+    expect(prices(views.theater)).toEqual(SECTIONS.map(({ name, price }) => ({ name, price })));
+    expect(views.cinema.venues.map((v) => v.name)).toEqual(SCREENS.map((s, i) => `Screen ${i + 1} · ${s.film}`));
+    // Both show the cinema's first screen.
+    for (const { venue } of [views.cinema, views.live]) expect(venue.sections.map((s) => s.price)).toEqual([SCREENS[0].price]);
     for (const { venue } of [views.airline, views.theater, views.cinema, views.live]) {
       expect(venue.sections.every((s) => s.seats.length > 0)).toBe(true);
       expect(Object.keys(venue.seats.availability).length).toBeGreaterThan(0);

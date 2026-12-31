@@ -14,15 +14,12 @@ import { BUFFER_MINUTES, HOUSE_HOURS, NAME, RUNTIME, SCREENS, SEAT_NUMBERS, SEAT
 export async function seedCinema(): Promise<string[]> {
   const existing = await findRootByName(NAME);
   if (existing) {
-    const screens = await dt.resources.get({ parentId: existing });
+    const rows = await dt.resources.get({ parentId: existing });
+    // Δt answers in no fixed order, and the page opens on the first screen.
+    const screens = SCREENS.flatMap(({ film, firstShow }) => rows.filter((r) => r.name?.endsWith(film)).map(({ id }) => ({ id, firstShow })));
     // Roof before rooms: extend the cinema's umbrella window before the screens that sit under it.
     await ensureSchedule(existing, HOUSE_HOURS);
-    await Promise.all(
-      screens.map(async (screen) => {
-        const def = SCREENS.find((s) => screen.name?.endsWith(s.film));
-        if (def) await ensureSchedule(screen.id, showtimes(def.firstShow));
-      })
-    );
+    await Promise.all(screens.map(({ id, firstShow }) => ensureSchedule(id, showtimes(firstShow))));
     return screens.map((s) => s.id);
   }
 

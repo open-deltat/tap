@@ -28,12 +28,15 @@ export interface SeatView {
   venue: VenueView;
 }
 
-/** Δt keeps no prices, so what a seat costs is in the shape its example is built from. */
-function priceOf(venue: string, section: string): number | null {
+/**
+ * A venue's sections from the shape its example is built from: Δt keeps no prices and answers in no
+ * fixed order. A screen has no sections and is one by itself.
+ */
+function sectionsBuilt(venue: string): { name: string; price: number }[] {
   const flight = FLIGHTS.find((f) => f.name === venue);
-  if (flight) return flight.cabins.find((c) => c.name === section)?.price ?? null;
-  if (venue === theater.NAME) return theater.SECTIONS.find((s) => s.name === section)?.price ?? null;
-  return SCREENS.find((s) => venue.endsWith(s.film))?.price ?? null;
+  if (flight) return flight.cabins;
+  if (venue === theater.NAME) return theater.SECTIONS;
+  return SCREENS.filter((s) => venue.endsWith(s.film)).map(({ price }) => ({ name: venue, price }));
 }
 
 const seatOf = ({ id, name, capacity, bufferAfter }: Resource): SeatInfo => ({
@@ -43,18 +46,14 @@ const seatOf = ({ id, name, capacity, bufferAfter }: Resource): SeatInfo => ({
   bufferMinutes: (bufferAfter ?? 0) / 60_000,
 });
 
-/** A venue's seats by section. One without sections is a section by itself. */
+/** A venue's seats by section. */
 function sectionsOf(venue: Resource, all: readonly Resource[]): SeatSection[] {
-  const section = ({ id, name }: Resource, seats: readonly Resource[]): SeatSection => ({
-    id,
-    name: name ?? "",
-    price: priceOf(venue.name ?? "", name ?? ""),
-    seats: seats.map(seatOf),
-  });
   const under = (id: string) => all.filter((r) => r.parentId === id);
-  const children = under(venue.id);
-  const sections = children.map((c) => section(c, under(c.id))).filter((s) => s.seats.length > 0);
-  return sections.length > 0 ? sections : [section(venue, children)];
+  const rows = [venue, ...under(venue.id)];
+  return sectionsBuilt(venue.name ?? "").flatMap(({ name, price }): SeatSection[] => {
+    const row = rows.find((r) => r.name === name);
+    return row ? [{ id: row.id, name, price, seats: under(row.id).map(seatOf) }] : [];
+  });
 }
 
 async function venueFrom(all: readonly Resource[], id: string, span: AvailabilitySlot): Promise<VenueView> {
