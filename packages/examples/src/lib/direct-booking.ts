@@ -1,10 +1,10 @@
 import type { DeltaT } from "@open-deltat/client";
 import { costsMore, priceNow } from "./agreed-price";
+import { holdWhoIsFree } from "./anyone-free";
 import {
   NOT_OPEN_YET,
   REQUESTS_ONLY,
   commitHold,
-  holdTogether,
   isHiddenFrom,
   openTime,
   ownsAll,
@@ -18,6 +18,7 @@ import { formatMoney } from "./money";
 import { cancelMyBooking, listMyBookings,type MyBooking, type MyBookingsDeps } from "./my-bookings";
 import { askedOf, isOpenAt, needsApproval, type Asked, type CancelRule } from "./booking-rules";
 import { keepsHours, timesIn, wholeDay } from "./offered-times";
+import { isList, itemsOf } from "./people-list";
 import { readPlaceDay } from "./place-service";
 import { isPlace } from "./place-times";
 import type { BookableRecord } from "./public-bookables";
@@ -52,6 +53,8 @@ export interface HeldTime extends Slot {
   readonly holdId: string;
   readonly expiresAt: number;
   readonly calendar: BookableRecord;
+  /** The names of what is held on it, or null on a calendar without a plan. */
+  readonly names: readonly string[] | null;
   readonly totalCents: number;
   /** Paid by card to be booked. Otherwise a price is paid to the owner directly. */
   readonly paidByCard: boolean;
@@ -95,7 +98,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       if (!isOwner && calendar.bookingMode === "request") return fail(`${REQUESTS_ONLY} Use find_meeting_times and request_meeting.`);
       const read = async (): Promise<FreeTime[]> => {
         if (isPlace(calendar)) {
-          const names = new Map(calendar.floor.items.map((i) => [i.id, i.name]));
+          const names = new Map(itemsOf(calendar.floor).map((i) => [i.id, i.name]));
           return (await readPlaceDay(deps, calendarId, day, account)).map((t) => ({ ...t, free: t.free.flatMap((id) => names.get(id) ?? []), needsApproval: false }));
         }
         const midnights = wholeDay({ week: {}, timezone: calendar.timezone }, day);
@@ -116,8 +119,9 @@ export function createDirectBookings(deps: DirectBookingDeps) {
     },
 
     /**
-     * Hold one time on a calendar, or on every one of these tables or seats of its plan. `agreedCents`
-     * is what the person was told it costs, perhaps by another site's search; null when nobody said.
+     * Hold one time on a calendar, or on every one of these tables or seats of its plan. Without names, a
+     * list of people or rooms gives whoever is free. `agreedCents` is what the person was told it costs,
+     * perhaps by another site's search; null when nobody said.
      */
     async hold(
       caller: HoldCaller & { readonly account: string },
@@ -129,23 +133,26 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       const byName = new Map(calendar.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
       const unknown = names.find((name) => !byName.has(name.trim().toLowerCase()));
       if (unknown !== undefined) return fail(`There is no ${unknown} here. find_free_times lists what there is.`);
-      if (calendar.floor && names.length === 0) return fail("Say which tables or seats, by the names find_free_times gives.");
-      const ids = calendar.floor ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
-      const rose = agreedCents === null ? null : priceRose(ids, agreedCents, calendar.currency);
+      const anyone = names.length === 0 && isList(calendar.floor);
+      if (calendar.floor && names.length === 0 && !anyone) return fail("Say which tables or seats, by the names find_free_times gives.");
+      const picked = calendar.floor && !anyone ? names.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []) : [calendarId];
+      const rose = agreedCents === null || anyone ? null : priceRose(picked, agreedCents, calendar.currency);
       if (rose) return fail(rose);
-      const counted = !ownsAll(registry, ids, caller.account);
-      if (counted && deps.holdBudget.ask(caller, ids.length) !== "allowed") return fail("Too many holds just now. Try again later.");
+      const counted = !ownsAll(registry, picked, caller.account);
+      if (counted && deps.holdBudget.ask(caller, picked.length) !== "allowed") return fail("Too many holds just now. Try again later.");
       const end = start + calendar.slotMinutes * 60_000;
-      const held = await holdTogether(deps, ids, start, end, caller.account);
+      const held = await holdWhoIsFree(deps, picked, { start, end }, caller.account, agreedCents);
       if (!held.ok) {
-        if (counted) deps.holdBudget.refused(caller, ids.length);
+        if (counted) deps.holdBudget.refused(caller, picked.length);
         return held;
       }
+      const { ids } = held.value;
       return {
         ok: true,
         value: {
           ...held.value,
           calendar,
+          names: calendar.floor && calendar.floor.items.filter((i) => ids.includes(i.id)).map((i) => i.name),
           start,
           end,
           totalCents: priceNow(registry, ids).amountCents,

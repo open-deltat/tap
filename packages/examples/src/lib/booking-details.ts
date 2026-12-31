@@ -123,7 +123,7 @@ export interface BookingDetailsStore {
 
 /** Long enough that a row is never older than the kernel read the sweep compares it with. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
-const MAX_ROWS = 100_000;
+export const MAX_ROWS = 100_000;
 /** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
 const MAX_ROWS_WITH_IMPORT = MAX_ROWS / 2;
 

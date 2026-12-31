@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { Price, priceToAsk } from "./agreed-price";
+import { holdWhoIsFree, type Held } from "./anyone-free";
 import * as service from "./bookable-service";
 import type { Outcome } from "./bookable-service";
-import { CEILINGS, type CancelRule, type Filled } from "./booking-rules";
+import { CEILINGS, type Filled } from "./booking-rules";
 import { aboutCalendars, type GuestNotes, type MailReach } from "./guest-mail";
 import type { HoldBudget, HoldCaller } from "./hold-budget";
 
@@ -15,7 +16,8 @@ export type GuestDeps = service.LimitedHoldDeps & { readonly mail: GuestNotes };
 export const PickedIds = z.array(z.string()).min(1, "Pick one.").max(CEILINGS.together, `At most ${CEILINGS.together} can be booked together.`);
 
 /**
- * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. `mail` is
+ * Hold one time on a calendar, or on several tables or seats of one plan: all of them or none. The id of
+ * a calendar with a list of people or rooms asks for whoever is free, and `ids` says who it is. `mail` is
  * who a confirmation can still go to, so that the form can say before booking when none will come.
  */
 export async function holdPicked(
@@ -24,7 +26,7 @@ export async function holdPicked(
   ids: readonly string[],
   start: number,
   end: number
-): Promise<Outcome<{ holdId: string; expiresAt: number; cancel: CancelRule; mail: MailReach }>> {
+): Promise<Outcome<Held & { mail: MailReach }>> {
   const { account } = guest;
   // Enforced here rather than in the UI, so the booker's sign-in prompt is a courtesy and this is
   // the actual gate.
@@ -33,12 +35,12 @@ export async function holdPicked(
   const verdict = counted ? deps.budget.ask(guest, ids.length) : "allowed";
   if (verdict === "sign-in" && deps.canSignIn) return service.SIGN_IN_REQUIRED;
   if (verdict !== "allowed") return { ok: false, error: "Too many holds just now. Try again later." };
-  const held = await service.holdTogether(deps, ids, start, end, account);
+  const held = await holdWhoIsFree(deps, ids, { start, end }, account);
   if (!held.ok) {
     if (counted) deps.budget.refused(guest, ids.length);
     return held;
   }
-  return { ok: true, value: { ...held.value, mail: deps.mail.reach(aboutCalendars(deps.registry, ids), account) } };
+  return { ok: true, value: { ...held.value, mail: deps.mail.reach(aboutCalendars(deps.registry, held.value.ids), account) } };
 }
 
 type Settled = ({ readonly kind: "booked" } & service.Booked) | { readonly kind: "costs_more"; readonly price: Price };

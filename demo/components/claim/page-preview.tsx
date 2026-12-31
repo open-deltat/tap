@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import type { Prepared } from "@open-deltat/examples/actions/handover";
 import { isOpenAt, type BookingMode, type Opening } from "@open-deltat/examples/lib/booking-rules";
 import { offeredTimes } from "@open-deltat/examples/lib/offered-times";
+import { weekOf } from "@open-deltat/examples/lib/own-hours";
+import { isList } from "@open-deltat/examples/lib/people-list";
 import { dayKeyIn, pickerDateOf, type DayKey } from "@/components/booking/open-days";
 import { formatPrice } from "@/components/booking/price";
 import { FloorSurface, ItemShape, MarkShape } from "@/components/floor/floor-drawing";
@@ -21,8 +23,11 @@ export function PagePreview({ calendar, turnoverMinutes, opening, label }: { cal
   const [today] = useState(() => dayKeyIn(Date.now(), timezone));
   const days = useMemo(() => {
     const isOpen = isOpenAt(opening, timezone);
-    return nextWeek(today).map((day) => ({ day, times: offeredTimes({ week, timezone, slotMinutes, turnoverMinutes, fromDay: day, toDay: day }).filter((t) => isOpen(t.start)) }));
-  }, [today, week, timezone, slotMinutes, turnoverMinutes, opening]);
+    // On a list each has the times of their own hours, and a guest without a preference sees all of them.
+    const weeks = isList(floor) ? floor.items.map((i) => weekOf({ week, floor }, i.id)) : [week];
+    const timesOf = (day: DayKey) => weeks.flatMap((theirs) => offeredTimes({ week: theirs, timezone, slotMinutes, turnoverMinutes, fromDay: day, toDay: day })).filter((t) => isOpen(t.start));
+    return nextWeek(today).map((day) => ({ day, times: [...new Map(timesOf(day).map((t) => [t.start, t])).values()].sort((a, b) => a.start - b.start) }));
+  }, [today, week, floor, timezone, slotMinutes, turnoverMinutes, opening]);
   const [picked, setPicked] = useState<DayKey | null>(null);
   const open = days.filter((d) => d.times.length > 0);
   const shown = open.find((d) => d.day === picked) ?? open[0];
@@ -41,6 +46,15 @@ export function PagePreview({ calendar, turnoverMinutes, opening, label }: { cal
           <p className="text-xl font-semibold tracking-tight text-balance text-dt-ink [overflow-wrap:anywhere]">{name}</p>
           <p className="mt-1 text-sm text-dt-ink-2">{facts.filter(Boolean).join(" · ")}</p>
         </div>
+        {isList(floor) ? (
+          <ul aria-label="People or rooms" className="flex flex-wrap gap-1.5">
+            {floor.items.map(({ id, name: called }) => (
+              <li key={id} className="rounded-full bg-dt-sunken px-3 py-1.5 text-sm font-medium text-dt-ink [overflow-wrap:anywhere]">
+                {called}
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {shown ? (
           <>
             <div role="group" aria-label="Day" className="grid grid-cols-7 gap-1.5">
@@ -76,7 +90,7 @@ export function PagePreview({ calendar, turnoverMinutes, opening, label }: { cal
         ) : (
           <p className="py-6 text-center text-sm text-dt-ink-2">No opening hours yet.</p>
         )}
-        {floor ? (
+        {floor && !isList(floor) ? (
           // Nothing is pressed here, so the whole room fits instead of scrolling.
           <FloorSurface room={floor} drawn={floor} label={`Floor plan of ${name}`} style={{ minWidth: 0 }}>
             {floor.marks.map((mark, i) => (

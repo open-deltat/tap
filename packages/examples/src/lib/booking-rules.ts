@@ -224,6 +224,8 @@ export interface Refusal {
   readonly asked?: Asked;
   /** The time they held cannot be booked any more, so they have to pick again. */
   readonly isLost?: true;
+  /** Somebody else was quicker, or the owner is at it: what they picked is not free. Another one may be. */
+  readonly isTaken?: true;
 }
 
 /** What somebody has to fill in, beside their name. */
@@ -474,13 +476,14 @@ export function checkFilled(asked: Asked, filled: Filled): { ok: true; value: To
 }
 
 /** The rules that somebody who books should know, in plain sentences. Nothing for what is as usual. */
-export function rulesInWords({ rules, hasPlan }: { readonly rules: BookingRules; readonly hasPlan: boolean }): string[] {
+export function rulesInWords({ rules, hasPlan, isList = false }: { readonly rules: BookingRules; readonly hasPlan: boolean; readonly isList?: boolean }): string[] {
+  const [one, several] = isList ? ["person or room", "people or rooms"] : ["table or seat", "tables or seats"];
   const { ahead, noticeMinutes, bookingsPerPerson, bookingsPerDay, bookingsPerWeek, mostTogether, cancel } = rules;
   return [
     ahead.kind === "dates" ? `Open for the days from ${dateInWords(ahead.from)} to ${dateInWords(ahead.to)}.` : `Can be booked up to ${plural(ahead.days, "day")} ahead.`,
     ...(noticeMinutes > 0 ? [`Has to be booked at least ${inDaysAndHours(noticeMinutes)} before it starts.`] : []),
     ...(bookingsPerPerson !== null ? [`One person can have ${plural(bookingsPerPerson, "booking")} ahead here.`] : []),
-    ...(hasPlan && mostTogether !== null ? [`One person can have ${plural(mostTogether, "table or seat", "tables or seats")} at the same time.`] : []),
+    ...(hasPlan && mostTogether !== null ? [`One person can have ${plural(mostTogether, one, several)} at the same time.`] : []),
     ...(bookingsPerDay !== null ? [`Takes ${plural(bookingsPerDay, "booking")} a day.`] : []),
     ...(bookingsPerWeek !== null ? [`Takes ${plural(bookingsPerWeek, "booking")} a week.`] : []),
     ...(cancel.kind !== "always" ? [cancelInWords(cancel)] : []),

@@ -1,7 +1,8 @@
 import type { DeltaT } from "@open-deltat/client";
 import { normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry, type NotOpenYet } from "./public-bookables";
-import { DAY_NAMES, minutesOf, weekProblem, type WeekHours } from "../examples/builder/schedule";
-import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, validateWeek, type Outcome } from "./bookable-service";
+import type { WeekHours } from "../examples/builder/schedule";
+import { ALLOWED_SLOT_MINUTES, isKnownTimeZone, type Outcome } from "./bookable-service";
+import { checkOwnWeeks, checkWeek } from "./check-week";
 import {
   checkPrice,
   cancelOwnedBooking,
@@ -15,9 +16,11 @@ import {
 } from "./owned-calendar-service";
 import { DEFAULT_RULES, changeRules, whyNobodyCanBook, type BookingMode, type BookingRules } from "./booking-rules";
 import { closeForOnce, closedTimes, openAgain, type ClosedTime, type CloseInput } from "./closed-times";
-import { readPlaceDay, setFloorPlan } from "./place-service";
+import { changePeople, readPlaceDay, setFloorPlan } from "./place-service";
 import type { PlaceTime } from "./place-times";
 import type { FloorPlan } from "./floor-plan";
+import { openWeek, weeksTogether } from "./own-hours";
+import { changeList, isList, type ListChange, type NextListed, type Plan } from "./people-list";
 import { DEFAULT_DISPLAY, checkDisplay, type Display } from "./calendar-displays";
 import type { BookingDetailsStore } from "./booking-details";
 import type { Cancelling } from "./cancelling";
@@ -97,8 +100,8 @@ export interface MyCalendar {
   readonly price: { readonly cents: number; readonly currency: string } | null;
   /** How its public booking page looks, unless it has a plan. */
   readonly display: Display;
-  /** The tables or seats people pick from; null where they book the calendar itself. */
-  readonly floor: FloorPlan | null;
+  /** The tables, seats, people or rooms to pick from; null where the calendar itself is booked. */
+  readonly floor: Plan | null;
   /** What and where search shows it as; null while it is not in search. */
   readonly listing: Listing | null;
   /** The public page where people book (or ask for) a time. */
@@ -126,6 +129,8 @@ export interface CreateCalendarInput {
   display?: string;
   /** A FloorPlanInput (floor-plan.ts), checked like everything from outside. */
   floor?: unknown;
+  /** People or rooms to pick from instead of a plan, each with hours of its own or the calendar's (people-list.ts). */
+  people?: ListChange["add"];
   /** Only from lib/import: made, but closed to everybody until openOwnedCalendar. */
   notOpenYet?: NotOpenYet;
   /** Only from example-service.ts, which has its own limits. */
@@ -186,6 +191,8 @@ export interface MyCalendarsService {
   setDisplay(owner: string, calendarId: string, display: string): Promise<Outcome<MyCalendar>>;
   /** Draw the tables or seats of a calendar the caller owns, change the drawing, or drop it with null and the `revision` it has. */
   setFloor(owner: string, calendarId: string, plan: unknown, revision?: number): Promise<Outcome<MyCalendar>>;
+  /** Add people or rooms to a calendar the caller owns, change some, or take some off it. */
+  changePeople(owner: string, calendarId: string, change: ListChange): Promise<Outcome<MyCalendar>>;
   /** The plan of a calendar the caller owns, and with a day (YYYY-MM-DD) what is free at each time on it. */
   readFloor(owner: string, calendarId: string, day: string | null): Promise<Outcome<{ calendar: MyCalendar; floor: FloorPlan; times: PlaceTime[] }>>;
   /** Close a calendar the caller owns for once, or only `tables` of its plan, given by name. */
@@ -229,46 +236,6 @@ function checkZone(zone: string): Outcome<string> {
 /** The zones a calendar can be in, for somebody to pick from. */
 export const calendarZones = (): string[] => ["UTC", ...Intl.supportedValuesOf("timeZone").filter((zone) => zone !== "UTC" && checkZone(zone).ok)];
 
-/**
- * The checks a person would make reading the hours back: every block readable and forwards, no two
- * blocks on a day overlapping, and at least one block long enough for one slot. Counts and the
- * empty week are left to validateWeek, the gate the dashboard shares.
- */
-function checkHours(week: WeekHours, slotMinutes: number): Outcome<null> {
-  const problem = weekProblem(week);
-  if (problem !== null) return fail(problem);
-
-  const parsed = DAY_NAMES.map((label, dow) => ({
-    label,
-    blocks: (week[dow] ?? []).flatMap((b) => {
-      const from = minutesOf(b.start);
-      const to = minutesOf(b.end);
-      return from === null || to === null ? [] : [{ text: `${b.start}-${b.end}`, from, to }];
-    }),
-  }));
-
-  for (const day of parsed) {
-    const sorted = [...day.blocks].sort((a, b) => a.from - b.from);
-    const clash = sorted.findIndex((b, i) => i > 0 && b.from < (sorted[i - 1]?.to ?? 0));
-    const first = sorted[clash - 1];
-    const second = sorted[clash];
-    if (clash > 0 && first && second) return fail(`Two blocks overlap on ${day.label}: ${first.text} and ${second.text}.`);
-  }
-
-  const lengths = parsed.flatMap((d) => d.blocks.map((b) => b.to - b.from));
-  if (lengths.length > 0 && Math.max(...lengths) < slotMinutes) {
-    return fail(`No block is long enough for a ${slotMinutes}-minute slot. Open for longer, or make one booking shorter.`);
-  }
-  return ok(null);
-}
-
-function checkWeek(week: WeekHours, slotMinutes: number): Outcome<null> {
-  const readable = checkHours(week, slotMinutes);
-  if (!readable.ok) return readable;
-  const gated = validateWeek(week);
-  return gated.ok ? ok(null) : gated;
-}
-
 function checkName(raw: string): Outcome<string> {
   if (raw.trim() === "") return fail("Give it a name, for example Consultations.");
   try {
@@ -276,6 +243,18 @@ function checkName(raw: string): Outcome<string> {
   } catch (err) {
     return fail(err instanceof Error ? err.message : "That name will not work.");
   }
+}
+
+/** The people or rooms a new calendar starts with, none where nobody asked for any. */
+function checkPeople({ people, floor }: CreateCalendarInput, slotMinutes: number, capacity: number, mode: BookingMode): Outcome<readonly NextListed[]> {
+  if (people === undefined) return ok([]);
+  if (floor != null) return fail("A calendar has a floor plan or a list of people or rooms, not both.");
+  if (capacity !== 1) return fail("Each person or room is booked by itself, so leave the capacity at 1.");
+  if (mode !== "instant") return fail("People or rooms on one calendar are booked directly. Turn meeting requests off.");
+  const list = changeList([], { add: people });
+  if (!list.ok) return list;
+  const hours = checkOwnWeeks(list.value, slotMinutes);
+  return hours.ok ? list : hours;
 }
 
 export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
@@ -305,7 +284,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     takesMeetingRequests: takesRequestsIn(record.bookingMode),
     rules: record.rules,
     nobodyCanBook: isKnownTimeZone(record.timezone)
-      ? whyNobodyCanBook({ ...record, turnoverMinutes: bufferMinutesOf(kernel.bufferAfter) }, now())
+      ? whyNobodyCanBook({ ...record, week: openWeek(record), turnoverMinutes: bufferMinutesOf(kernel.bufferAfter) }, now())
       : "Nobody can book: this calendar's time zone could not be read. Whoever runs this site has to correct it.",
     capacity: kernel.capacity,
     bufferMinutes: bufferMinutesOf(kernel.bufferAfter),
@@ -344,7 +323,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
   /** Everything checkable before a resource exists, so a refusal writes nothing. */
   const check = (
     input: CreateCalendarInput
-  ): Checked<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display; bookingMode: BookingMode; rules: BookingRules }> => {
+  ): Checked<{ timezone: string; slotMinutes: number; week: WeekHours; capacity: number; bufferMinutes: number; display: Display; bookingMode: BookingMode; rules: BookingRules; people: readonly NextListed[] }> => {
     const name = about("name", checkName(input.name));
     if (!name.ok) return name;
     const timezone = about("timezone", checkZone(input.timezone));
@@ -361,11 +340,13 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
     const hours = about("week", checkWeek(week, slotMinutes));
     if (!hours.ok) return hours;
     const bookingMode = modeFor(input.takesMeetingRequests ?? false);
+    const people = about("people", checkPeople(input, slotMinutes, capacity, bookingMode));
+    if (!people.ok) return people;
     const display = checkDisplay(input.display ?? DEFAULT_DISPLAY, { capacity, bufferMinutes, takesMeetingRequests: bookingMode !== "instant" });
     if (!display.ok) return display;
-    const rules = about("rules", changeRules({ rules: DEFAULT_RULES, timezone: timezone.value, week, slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now()));
+    const rules = about("rules", changeRules({ rules: DEFAULT_RULES, timezone: timezone.value, week: weeksTogether([week, ...people.value.flatMap((p) => (p.week ? [p.week] : []))]), slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now()));
     if (!rules.ok) return rules;
-    return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value, bookingMode, rules: rules.value });
+    return ok({ timezone: timezone.value, slotMinutes, week, capacity, bufferMinutes, display: display.value, bookingMode, rules: rules.value, people: people.value });
   };
 
   return {
@@ -390,7 +371,7 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (deps.mayCreate?.(owner) === false) return fail(ONLY_OWNERS);
       const checked = check(input);
       if (!checked.ok) return checked;
-      const { timezone, slotMinutes, week, capacity, bufferMinutes, display, bookingMode, rules } = checked.value;
+      const { timezone, slotMinutes, week, capacity, bufferMinutes, display, bookingMode, rules, people } = checked.value;
       const counts = input.example ? 0 : 1;
       const noRoom = input.example ? null : noRoomFor(owner);
       if (noRoom !== null) return fail(noRoom);
@@ -419,7 +400,11 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
           priceCents: input.price?.cents ?? null,
           currency: input.price?.currency,
         }).catch((): Outcome<BookableRecord> => ({ ok: false, error: "The opening hours could not be written, so nothing was created." }));
-        const saved = open.ok && input.floor != null ? await setFloorPlan(deps, { id, owner, plan: input.floor }) : open;
+        const withPlan = () => {
+          if (input.floor != null) return setFloorPlan(deps, { id, owner, plan: input.floor });
+          return people.length > 0 ? changePeople(deps, { id, owner, change: { add: people } }) : open;
+        };
+        const saved = open.ok ? await withPlan() : open;
         if (!saved.ok) {
           await discardHalfMade(id, owner);
           return saved;
@@ -450,13 +435,15 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (hoursChange) {
         const hours = checkWeek(week, slotMinutes);
         if (!hours.ok) return hours;
+        const own = isList(record.floor) ? checkOwnWeeks(record.floor.items, slotMinutes) : null;
+        if (own && !own.ok) return own;
       }
       const name = input.name === undefined ? null : checkName(input.name);
       if (name && !name.ok) return name;
       const mode = input.takesMeetingRequests === undefined ? record.bookingMode : modeFor(input.takesMeetingRequests);
       const fits = checkDisplay(record.display, { capacity, bufferMinutes, takesMeetingRequests: mode !== "instant" });
       if (!fits.ok) return fits;
-      const rules = changeRules({ ...record, week, slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now());
+      const rules = changeRules({ ...record, week: openWeek({ ...record, week }), slotMinutes, turnoverMinutes: bufferMinutes }, input.rules ?? {}, now());
       if (!rules.ok) return rules;
 
       // INV-01's direction: fewer places or longer turnover could leave booked times overlapping
@@ -556,14 +543,23 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       return resource ? ok(view(set.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
     },
 
+    async changePeople(owner, calendarId, change) {
+      const changed = await changePeople(deps, { id: calendarId, owner, change });
+      if (!changed.ok) return changed;
+      const resource = await deps.dt.resources.find(calendarId).catch(() => null);
+      return resource ? ok(view(changed.value, resource)) : fail("That was saved, but the calendar could not be read back just now.");
+    },
+
     async readFloor(owner, calendarId, day) {
       const record = deps.registry.authorizeOwner(calendarId, owner);
       if (!record) return fail(NOT_YOURS);
-      if (!record.floor) return fail("This calendar has no floor plan. Draw one with set_floor_plan.");
+      const { floor } = record;
+      if (!floor) return fail("This calendar has no floor plan. Draw one with set_floor_plan.");
+      if (isList(floor)) return fail("This calendar has a list of people or rooms instead of a floor plan. list_calendars shows it, and find_free_times what is free.");
       const read = await Promise.all([deps.dt.resources.find(calendarId), day === null ? [] : readPlaceDay(deps, calendarId, day, owner)]).catch(() => null);
       if (!read?.[0]) return fail(READ_FAILED);
       const [resource, times] = read;
-      return ok({ calendar: view(record, resource), floor: record.floor, times });
+      return ok({ calendar: view(record, resource), floor, times });
     },
 
     async close(owner, calendarId, { tables, ...when }) {
@@ -571,7 +567,9 @@ export function createMyCalendars(deps: MyCalendarsDeps): MyCalendarsService {
       if (!record) return fail(NOT_YOURS);
       const byName = new Map(record.floor?.items.map((i) => [i.name.toLowerCase(), i.id]));
       const unknown = tables?.find((name) => !byName.has(name.trim().toLowerCase()));
-      if (unknown !== undefined) return fail(`There is no ${unknown} on the plan. get_floor_plan lists the names.`);
+      if (unknown !== undefined) {
+        return fail(isList(record.floor) ? `There is no ${unknown} here, only ${record.floor.items.map((i) => i.name).join(", ")}.` : `There is no ${unknown} on the plan. get_floor_plan lists the names.`);
+      }
       const items = tables && tables.flatMap((name) => byName.get(name.trim().toLowerCase()) ?? []);
       const closed = await closeForOnce(deps, { id: calendarId, owner, close: { ...when, items } }).catch(() => null);
       if (!closed) return fail("It could not be closed just now. Look at list_closed_times, then try again.");

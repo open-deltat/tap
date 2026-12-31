@@ -1,7 +1,7 @@
 import type { DeltaT } from "@open-deltat/client";
 import { isOpaqueRef, whoBooked, type BookingDetailsStore, type BookingSource, type Who } from "./booking-details";
 import type { Outcome } from "./bookable-service";
-import { wholeDay } from "./offered-times";
+import { dayAt } from "./own-hours";
 import { nameTogether, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 
 // The bookings on the calendars an account owns, for its agent: the same ones the dashboard shows,
@@ -58,7 +58,7 @@ export async function listOwnerBookings(
   const records = owned ? [owned] : deps.registry.listOwned(owner).filter((r) => !r.example);
 
   const inOne = async (record: BookableRecord) => {
-    const [first, last] = [wholeDay(record, fromDay), wholeDay(record, toDay)];
+    const [first, last] = [dayAt(record, record.id, fromDay), dayAt(record, record.id, toDay)];
     if (!first || !last) return [];
     const ids = resourceIdsOf(record);
     const found = Object.values(await deps.dt.bookings.getMany(ids, { start: first.start, end: last.end })).flat();

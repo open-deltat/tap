@@ -5,6 +5,7 @@
   "license": "MIT",
   "type": "module",
   "exports": {
+    "./busy-hours": "./src/busy-hours.ts",
     "./utils": "./src/utils.ts",
     "./time": "./src/time.ts"
   },

@@ -8,6 +8,8 @@ import { describeInstant, describeSpan } from "./meeting-request-service";
 import { BUFFER_RULE, CAPACITY_RULE, MAX_BUFFER_MINUTES, MAX_CALENDARS_PER_OWNER, MAX_CAPACITY, type ClosedView, type CreateCalendarInput, type MyCalendar, type MyCalendarsService, type PriceInput } from "./my-calendars";
 import { DEFAULT_DISPLAY, DISPLAY_NAMES, DISPLAYS } from "./calendar-displays";
 import { KIND_NAMES, MAX_PLACE_LENGTH } from "./listings";
+import { isList } from "./people-list";
+import { describePeople, peopleArgs, toAdded, toListChange } from "./people-mcp";
 import { fromWeek, toWeek } from "./weekly-hours";
 import type { MeetingsCaller } from "./meetings-mcp";
 
@@ -22,7 +24,7 @@ const refused = (message: string) => ({
 });
 
 export const CALENDAR_INSTRUCTIONS =
-  "Create calendars with create_calendar, change them with update_calendar, delete them with delete_calendar, and find yours with list_my_calendars. For a restaurant, cinema or anything where people pick their table or seat, pass a floor_plan to create_calendar, or draw it later with set_floor_plan. Before creating calendars for a business, call how_to_model_calendars.";
+  "Create calendars with create_calendar, change them with update_calendar, delete them with delete_calendar, and find yours with list_my_calendars. For a restaurant, cinema or anything where people pick their table or seat, pass a floor_plan to create_calendar, or draw it later with set_floor_plan. For several people or rooms on one page, such as a practice with three doctors, pass people_or_rooms; change them with change_people_or_rooms. Before creating calendars for a business, call how_to_model_calendars.";
 
 const Block = z.strictObject({
   from: z.string().max(5).describe("Opening time, HH:MM in the calendar's time zone, e.g. 09:00"),
@@ -35,6 +37,7 @@ const Day = z.array(Block).max(6).optional();
 export const WeeklyHours = z
   .strictObject({ sunday: Day, monday: Day, tuesday: Day, wednesday: Day, thursday: Day, friday: Day, saturday: Day })
   .describe("Opening hours per weekday, blocks not overlapping; leave a day out to keep it closed");
+const PEOPLE = peopleArgs(WeeklyHours);
 
 const describeCalendar = (c: MyCalendar) => ({
   calendar_id: c.id,
@@ -49,7 +52,8 @@ const describeCalendar = (c: MyCalendar) => ({
   buffer_minutes: c.bufferMinutes,
   price: c.price && { amount: c.price.cents / 100, currency: c.price.currency },
   display: c.display,
-  floor_plan: c.floor && { tables_or_seats: c.floor.items.length, revision: c.floor.revision },
+  floor_plan: c.floor && !isList(c.floor) ? { tables_or_seats: c.floor.items.length, revision: c.floor.revision } : null,
+  ...(isList(c.floor) && { people_or_rooms: describePeople(c.floor) }),
   search_listing: c.listing && { kind: c.listing.kind, place: c.listing.place, latitude: c.listing.lat, longitude: c.listing.lon, website: c.listing.website ?? null },
   booking_link: c.bookingLink,
   // Only on one brought over from elsewhere that nobody can book on yet; switch_import opens it.
@@ -106,6 +110,7 @@ export const CreateCalendarArgs = z.strictObject({
   buffer_minutes: BufferMinutes.optional(),
   price: Price.optional().describe("Leave out when booking is free"),
   floor_plan: FloorPlanArg.optional(),
+  people_or_rooms: PEOPLE.onCreate.optional(),
   display: Display.optional().describe(`How the public booking page looks. Defaults to ${DEFAULT_DISPLAY}; how_to_model_calendars lists the views`),
 });
 export type CreateCalendarArgs = z.infer<typeof CreateCalendarArgs>;
@@ -121,11 +126,14 @@ export const toCreateInput = (args: CreateCalendarArgs): CreateCalendarInput => 
   bufferMinutes: args.buffer_minutes,
   price: args.price && toPrice(args.price),
   floor: args.floor_plan && toFloorPlanInput(args.floor_plan),
+  people: args.people_or_rooms && toAdded(args.people_or_rooms),
   display: args.display,
 });
 
 const AFTER_PLAN =
   "People pick a table or seat at the booking_link, and each one also has its own link: the same address with its id at the end. Look at the page once, or show it to the person: is everything where it really stands?";
+const AFTER_PEOPLE =
+  "People pick somebody, or anyone who is free, at the booking_link, and each one also has their own link: the same address with their id at the end. When one is away for a day, use close_for_once with their name.";
 
 export function registerCalendarTools(server: McpServer, calendars: MyCalendarsService, caller: MeetingsCaller): void {
   server.registerTool(
@@ -133,7 +141,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "My calendars",
       description:
-        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its booking_rules (how many, how far ahead, until when people can cancel, what they are asked), nobody_can_book when those rules leave no time to book (tell the owner), its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
+        "Use this when you own calendars and need a calendar_id (for create_booking_pass, list_meeting_requests, update_calendar or delete_calendar), or want to read back how one is set up: it lists the calendars you own, each with its name, time zone, weekly_hours, slot length (slot_minutes), how many bookings can overlap (capacity), turnover after each booking (buffer_minutes), whether it takes meeting requests, its booking_rules (how many, how far ahead, until when people can cancel, what they are asked), nobody_can_book when those rules leave no time to book (tell the owner), its price, how its booking page looks (display), how many tables or seats its floor_plan has (null without one; get_floor_plan shows it), its people_or_rooms with their own weekly_hours where it has a list of them, what search shows (search_listing, null when only people with the link can find it), its public booking_link, and when it was created. Only your own calendars are listed; anyone else gets an empty list.",
       annotations: { readOnlyHint: true, idempotentHint: true },
       inputSchema: {},
     },
@@ -148,13 +156,13 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Create a calendar",
       description:
-        `Use this to create a calendar for the signed-in person: one thing that can be booked, such as a person, a room, a table or a machine. It belongs to their account; nobody else can see or change it. Give it a name and a place-based time zone; opening hours default to monday to friday, 09:00 to 17:00. For identical places that can be booked at the same time (a class of 12, five bikes), set capacity; for time to reset after each booking, set buffer_minutes. When people pick their own table or seat, pass a floor_plan: one calendar is then the whole restaurant or one cinema screen, and every table or seat on it is booked by itself. When the person has limits or needs to know something from their guests, set booking_rules. For a business, call how_to_model_calendars first. It returns the calendar as list_my_calendars shows it, with its booking_link to share. Next: share the booking_link, or create_booking_pass to let one person's agent book directly. One account can have up to ${MAX_CALENDARS_PER_OWNER} calendars; change one with update_calendar, remove one with delete_calendar.`,
+        `Use this to create a calendar for the signed-in person: one thing that can be booked, such as a person, a room, a table or a machine. It belongs to their account; nobody else can see or change it. Give it a name and a place-based time zone; opening hours default to monday to friday, 09:00 to 17:00. For identical places that can be booked at the same time (a class of 12, five bikes), set capacity; for time to reset after each booking, set buffer_minutes. When people pick their own table or seat, pass a floor_plan: one calendar is then the whole restaurant or one cinema screen, and every table or seat on it is booked by itself. When several people or rooms can each be booked on one page (a practice's doctors, a salon, a garage's lifts, courts), pass people_or_rooms, each with hours of their own where they differ. When the person has limits or needs to know something from their guests, set booking_rules. For a business, call how_to_model_calendars first. It returns the calendar as list_my_calendars shows it, with its booking_link to share. Next: share the booking_link, or create_booking_pass to let one person's agent book directly. One account can have up to ${MAX_CALENDARS_PER_OWNER} calendars; change one with update_calendar, remove one with delete_calendar.`,
       inputSchema: CreateCalendarArgs.shape,
     },
     async (args) => {
       const made = await calendars.create(caller.principalId, toCreateInput(args), caller.contact);
       if (!made.ok) return refused(made.error);
-      if (made.value.floor) return ok({ ...describeCalendar(made.value), next: AFTER_PLAN });
+      if (made.value.floor) return ok({ ...describeCalendar(made.value), next: isList(made.value.floor) ? AFTER_PEOPLE : AFTER_PLAN });
       return ok({
         ...describeCalendar(made.value),
         next: "Share the booking_link, or call create_booking_pass with this calendar_id to let one person's agent book directly. Only people with the link can find it; list_calendar_in_search opens it to strangers, if the person wants that.",
@@ -167,7 +175,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Change a calendar",
       description:
-        "Use this when you own a calendar and want to change its name, weekly hours, slot length, places at the same time (capacity), turnover (buffer_minutes), price, whether it takes meeting requests, or its booking_rules (limits per person, day and week, how far ahead, until when people can cancel, what they are asked). Pass only what changes; tables and seats are changed with set_floor_plan. Bookings already made stay booked, even outside new hours. Fewer places or longer turnover is refused while the calendar has future bookings, because they might no longer fit. Only the calendar's owner can change it; it returns the calendar as list_my_calendars shows it.",
+        "Use this when you own a calendar and want to change its name, weekly hours, slot length, places at the same time (capacity), turnover (buffer_minutes), price, whether it takes meeting requests, or its booking_rules (limits per person, day and week, how far ahead, until when people can cancel, what they are asked). Pass only what changes; tables and seats are changed with set_floor_plan, people or rooms with change_people_or_rooms. weekly_hours here are those of everybody on a list who has none of their own. Bookings already made stay booked, even outside new hours. Fewer places or longer turnover is refused while the calendar has future bookings, because they might no longer fit. Only the calendar's owner can change it; it returns the calendar as list_my_calendars shows it.",
       inputSchema: {
         calendar_id: CalendarId,
         name: z.string().max(60).optional().describe("The new name; at most 60 characters"),
@@ -196,6 +204,20 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
   );
 
   server.registerTool(
+    "change_people_or_rooms",
+    {
+      title: "Add, change or remove people or rooms",
+      description:
+        "Use this when you own a calendar and somebody starts, leaves, is renamed or works other days, or a room is added: add, change and remove go in one call, and everybody not named stays as they are. Somebody's own weekly_hours may lie outside the calendar's, such as one person's Saturday, and nobody else opens then. A calendar without a list gets one with the first add; it must not have bookings of its own to come. Bookings already made stay, also outside new hours. Removing somebody who has bookings to come is refused: close their days with close_for_once, and cancel or wait for those bookings first. For one day off, use close_for_once and not this. It returns the calendar as list_my_calendars shows it.",
+      inputSchema: { calendar_id: CalendarId, ...PEOPLE.onChange },
+    },
+    async ({ calendar_id, ...change }) => {
+      const changed = await calendars.changePeople(caller.principalId, calendar_id, toListChange(change));
+      return changed.ok ? ok(describeCalendar(changed.value)) : refused(changed.error);
+    }
+  );
+
+  server.registerTool(
     "set_floor_plan",
     {
       title: "Draw the tables or seats",
@@ -210,7 +232,7 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     async ({ calendar_id, floor_plan, revision }) => {
       const set = await calendars.setFloor(caller.principalId, calendar_id, floor_plan && toFloorPlanInput(floor_plan), revision);
       if (!set.ok) return refused(set.error);
-      return ok({ ...describeCalendar(set.value), ...(set.value.floor && { next: AFTER_PLAN }) });
+      return ok({ ...describeCalendar(set.value), ...(floor_plan && { next: AFTER_PLAN }) });
     }
   );
 
@@ -251,14 +273,14 @@ export function registerCalendarTools(server: McpServer, calendars: MyCalendarsS
     {
       title: "Close a day, some hours or a table for once",
       description:
-        "Use this when you own a calendar and it, or some of its tables or seats, cannot be booked for once: a holiday, a private party, a broken table. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, counting one that somebody is just booking, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
+        "Use this when you own a calendar and it, or some of its tables, seats, people or rooms, cannot be booked for once: a holiday, a private party, a broken table, somebody ill. The weekly hours and the floor plan stay as they are, so nothing has to be set back afterwards. Bookings already made stay and are not cancelled: still_booked says how many there are in that time, counting one that somebody is just booking, list_bookings shows them, and cancel_booking cancels one if it has to go. Undo it with open_again. For hours that change every week, use update_calendar.",
       inputSchema: {
         calendar_id: CalendarId,
         day: z.iso.date().describe("The day, or the first of several, YYYY-MM-DD by the calendar's clock"),
         last_day: z.iso.date().optional().describe("The last day when it is several whole days, for example a holiday"),
         from: z.string().max(5).optional().describe("HH:MM, to close only some hours of the one day; give to as well. Left out: the whole day, an evening past midnight included"),
         to: z.string().max(5).optional().describe("HH:MM. Earlier than from means the next day"),
-        tables_or_seats: z.array(z.string().max(60)).max(300).optional().describe("Only these, by their names on the floor plan. Left out: everything"),
+        tables_or_seats: z.array(z.string().max(60)).max(300).optional().describe("Only these, by their names on the floor plan or among the people_or_rooms. Left out: everything"),
       },
     },
     async ({ calendar_id, day, last_day, from, to, tables_or_seats }) => {

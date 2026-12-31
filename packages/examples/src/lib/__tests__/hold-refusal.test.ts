@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sqlstateOf } from "@open-deltat/client";
 import { holdSlot } from "../bookable-service";
 import { BEN, MIN, T } from "./meeting-fixtures";
 import { GUEST, setupPasses } from "./pass-fixtures";
@@ -34,7 +35,12 @@ describe("a refused hold", () => {
     const { dt, registry, openHolds, requests, details, payments, now } = setupPasses();
     registry.updateOwned("cal2", BEN, { slotMinutes: 30 });
     dt.holds.place = () => Promise.reject(err);
-    expect(await holdSlot({ dt, registry, openHolds, requests, details, payments, now }, "cal2", T, T + 30 * MIN, GUEST)).toEqual({ ok: false, error });
+    expect(await holdSlot({ dt, registry, openHolds, requests, details, payments, now }, "cal2", T, T + 30 * MIN, GUEST)).toEqual({
+      ok: false,
+      error,
+      // Whoever asked for anyone who is free then gets the next one. After an outage there is no next one.
+      ...(sqlstateOf(err) && { isTaken: true }),
+    });
   });
 
   test.each(cases)("with a booking pass: %s", async (_, err, error) => {

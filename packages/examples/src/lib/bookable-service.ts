@@ -1,5 +1,5 @@
 import { ulid } from "ulid";
-import { counterOffer, type DeltaT } from "@open-deltat/client";
+import { classifyRefusal, counterOffer, type DeltaT } from "@open-deltat/client";
 import { isOwnersOnly, normalizeBookableName, resourceIdsOf, type BookableRecord, type BookableRegistry } from "./public-bookables";
 import { minutesOf, weekToRanges, type WeekHours } from "../examples/builder/schedule";
 import { NOT_BOOKED_UNSAVED, NOT_HELD_UNSAVED, bookHeld } from "./book-held";
@@ -27,6 +27,7 @@ import { describeInstant } from "./describe-time";
 import { mostTogetherAt } from "./floor-plan";
 import { aboutCalendars, tellOwner, type GuestNotes } from "./guest-mail";
 import type { OpenHold, OpenHolds } from "./open-holds";
+import { isList } from "./people-list";
 import { freeTimeOf } from "./free-time";
 import { isPlace, offersTime } from "./place-times";
 import type { Slot } from "./slots";
@@ -215,6 +216,7 @@ export const NOT_ONE_SLOT = "That is not one of the times offered here. Pick one
 
 /** With a plan, people book its tables or seats. A booking on the calendar itself would block none of them. */
 export const PICK_FROM_PLAN = "Pick a table or a seat on the plan.";
+const pickFrom = (records: readonly BookableRecord[]): string => (records.some((r) => isList(r.floor)) ? "Pick a person or a room here first." : PICK_FROM_PLAN);
 export const CHANGED_BY_OWNER = "The owner is changing this right now, so nothing was held. Look again in a moment.";
 
 export const holdSlot = (
@@ -290,18 +292,18 @@ export async function holdTogether(
   const isOwner = ownsAll(deps.registry, ids, account);
   const toAskFor = isOwner ? null : approvalRefusal(record, start, now);
   if (toAskFor) return toAskFor;
-  if (records.some((r) => r.floor)) return { ok: false, error: PICK_FROM_PLAN };
+  if (records.some((r) => r.floor)) return { ok: false, error: pickFrom(records) };
   if (records.some((r) => holdNeedsSignIn(r, account !== null))) return SIGN_IN_REQUIRED;
   const paid = ids.some((one) => deps.payments.takesPayment(one));
   const place = record.partOf === null ? undefined : deps.registry.get(record.partOf);
   // Asked here and nowhere later: what is stored about a group does not say that it is one place.
   if (records.length > 1 && (!isPlace(place) || records.some((r) => r.partOf !== place.id))) {
-    return { ok: false, error: "Only tables or seats on the same plan can be booked together." };
+    return { ok: false, error: "Only what is on the same calendar can be booked together." };
   }
   const calendar = isPlace(place) ? place : record;
   const notThen = timeRefusal(calendar, openingOf(calendar, isOwner, now), start, now);
   if (notThen) return notThen;
-  const offered = start >= now && (await offersTime(deps.dt, calendar, { start, end }, now).catch(() => null));
+  const offered = start >= now && (await offersTime(deps.dt, calendar, records, { start, end }, now).catch(() => null));
   if (offered === null) return NOT_CHECKED;
   if (!offered) return { ok: false, error: NOT_ONE_SLOT };
 
@@ -329,10 +331,10 @@ export async function holdTogether(
     await deps.dt.holds.placeMany([hold, ...hold.more].map((h) => ({ id: h.holdId, resourceId: h.calendarId, start, end, expiresAt })));
     if (!(await takenAway(deps, ids, hold))) return { ok: true, value: { holdId: hold.holdId, expiresAt, cancel: hold.cancel } };
     await giveBack(deps, hold);
-    return { ok: false, error: CHANGED_BY_OWNER };
+    return { ok: false, error: CHANGED_BY_OWNER, isTaken: true };
   } catch (err) {
     await giveBack(deps, hold);
-    return { ok: false, error: holdRefusalText(err, ids.length > 1) };
+    return { ok: false, error: holdRefusalText(err, ids.length > 1), ...(classifyRefusal(err).code === "CONFLICT" && { isTaken: true }) };
   }
 }
 
@@ -395,7 +397,7 @@ function checkHold(
   const isOwner = ownsAll(deps.registry, [id], account);
   if (!isOwner && record.rulesUnread) return RULES_UNREAD;
   if (!isOwner && record.bookingMode === "request") return { ok: false, error: REQUESTS_ONLY };
-  if (record.floor) return { ok: false, error: PICK_FROM_PLAN };
+  if (record.floor) return { ok: false, error: pickFrom([record]) };
   if (holdNeedsSignIn(record, account !== null)) return SIGN_IN_REQUIRED;
 
   const hold = deps.openHolds.get(holdId);

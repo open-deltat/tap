@@ -31,6 +31,7 @@ export function OwnExport({ summary: s }: { summary: OwnSummary }) {
                   `${c.slotMinutes} minutes`,
                   c.price === null ? "free" : formatMoney(c.price.cents, c.price.currency),
                   c.tables > 0 && count(c.tables, "place on the plan", "places on the plan"),
+                  c.people.length > 0 && `people pick ${c.people.join(", ")} or anyone`,
                   c.capacity > 1 && `${c.capacity} at the same time`,
                   c.bufferMinutes > 0 && `${c.bufferMinutes} minutes kept free after each`,
                   c.closed > 0 && `closed ${count(c.closed, "time")}`,

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { startingPoints } from "@open-deltat/examples/lib/starting-points";
 import { calendarZones } from "@open-deltat/examples/lib/my-calendars";
 import { CreateCalendarArgs } from "@open-deltat/examples/lib/calendars-mcp";
+import { newPerson } from "@/components/people/people-draft";
 import { agentMessage, calendarInWords, createTask, EXAMPLE_CALENDAR } from "./agent-message";
 import { argsOf, EMPTY_DRAFT, nameOf, priceCentsOf, settingsOf, withSettings, zoneFor } from "./draft";
 
@@ -28,6 +29,13 @@ describe("an example becomes the filled form", () => {
     expect(settingsOf(draft, parking)).toEqual(settingsOf(EMPTY_DRAFT, parking));
     expect([nameOf(draft, gym), nameOf(draft, parking)]).toEqual(["Yoga", "Yoga"]);
     expect(argsOf(draft, parking, "Europe/Lisbon").timezone).toBe("Asia/Tokyo");
+  });
+
+  test("somebody added to the team is sent with the others, who stay as they were", () => {
+    const team = point("team");
+    const people = settingsOf(EMPTY_DRAFT, team).people ?? [];
+    const draft = withSettings(EMPTY_DRAFT, team, { people: [...people, { ...newPerson(), name: "Dana" }] });
+    expect(argsOf(draft, team, "UTC").people_or_rooms).toEqual([...(team.args.people_or_rooms ?? []), { name: "Dana" }]);
   });
 
   test("an emptied name stays empty and does not fall back to the example's", () => {

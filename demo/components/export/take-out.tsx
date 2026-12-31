@@ -32,7 +32,7 @@ export function TakeOut({ calendarId, children }: { calendarId?: string; childre
   return (
     <div className="flex flex-col items-start gap-3">
       <p className="max-w-prose text-pretty text-[14.5px] leading-relaxed text-dt-ink-2">
-        One .zip with every booking still ahead: for any calendar program, as a table, and with your hours, prices and tables for another account here or your own server.
+        One .zip with every booking still ahead: for any calendar program, as a table, and with your hours, prices, tables, people and rooms for another account here or your own server.
       </p>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
         <MainButton busy={state.is === "busy"} onClick={() => void take()} className="border border-dt-line-strong bg-transparent text-dt-ink hover:bg-dt-sunken">

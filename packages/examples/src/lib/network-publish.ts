@@ -10,7 +10,8 @@ import type { Listing } from "./listings";
 import { FORMAT, FREE_DAYS, GOOD_FOR_MS, MAX_FREE_SPANS, MAX_LISTINGS, signListing, type ListingsDocument, type NetworkListing } from "./network-listing";
 import { freeTime, type Shape } from "./free-time";
 import { joined } from "./offered-times";
-import { freeAtEach, isPlace, shapesOf, timesOf } from "./place-times";
+import { itemsOf } from "./people-list";
+import { isPlace, placeTimes, shapesOf, timesOf } from "./place-times";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
 import { slotReadStart, type Slot } from "./slots";
 
@@ -74,11 +75,11 @@ function published(record: BookableRecord, opening: Opening, asksForAll: boolean
  * many people are one.
  */
 function spansOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot, isOpen: (start: number) => boolean): NetworkListing["free"] {
-  const times = timesOf(record, shapes, free, span).filter((t) => isOpen(t.start));
-  if (!isPlace(record)) return joined(times).map(({ start, end }) => [start, end, null]);
-  const { items } = record.floor;
+  if (!isPlace(record)) return joined(timesOf(record, shapes, free, span).filter((t) => isOpen(t.start))).map(({ start, end }) => [start, end, null]);
+  const items = itemsOf(record.floor);
   const most = mostTogetherAt(record);
-  const byRoom = Map.groupBy(freeAtEach(record, times, tablesOf(record), free), (time) => largestParty(items.filter((i) => time.free.includes(i.id)), most));
+  const times = placeTimes(record, tablesOf(record), free, span).filter((t) => isOpen(t.start));
+  const byRoom = Map.groupBy(times, (time) => largestParty(items.filter((i) => time.free.includes(i.id)), most));
   return [...byRoom]
     .flatMap(([people, same]) => (people > 0 ? joined(same).map(({ start, end }): NetworkListing["free"][number] => [start, end, people]) : []))
     .sort(([a], [b]) => a - b);
