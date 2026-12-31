@@ -26,6 +26,10 @@ export const TIERS: {
   { name: "Premium Boxes", sections: 8, capacity: 1, price: 1200, assigned: true },
 ];
 
+/** A section's name in Δt, which also finds it there again. */
+export const sectionName = (ring: number, idx: number): string =>
+  TIERS[ring].assigned ? `Box ${idx + 1}` : `Sec ${ring + 1}${String(idx + 1).padStart(2, "0")}`;
+
 /** Two events a day, inherited by every section. */
 export const EVENT_DAYS = daily([
   { h: 13, m: 0, dur: EVENT_DUR },

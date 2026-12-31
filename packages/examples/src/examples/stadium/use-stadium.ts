@@ -1,59 +1,35 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-import { toLocalDateString } from "@open-deltat/shared/time";
+import { useEffect, useMemo, useState } from "react";
+import { dayBounds } from "@open-deltat/shared/time";
+import { useView } from "../../hooks/use-view";
 import { useWebSocket } from "../../hooks/use-websocket";
-import { openStadium, readSeats, type OpenStadium, type Show } from "./read";
-import type { StandSeats } from "./seat-states";
+import { askedOrFirst } from "../../lib/asked-time";
+import { readSeats, type OpenStadium, type Show, type ShowSeats } from "./read";
+import { unpackCells, type StandSeats } from "./seat-states";
 
-/** The stadium's shows and who sits where, kept up to date while the page is open. */
-export function useStadium() {
-  const [stadium, setStadium] = useState<OpenStadium | null>(null);
-  const [show, setShow] = useState<Show | null>(null);
-  const [seats, setSeats] = useState<(StandSeats | null)[] | null>(null);
-  // Which question was asked last: an answer to an older one must not overwrite a newer one's.
-  const asked = useRef(0);
+/** The shows of the visitor's day and who sits where, kept up to date while the page is open. */
+export function useStadium(first: OpenStadium) {
+  const { asked, rootId } = first;
+  const [shows] = useState(() => {
+    const { dayStart, dayEnd } = dayBounds(new Date(asked?.at ?? Date.now()));
+    return first.shows.filter((s) => s.start >= dayStart && s.start < dayEnd);
+  });
+  const [show, choose] = useState<Show | null>(() => askedOrFirst(shows, asked));
 
+  const [shown, refresh] = useView<ShowSeats>(first, async (now) => (show ? readSeats(show.start) : now));
+  // The seats of another show are never drawn as this one's, however late they arrive.
+  const isShown = show !== null && shown.start === show.start;
   useEffect(() => {
-    openStadium(new Date(`${toLocalDateString(new Date())}T00:00`).getTime())
-      .then((opened) => {
-        setStadium(opened);
-        setShow(opened.shows[0] ?? null);
-        setSeats(opened.seats);
-      })
-      .catch(() => toast.error("Failed to connect to Δt. Is it running?"));
-  }, []);
-
-  const read = useCallback(async (of: Show) => {
-    const question = ++asked.current;
-    const answer = await readSeats(of);
-    if (question === asked.current) setSeats(answer);
-  }, []);
-
-  const choose = useCallback(
-    (next: Show) => {
-      setShow(next);
-      setSeats(null);
-      read(next).catch(() => toast.error("Failed to connect to Δt. Is it running?"));
-    },
-    [read],
+    if (show && !isShown) void refresh();
+  }, [show, isShown, refresh]);
+  const seats = useMemo(
+    () => (isShown ? shown.seats.map((s): StandSeats | null => s && { taken: unpackCells(s.taken), mine: unpackCells(s.mine) }) : null),
+    [isShown, shown],
   );
 
   // Any booking on any stand reaches the stadium itself, so this one subscription hears them all.
-  // A burst (our own batch, several people at once) becomes one read, for the show on screen then.
-  const showNow = useRef(show);
-  showNow.current = show;
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const onChange = useCallback(() => {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      // The next change, or the next show picked, reads again.
-      if (showNow.current) read(showNow.current).catch(() => {});
-    }, 200);
-  }, [read]);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  useWebSocket(stadium ? { type: "subscribe", resourceId: stadium.rootId, onChange } : null);
+  useWebSocket({ type: "subscribe", resourceId: rootId, onChange: refresh });
 
-  return { stadium, show, seats, choose, read };
+  return { shows, show, seats, choose, refresh };
 }

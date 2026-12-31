@@ -24,7 +24,10 @@ export interface StadiumViewProps {
 
 const themeNow = () => (document.documentElement.classList.contains("dark") ? "dark" : "light");
 
-/** The stadium itself. Three.js is only asked for here, once the page around it can be read. */
+/** The drawing's code brings three.js, so it has a file of its own and the page can be read before it is here. */
+export const loadScene = () => import("./scene/stadium-scene");
+
+/** The stadium itself. */
 export function StadiumView(props: StadiumViewProps) {
   const { stands, seats, selection, insets, ref } = props;
   const host = useRef<HTMLDivElement>(null);
@@ -39,7 +42,7 @@ export function StadiumView(props: StadiumViewProps) {
     let made: StadiumScene | null = null;
     let left = false;
     const watchTheme = new MutationObserver(() => made?.setTheme(themeNow()));
-    import("./scene/stadium-scene")
+    loadScene()
       .then(({ createStadium }) => {
         if (left || !host.current || !layer.current) return;
         const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

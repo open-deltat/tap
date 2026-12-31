@@ -1,16 +1,20 @@
 "use server";
 
 import { z } from "zod";
+import type { Booking } from "@open-deltat/client";
+import { findRootByName, startOfLocalDay } from "../../actions/seed-helpers";
+import { askedOrFirst, type AskedTime } from "../../lib/asked-time";
 import { dt } from "../../lib/deltat";
 import { getSessionId } from "../../lib/session";
 import { listBookings } from "../../lib/session-bookings";
-import { getResources } from "../../actions/resources";
+import { aroundDay } from "../../lib/today";
 import { SECTIONS } from "./bowl";
-import { seedStadium } from "./seed";
-import { bookedCells, type StandSeats } from "./seat-states";
+import { bookedCells, packCells } from "./seat-states";
+import { fillShow, seedStadium } from "./seed";
+import { NAME, sectionName, TIERS } from "./structure";
 
 // Everything the stadium needs, in one trip each: Next answers a page's server actions one after
-// another, so a page that asks five questions waits five times. Seats travel as their numbers, not
+// another, so a page that asks five questions waits five times. Seats travel as packed numbers, not
 // as bookings: a page showing 92 stands has no use for 92 lists of ids, labels and times.
 
 export interface Show {
@@ -23,41 +27,79 @@ export interface Stand {
   name: string;
 }
 
-/** Both lists follow the order of SECTIONS. A stand that isn't there yet is null. */
-export interface OpenStadium {
+/** Who sits where at one show. */
+export interface ShowSeats {
+  /** When the show begins. Null: there is none, and no seats either. */
+  start: number | null;
+  /** By stand, in the order of SECTIONS, as packCells writes them. A stand that isn't there yet is null. */
+  seats: ({ taken: number[]; mine: number[] } | null)[];
+}
+
+/** What the page opens with: every show the visitor's day can have, and the seats of one of them. */
+export interface OpenStadium extends ShowSeats {
+  asked: AskedTime | null;
   rootId: string;
   shows: Show[];
+  /** In the order of SECTIONS. */
   stands: (Stand | null)[];
-  seats: (StandSeats | null)[];
 }
 
-const Moment = z.number().int().nonnegative();
-
-export async function openStadium(dayStart: number): Promise<OpenStadium> {
-  const from = Moment.parse(dayStart);
+export async function readStadium(asked: AskedTime | null): Promise<OpenStadium> {
   const [rootId] = await seedStadium();
-  const [stands, slots] = await Promise.all([findStands(), dt.availability.get({ resourceId: rootId, start: from, end: from + 86_400_000 })]);
-  const shows = slots.map(({ start, end }) => ({ start, end }));
-  return { rootId, shows, stands, seats: shows[0] ? await seatsOf(stands, shows[0]) : stands.map(() => null) };
+  const at = asked?.at ?? Date.now();
+  const around = aroundDay(at);
+  const [stands, programme] = await Promise.all([findStands(rootId), readProgramme(rootId)]);
+  const shows = programme.filter((s) => s.start >= around.start && s.start < around.end);
+  // The first show of the day here. Where the visitor's day has another one, the page asks for that.
+  const show = askedOrFirst(shows.filter((s) => s.start >= startOfLocalDay(at)), asked);
+  return { asked, rootId, shows, stands, ...(await seatsAt(stands, show)) };
 }
 
-export async function readSeats(show: Show): Promise<(StandSeats | null)[]> {
-  return seatsOf(await findStands(), z.object({ start: Moment, end: Moment }).parse(show));
+export async function readSeats(start: number): Promise<ShowSeats> {
+  const at = z.number().int().parse(start);
+  const rootId = await findRootByName(NAME);
+  if (!rootId) throw new Error("The stadium is gone. Reload the page.");
+  const [stands, programme] = await Promise.all([findStands(rootId), readProgramme(rootId)]);
+  return seatsAt(stands, programme.find((s) => s.start === at) ?? null);
 }
 
-async function findStands(): Promise<(Stand | null)[]> {
-  const found = new Map((await getResources()).flatMap((r) => (r.section ? [[`${r.section.ring}/${r.section.idx}`, { id: r.id, name: r.name ?? "" }]] : [])));
-  return SECTIONS.map((s) => found.get(`${s.ring}/${s.idx}`) ?? null);
+/** Every show there is, in order. */
+async function readProgramme(rootId: string): Promise<Show[]> {
+  const rules = await dt.rules.get(rootId);
+  return rules.flatMap(({ start, end, blocking }) => (blocking ? [] : [{ start, end }])).sort((a, b) => a.start - b.start);
 }
 
-async function seatsOf(stands: readonly (Stand | null)[], show: Show): Promise<(StandSeats | null)[]> {
-  const [bookings, visitor] = await Promise.all([dt.bookings.getMany(stands.flatMap((s) => (s ? [s.id] : []))), getSessionId()]);
+async function findStands(rootId: string): Promise<(Stand | null)[]> {
+  const idAt = new Map((await dt.resources.get()).map((r) => [`${r.parentId}/${r.name}`, r.id]));
+  return SECTIONS.map(({ ring, idx }) => {
+    const name = sectionName(ring, idx);
+    const id = idAt.get(`${idAt.get(`${rootId}/${TIERS[ring].name}`)}/${name}`);
+    return id ? { id, name } : null;
+  });
+}
+
+async function seatsAt(stands: readonly (Stand | null)[], show: Show | null): Promise<ShowSeats> {
+  if (!show) return { start: null, seats: [] };
+  // Outside of a page there is no visitor: the tests read like this.
+  const [bookings, visitor] = await Promise.all([bookingsAt(stands, show), getSessionId().catch(() => null)]);
   const own = new Set(visitor ? listBookings(visitor).map((t) => t.booking.id) : []);
-  return SECTIONS.map((section, i) => {
+  const seats = SECTIONS.map((section, i) => {
     const stand = stands[i];
     if (!stand) return null;
-    const during = (bookings[stand.id] ?? []).filter((b) => b.start < show.end && b.end > show.start);
-    const cells = [...bookedCells(section, during)];
-    return { taken: cells.filter(([, id]) => !own.has(id)).map(([cell]) => cell), mine: cells.filter(([, id]) => own.has(id)).map(([cell]) => cell) };
+    const cells = [...bookedCells(section, bookings[stand.id] ?? [])];
+    const those = (mine: boolean) => packCells(cells.filter(([, id]) => own.has(id) === mine).map(([cell]) => cell));
+    return { taken: those(false), mine: those(true) };
   });
+  return { start: show.start, seats };
+}
+
+/** The bookings of a show. Whoever opens one of these days first finds it empty, and its crowd comes then. */
+async function bookingsAt(stands: readonly (Stand | null)[], show: Show): Promise<Record<string, Booking[]>> {
+  const read = () => dt.bookings.getMany(stands.flatMap((s) => (s ? [s.id] : [])), show);
+  const booked = await read();
+  const around = aroundDay();
+  const isNear = show.start >= around.start && show.start < around.end;
+  if (!isNear || Object.values(booked).some((b) => b.length > 0)) return booked;
+  await fillShow(stands, show);
+  return read();
 }

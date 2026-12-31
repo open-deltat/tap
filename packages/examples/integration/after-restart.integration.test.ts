@@ -15,7 +15,10 @@ import { ROOM_TYPES } from "../src/examples/hotel/structure";
 import { FRIENDS } from "../src/examples/meet/structure";
 import { FLOORS } from "../src/examples/parking/structure";
 import { BAR, SECTIONS as ROOMS } from "../src/examples/restaurant/structure";
-import { TIERS } from "../src/examples/stadium/structure";
+import { SECTIONS as STANDS } from "../src/examples/stadium/bowl";
+import { crowdIn } from "../src/examples/stadium/crowd";
+import { unpackCells } from "../src/examples/stadium/seat-states";
+import { sectionName } from "../src/examples/stadium/structure";
 import { SECTIONS } from "../src/examples/theater/structure";
 import type { ExampleViews } from "./example-views";
 
@@ -35,7 +38,6 @@ async function site(what: "seed" | "read"): Promise<string> {
       DELTAT_PORT: PORT_ENV,
       DELTAT_PASSWORD: process.env.DELTAT_INTEGRATION_PASSWORD ?? "deltat",
       DELTAT_DB: tenant,
-      STORE_PATH: join(dir, "web-store.json"),
       DATA_DIR: dir,
     },
     stdout: "pipe",
@@ -51,6 +53,7 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
   let views: ExampleViews;
   beforeAll(async () => {
     await site("seed");
+    await Promise.all([site("read"), site("read")]);
     views = JSON.parse(await site("read"));
   });
 
@@ -79,13 +82,21 @@ describe.skipIf(!enabled)("the examples after a restart, over a live deltat", ()
   });
 
   test("the stadium has every section where it stands", () => {
-    const sections = views.stadium.filter((r) => r.section);
-    expect(sections).toHaveLength(TIERS.reduce((n, t) => n + t.sections, 0));
-    for (const [ring, tier] of TIERS.entries()) {
-      const inTier = sections.filter((r) => r.section?.ring === ring);
-      expect(inTier.map((r) => r.section?.idx)).toEqual(Array.from({ length: tier.sections }, (_, idx) => idx));
-      expect(inTier.every((r) => r.price === tier.price && r.capacity === tier.capacity)).toBe(true);
+    const { stands } = views.stadium.first;
+    expect(stands.map((s) => s?.name)).toEqual(STANDS.map((s) => sectionName(s.ring, s.idx)));
+    expect(new Set(stands.map((s) => s?.id)).size).toBe(STANDS.length);
+  });
+
+  test("two first visitors at once sell the stadium's seats once, and only for a show that is near", () => {
+    const seatsAt = ({ seats }: ExampleViews["stadium"]["evening"]) => seats.map((s) => unpackCells(s?.taken ?? []));
+    const crowdAt = (start: number | null) => STANDS.map((s) => crowdIn(s, start ?? 0));
+    const { first, evening, farAhead } = views.stadium;
+    for (const show of [first, evening]) {
+      expect(seatsAt(show).flat().length).toBeGreaterThan(20_000);
+      expect(seatsAt(show)).toEqual(crowdAt(show.start));
     }
+    expect(farAhead.start).toBeGreaterThan(Date.now());
+    expect(seatsAt(farAhead).flat()).toEqual([]);
   });
 
   test("the others have their rooms, people and times", () => {

@@ -7,17 +7,18 @@ import { cn } from "@open-deltat/shared/utils";
 import { formatTime } from "@open-deltat/shared/time";
 import { batchBookSlots } from "../../actions/bookings";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
+import { Connected, type FirstView } from "../../components/connected";
 import { Island, StageTitle } from "../../components/stage";
 import { PILL_ACTIVE, PILL_BASE, PILL_IDLE } from "../../lib/accent";
 import { formatError } from "../../lib/format-error";
 import { SEAT_TOTAL, SECTIONS, type Section } from "./bowl";
 import { CameraControls, FloatingPill } from "./controls";
-import type { Show } from "./read";
+import type { OpenStadium, Show } from "./read";
 import type { Pointed, StadiumScene, ViewState } from "./scene/stadium-scene";
-import { SEAT_MARKER, seatName } from "./seat-names";
+import { seatLabel, seatName } from "./seat-names";
 import { openSeats, type Selection } from "./seat-states";
 import { SeatTray } from "./seat-tray";
-import { StadiumView } from "./stadium-view";
+import { loadScene, StadiumView } from "./stadium-view";
 import { StandList } from "./stand-list";
 import { TIERS } from "./structure";
 import { useStadium } from "./use-stadium";
@@ -26,8 +27,15 @@ const MAX_QTY = 8;
 /** What the camera buttons at the bottom take up, and some air above them. */
 const BOTTOM = 96;
 
-export default function StadiumExample() {
-  const { stadium, show, seats, choose, read } = useStadium();
+export default function StadiumExample({ first }: { first: FirstView<OpenStadium> }) {
+  // Out here, so that the drawing's code is on its way while the seats still are.
+  useEffect(() => void loadScene().catch(() => {}), []);
+  return <Connected first={first}>{(view) => <Stadium first={view} />}</Connected>;
+}
+
+function Stadium({ first }: { first: OpenStadium }) {
+  const { stands } = first;
+  const { shows, show, seats, choose, refresh } = useStadium(first);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [result, setResult] = useState<BookingResult | null>(null);
   const [busy, startBooking] = useTransition();
@@ -47,7 +55,6 @@ export default function StadiumExample() {
   }, []);
   const insets = useMemo(() => ({ top, bottom: BOTTOM }), [top]);
 
-  const stands = useMemo(() => stadium?.stands ?? [], [stadium]);
   const openIn = (section: Section) => {
     const taken = seats?.[section.index];
     return taken ? openSeats(section, taken) : 0;
@@ -105,8 +112,7 @@ export default function StadiumExample() {
     const { section, cells } = picked;
     const tier = TIERS[section.ring].name;
     // One booking per seat, each named after its seat, so it is drawn where it was picked.
-    const label = (cell: number) => `${tier} · ${stand.name}${section.isBox ? "" : `${SEAT_MARKER}${seatName(section, cell)}`}`;
-    const rows = [...cells].map((cell) => ({ resourceId: stand.id, start: show.start, end: show.end, label: label(cell) }));
+    const rows = [...cells].map((cell) => ({ resourceId: stand.id, start: show.start, end: show.end, label: seatLabel(section, stand.name, seatName(section, cell)) }));
     startBooking(async () => {
       try {
         const bookings = await batchBookSlots(rows);
@@ -117,7 +123,7 @@ export default function StadiumExample() {
           resources: [{ id: stand.id, name: stand.name, capacity: section.capacity, bufferMinutes: 0 }],
         });
         setSelection(null);
-        await read(show);
+        await refresh();
       } catch (err) {
         toast.error(formatError(err instanceof Error ? err.message : String(err)));
       }
@@ -140,13 +146,11 @@ export default function StadiumExample() {
         <StageTitle title="Olympia Stadium" primitive={{ label: "Find open seats in a huge crowd", specId: "AVAIL-06" }} />
         <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
           <div role="group" aria-label="Kick-off" className="pointer-events-auto flex gap-1.5">
-            {stadium
-              ? stadium.shows.map((s) => (
-                  <button key={s.start} type="button" aria-pressed={s.start === show?.start} onClick={() => pickShow(s)} className={cn(PILL_BASE, s.start === show?.start ? PILL_ACTIVE : PILL_IDLE)}>
-                    {formatTime(s.start)}
-                  </button>
-                ))
-              : [0, 1].map((i) => <span key={i} className={cn(PILL_BASE, "w-[5.25rem] border-dt-line bg-dt-surface/60")} />)}
+            {shows.map((s) => (
+              <button key={s.start} type="button" aria-pressed={s.start === show?.start} onClick={() => pickShow(s)} className={cn(PILL_BASE, s.start === show?.start ? PILL_ACTIVE : PILL_IDLE)}>
+                {formatTime(s.start)}
+              </button>
+            ))}
           </div>
           <p className="text-[13px] tabular-nums text-dt-ink-2">
             <span className="font-semibold text-dt-ink">{open === null ? "…" : open.toLocaleString("en-US")}</span> of {SEAT_TOTAL.toLocaleString("en-US")} open

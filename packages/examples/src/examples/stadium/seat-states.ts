@@ -2,7 +2,7 @@
 // labels all read this, so they can't disagree.
 
 import { SEAT_TOTAL, SECTIONS, type Section } from "./bowl";
-import { cellFromLabel } from "./seat-names";
+import { cellsFromLabel } from "./seat-names";
 
 export const SEAT = { unknown: 0, free: 1, taken: 2, mine: 3, picked: 4 } as const;
 export type SeatState = (typeof SEAT)[keyof typeof SEAT];
@@ -13,21 +13,22 @@ interface Booked {
 }
 
 /**
- * The seat each booking of a section stands on. A section sells places, not seats, so a label can
- * name no seat, or one that somebody else has too: those take the first seats left over, and the
- * seats drawn as taken always add up to the bookings there are.
+ * The seats each booking of a section stands on. A section sells places, not seats, so a label can
+ * name no seat, or only ones that somebody else has too: such a booking takes the first seat left
+ * over, so that everybody who booked is drawn while there is room.
  */
 export function bookedCells(section: Section, bookings: readonly Booked[]): Map<number, string> {
   const cells = new Map<number, string>();
   const homeless: string[] = [];
-  for (const booking of bookings.slice(0, section.capacity)) {
-    const cell = cellFromLabel(section, booking.label);
-    if (cell === null || cells.has(cell)) homeless.push(booking.id);
-    else cells.set(cell, booking.id);
+  for (const { id, label } of bookings) {
+    const free = cellsFromLabel(section, label).filter((cell) => !cells.has(cell));
+    if (free.length === 0) homeless.push(id);
+    for (const cell of free) cells.set(cell, id);
   }
   let next = 0;
   for (const id of homeless) {
     while (cells.has(next)) next += 1;
+    if (next >= section.capacity) break;
     cells.set(next, id);
   }
   return cells;
@@ -37,6 +38,31 @@ export function bookedCells(section: Section, bookings: readonly Booked[]): Map<
 export interface StandSeats {
   taken: readonly number[];
   mine: readonly number[];
+}
+
+/**
+ * Seats on their way to the browser: how many are not among them, how many are, how many are not, and
+ * so on from the first seat. A full stand is two numbers and not 1,400.
+ */
+export function packCells(cells: readonly number[]): number[] {
+  const lengths: number[] = [];
+  let next = 0;
+  for (const cell of [...cells].sort((a, b) => a - b)) {
+    if (cell === next && lengths.length > 0) lengths[lengths.length - 1] += 1;
+    else lengths.push(cell - next, 1);
+    next = cell + 1;
+  }
+  return lengths;
+}
+
+export function unpackCells(lengths: readonly number[]): number[] {
+  const cells: number[] = [];
+  let next = 0;
+  lengths.forEach((length, i) => {
+    if (i % 2 === 1) for (let cell = next; cell < next + length; cell++) cells.push(cell);
+    next += length;
+  });
+  return cells;
 }
 
 export interface Selection {
