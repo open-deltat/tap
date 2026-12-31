@@ -11,6 +11,7 @@ import { PILL_ACTIVE } from "../../lib/accent";
 import { BookingConfirmedModal, type BookingResult } from "../../components/booking-confirmed-modal";
 import { NextAvailability } from "../../components/next-availability";
 import { formatTime, dayBounds } from "@open-deltat/shared/time";
+import { askedOrFirst, askedTime } from "../../lib/asked-time";
 import { formatError } from "../../lib/format-error";
 import type { AvailabilitySlot, Resource } from "../../lib/schemas";
 
@@ -99,7 +100,7 @@ export default function AvailabilityExample() {
       // Default-select the first slot so the day never reads as empty.
       setSelected((prev) => {
         if (prev && expanded.some((s) => s.start === prev.start)) return prev;
-        return expanded.length > 0 ? { start: expanded[0].start, end: expanded[0].end } : null;
+        return askedOrFirst(expanded, askedTime());
       });
     } catch {
       setSlots([]);
@@ -113,9 +114,13 @@ export default function AvailabilityExample() {
     seedAvailabilityScheduler()
       .then(async (id) => {
         setResourceId(id);
-        // Stay on today. If today has nothing open, the slot panel shows an explicit
-        // "next opening" action rather than silently moving the date.
-        await Promise.all([loadAvailableDays(id), loadSlots(id, date)]);
+        // Stay on today, unless a link asked for another day. If today has nothing open, the slot
+        // panel shows an explicit "next opening" action rather than silently moving the date.
+        const asked = askedTime();
+        const day = asked ? new Date(midnight(new Date(asked.at))) : date;
+        setDate(day);
+        setMonth(day);
+        await Promise.all([loadAvailableDays(id), loadSlots(id, day)]);
       })
       .catch(() => toast.error("Failed to connect to Δt. Is it running?"))
       .finally(() => setLoading(false));

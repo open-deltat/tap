@@ -4,7 +4,7 @@ import { openBookingDetailsStore } from "../booking-details";
 import { openBookingPassStore } from "../booking-passes";
 import { openGuestMail } from "../guest-mail";
 import type { Mail } from "../mail-server";
-import { openOpenHolds } from "../open-holds";
+import { openOpenHolds, type OpenHold } from "../open-holds";
 import { openPurchaseStore } from "../purchases";
 import { openSavedCardStore } from "../saved-cards";
 import { openSellerAccountStore } from "../seller-accounts";
@@ -39,7 +39,8 @@ test("an open hold is still theirs, and counts towards their two", () => {
   const holds = openOpenHolds(path, { now: () => T - MIN, canonicalAccount });
   expect(holds.get("h1")?.account).toBe(is("greta"));
   expect(holds.get("h3")?.account).toBeNull();
-  expect(holds.open({ ...hold, holdId: "h4", account: is("greta") })).toMatchObject({ ok: false, why: "holds" });
+  const another: OpenHold = { ...hold, holdId: "h4", account: is("greta"), label: "ref_4", heldAt: T, cancel: { kind: "always" }, isPaying: false };
+  expect(holds.open(another)).toMatchObject({ ok: false, why: "site" });
 });
 
 test("what they paid is still theirs", () => {

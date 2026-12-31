@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { StoredAnswers, type Answer } from "./booking-questions";
+import { StoredCancelRule, type CancelRule } from "./booking-rules";
 import { listFile, type StoreFile } from "./move-files";
 import { storedRows } from "./stored-rows";
 
 /**
- * Who booked: account, name, email and note, kept by the app against the kernel's booking id.
+ * Who booked: account, name, email, note and what they answered to the owner's questions, kept by the app against the kernel's booking id.
  *
  * deltat is a timeline database and holds time only (NOT-02, GAP-02). A booking's kernel label is an
  * opaque reference (`opaqueRef`), never a person's name, so the WAL holds nothing to erase. These
@@ -16,10 +18,10 @@ import { storedRows } from "./stored-rows";
  *   own row, and writes this one before it says that the time is booked (purchase-service.ts).
  * - Erase (a data-subject request, or an owner's cancel): `erase({ bookingId })` or
  *   `erase({ email })` deletes the rows outright. The kernel booking, being time only, needs nothing.
- *   Meeting requests keep the requester's contact in their own store, a message that waits to be sent
- *   has the address too (`GuestMail.erase`, guest-mail.ts), and an old calendar that is not switched
- *   over yet has the entries that were not copied (`Imports.erase`, import/imports.ts, which also
- *   finds a name); erase it there as well.
+ *   Meeting requests keep the requester's contact and answers in their own store (`MeetingRequestStore.erase`),
+ *   a message that waits to be sent has the address too (`GuestMail.erase`, guest-mail.ts), and an old
+ *   calendar that is not switched over yet has the entries that were not copied (`Imports.erase`,
+ *   import/imports.ts, which also finds a name); erase it there as well.
  * - Bookings made before this store existed have the name in their label. `whoBooked` reads it as a
  *   fallback marked `legacy`; the WAL is not rewritten.
  *
@@ -61,6 +63,10 @@ export interface BookingDetails {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
+  /** What they answered to the owner's questions. Absent on bookings from before there were any, and none is none. */
+  readonly answers?: readonly Answer[];
+  /** Until when they can cancel it, as it was shown when they booked. Absent is until it starts. */
+  readonly cancel?: CancelRule;
   readonly source: BookingSource;
   readonly createdAt: number;
   /**
@@ -68,11 +74,21 @@ export interface BookingDetails {
    * when it is cancelled: nothing shows that whoever has the address knows of it.
    */
   readonly guestUntold?: boolean;
+  /** The hold it was made from, so that whoever asks a second time learns that it was booked the first time. */
+  readonly holdId?: string;
   readonly oldEntry?: OldEntry;
 }
 
-/** At rest: rows written before bookings had an account lack the field, and read as null. */
-type StoredDetails = Omit<BookingDetails, "account"> & { readonly account?: string | null };
+/** At rest: rows written before bookings had an account lack the field, and read as null. The rest is read on load. */
+type StoredDetails = Omit<BookingDetails, "account" | "answers" | "cancel"> & { readonly account?: string | null; readonly answers?: unknown; readonly cancel?: unknown };
+
+/** Whatever the two hold, the booking they belong to is kept. */
+const readDetails = (d: StoredDetails, canonicalAccount: (account: string) => string): BookingDetails => ({
+  ...d,
+  account: d.account ? canonicalAccount(d.account) : null,
+  answers: d.answers === undefined ? undefined : StoredAnswers.parse(d.answers),
+  cancel: StoredCancelRule.safeParse(d.cancel).data,
+});
 
 export interface BookingDetailsStore {
   /** All of these or none, so nobody has half of what was booked or copied in one go. Throws DetailsFull where there is no room. */
@@ -84,6 +100,12 @@ export interface BookingDetailsStore {
   oldEntries(): Promise<BookingDetails[]>;
   /** Every row an account made, on any calendar. A visitor's rows have no account and are in nobody's list. */
   forAccount(account: string): Promise<BookingDetails[]>;
+  /**
+   * What the owner of these calendars entered for guests is the next owner's from now on, without
+   * those that `isTheirs` says are the old one's own. Not a promise, because it is one step with the
+   * change of owner (BookableRegistry.handOver).
+   */
+  passOn(input: { readonly calendarIds: readonly string[]; readonly from: string; readonly to: string; readonly isTheirs: (bookingId: string) => boolean }): void;
   /**
    * Delete the rows of one booking or of several, or every row with this email (case-insensitive), in
    * one write. Of an old entry (`oldEntry`) with that email only the person goes: its time is still
@@ -101,7 +123,7 @@ export interface BookingDetailsStore {
 
 /** Long enough that a row is never older than the kernel read the sweep compares it with. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000;
-const MAX_ROWS = 100_000;
+export const MAX_ROWS = 100_000;
 /** Whole calendars arrive by the thousand. They may fill half the store, so that a few of them never stop everyone else from booking. */
 const MAX_ROWS_WITH_IMPORT = MAX_ROWS / 2;
 
@@ -130,6 +152,8 @@ export interface Who {
   readonly name: string;
   readonly email: string | null;
   readonly note: string | null;
+  /** Their words, for the calendar's owner and themselves only. */
+  readonly answers: readonly Answer[];
   /** Read from an old kernel label, written before names left the kernel. */
   readonly legacy: boolean;
   /** No message goes to this address about a cancel (BookingDetails). */
@@ -138,9 +162,9 @@ export interface Who {
 
 /** Who booked, for the owner: the details row, else a legacy name in the label, else nobody known. */
 export function whoBooked(booking: { label: string | null }, details: BookingDetails | undefined): Who | null {
-  if (details) return { name: details.name, email: details.email, note: details.note, legacy: false, guestUntold: details.guestUntold ?? false };
+  if (details) return { name: details.name, email: details.email, note: details.note, answers: details.answers ?? [], legacy: false, guestUntold: details.guestUntold ?? false };
   const label = booking.label?.trim();
-  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, legacy: true, guestUntold: false } : null;
+  return label && !isOpaqueRef(label) ? { name: label, email: null, note: null, answers: [], legacy: true, guestUntold: false } : null;
 }
 
 /** A kernel booking as an authorized reader sees it: its time, and who booked it. The label stays behind. */
@@ -198,7 +222,7 @@ export async function oldEntriesWithWho(
     if (!oldEntry) return [];
     const { start, end, label, lacks } = oldEntry;
     const pieces = bookings.filter((b) => b.resourceId === calendarId && b.label === label).map((b) => b.id);
-    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
+    return [{ id: bookingId, resourceId: calendarId, start, end, who: { name, email, note, answers: [], legacy: false, guestUntold }, pieces, shares: lacks.length > 0 }];
   });
 }
 
@@ -248,7 +272,7 @@ export function openBookingDetailsStore(
 ): BookingDetailsStore {
   const now = opts?.now ?? Date.now;
   const canonicalAccount = opts?.canonicalAccount ?? ((account) => account);
-  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? { ...row, account: row.account ? canonicalAccount(row.account) : null } : null));
+  const rows = storedRows<BookingDetails>(path, bookingDetailsFile, (row) => (isDetails(row) ? readDetails(row, canonicalAccount) : null));
 
   return {
     async put(...details) {
@@ -276,6 +300,10 @@ export function openBookingDetailsStore(
       // The rows are looked up by the id they were written with, which can be one the person had before.
       return rows.where("account", rows.valuesOf("account").filter((stored) => canonicalAccount(stored) === account));
     },
+    passOn({ calendarIds, from, to, isTheirs }) {
+      const entered = rows.where("calendarId", calendarIds).filter((d) => d.account === from && !isTheirs(d.bookingId));
+      rows.change(entered.map((d) => [d.bookingId, { ...d, account: to }]));
+    },
     async erase(match) {
       if ("bookingId" in match) return rows.change([], [match.bookingId].flat());
       // Somebody who wants to be forgotten is forgotten in the rows that cannot be read too.
@@ -283,7 +311,7 @@ export function openBookingDetailsStore(
         const email = emailIn(row);
         return typeof email === "string" && sameEmail(email, match.email);
       });
-      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...row, account: row.account ?? null, name: "Text deleted", email: null, note: null }] as const] : []));
+      const kept = theirs.flatMap(([id, row]) => (isDetails(row) && row.oldEntry ? [[id, { ...readDetails(row, canonicalAccount), name: "Text deleted", email: null, note: null, answers: undefined }] as const] : []));
       const keptIds = new Set(kept.map(([id]) => id));
       rows.change(kept, theirs.map(([id]) => id).filter((id) => !keptIds.has(id)));
       return theirs.length;

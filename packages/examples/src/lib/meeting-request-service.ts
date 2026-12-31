@@ -1,18 +1,23 @@
 import type { DeltaT } from "@open-deltat/client";
 import type { BookableRecord, BookableRegistry } from "./public-bookables";
-import type { MeetingRequest, MeetingRequestStore, RequestContact, RequestStatus } from "./meeting-requests";
+import { effectiveStatus, waitingRequests, type MeetingRequest, type MeetingRequestStore, type RequestContact } from "./meeting-requests";
 import type { Notifier } from "./notify";
 import { requireDisplayText } from "./display-text";
-import { HORIZON_DAYS, MAX_QUERY_WINDOW_MS, NOT_OPEN_YET, isHiddenFrom, type Outcome } from "./bookable-service";
+import { NOT_OPEN_YET, isHiddenFrom, ownsAll, type Outcome } from "./bookable-service";
 import { NOT_BOOKED_UNSAVED, bookHeld, written } from "./book-held";
+import { inTurn, limitRefusal, limitsPassed, openingNow } from "./booking-limits";
+import { MAX_NAME_LENGTH, askedOf, booksAtOnceFrom, checkFilled, daysBetween, needsApproval, openingOf, timeRefusal, type Opening } from "./booking-rules";
 import { takenAway } from "./closing";
 import { cancelForSure } from "./commit-outcome";
+import { describeSpan } from "./describe-time";
 import { freeTimeOf } from "./free-time";
 import { aboutCalendars, type GuestNotes } from "./guest-mail";
 import { covered } from "./offered-times";
-import { perZone } from "./per-zone";
 import type { Slot } from "./slots";
 import { opaqueRef, type BookingDetailsStore } from "./booking-details";
+import type { OpenHolds } from "./open-holds";
+
+export { dayAndTime, describeInstant, describeSpan } from "./describe-time";
 
 // Asking for a meeting on a calendar whose owner approves each one, and the owner's answer. The web
 // actions and the hosted MCP endpoint are thin edges over this, so both enforce the same rules.
@@ -29,6 +34,8 @@ export interface MeetingDeps {
   store: MeetingRequestStore;
   /** Who booked, kept app-side: the kernel booking carries only an opaque label. */
   details: BookingDetailsStore;
+  /** What is about to be booked counts against a calendar's limits. */
+  openHolds: Pick<OpenHolds, "on">;
   notify: Notifier;
   /** Tells the person who asked that they are booked. */
   mail: GuestNotes;
@@ -43,21 +50,13 @@ export const MAX_SLOTS_PER_REQUEST = 4;
 export const MAX_PENDING_PER_CALENDAR = 3;
 export const MAX_PENDING_PER_REQUESTER = 10;
 
-const MAX_CONTACT_NAME_LENGTH = 60;
 const MAX_NOTE_LENGTH = 500;
 const MAX_REASON_LENGTH = 200;
 /** Approval holds and commits back to back; the hold only has to outlive that one round trip. */
 const APPROVAL_HOLD_MS = 60_000;
 
-const DAY_MS = 86_400_000;
-
 const fail = <T>(error: string): Outcome<T> => ({ ok: false, error });
 const ok = <T>(value: T): Outcome<T> => ({ ok: true, value });
-
-/** The stored decision, except that a request still pending when its time has come is expired. */
-export function effectiveStatus(request: MeetingRequest, now: number): RequestStatus | "expired" {
-  return request.decision.status === "pending" && request.start <= now ? "expired" : request.decision.status;
-}
 
 function text(raw: string, field: string, maxLength: number): Outcome<string> {
   try {
@@ -72,38 +71,6 @@ function optionalText(raw: string | null | undefined, field: string, maxLength: 
   return text(raw, field, maxLength);
 }
 
-/**
- * "Thu 2 Oct, 10:00 to 10:30 (Europe/Berlin)", in the calendar's own zone. Assembled from parts
- * rather than `format`: ICU versions disagree on the punctuation between them ("Thu 2 Oct" here,
- * "Thu, 2 Oct" there), and this text goes to the owner and to agents, so it must not vary by machine.
- */
-export function describeSpan(start: number, end: number, timeZone: string): string {
-  const from = dayAndTime(start, timeZone);
-  return `${from.day}, ${from.time} to ${dayAndTime(end, timeZone).time} (${timeZone})`;
-}
-
-/** "Thu 2 Oct, 10:00 (Europe/Berlin)": one instant, for an expiry or a window edge days apart. */
-export function describeInstant(ms: number, timeZone: string): string {
-  const at = dayAndTime(ms, timeZone);
-  return `${at.day}, ${at.time} (${timeZone})`;
-}
-
-const dayAndTimeFormat = perZone("en-GB", {
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-
-/** "Thu 2 Oct" and "10:00". */
-export function dayAndTime(ms: number, timeZone: string): { day: string; time: string } {
-  const parts = dayAndTimeFormat(timeZone).formatToParts(ms);
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
-  return { day: `${part("weekday")} ${part("day")} ${part("month")}`, time: `${part("hour")}:${part("minute")}` };
-}
-
 function validateSpan(record: BookableRecord, start: number, end: number, now: number): Outcome<null> {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid span of time.");
   const slotMs = record.slotMinutes * 60_000;
@@ -112,13 +79,26 @@ function validateSpan(record: BookableRecord, start: number, end: number, now: n
     return fail(`Ask for ${record.slotMinutes} minutes, or a multiple of it up to ${MAX_SLOTS_PER_REQUEST} slots.`);
   }
   if (start <= now) return fail("That time has already started. Pick a time in the future.");
-  if (start > now + HORIZON_DAYS * DAY_MS) return fail(`Pick a time within the next ${HORIZON_DAYS} days.`);
   return ok(null);
 }
 
+/** `spans` cut to the times that can be asked for: inside the opening, not on a full day, and not later than what books at once. */
+function toAskFor(spans: readonly Slot[], { from, until, full }: Opening, { rules, bookingMode, timezone }: BookableRecord, now: number): Slot[] {
+  const last = Math.min(until, booksAtOnceFrom({ rules, bookingMode }, now));
+  const cut = spans.map(({ start, end }) => ({ start: Math.max(start, from), end: Math.min(end, last) }));
+  return full
+    .map((day) => daysBetween(day, day, timezone))
+    .reduce((left, day) => left.flatMap(({ start, end }) => [{ start, end: Math.min(end, day.start) }, { start: Math.max(start, day.end), end }]), cut)
+    .filter(({ start, end }) => end > start);
+}
+
+/** A request the owner just approved, with where that goes past their own limits. Empty when it does not. */
+export type Approved = MeetingRequest & { readonly overLimits: readonly string[] };
+
 export interface MeetingService {
-  /** Free windows on a calendar that takes requests, clamped to the calendar's horizon. `viewer` is the account that asks. */
-  freeTimes(input: { calendarId: string; start: number; end: number; viewer: string }):Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
+  /** Free windows that `account` can ask for on a calendar that takes requests, as far as its rules go. */
+  freeTimes(input: { calendarId: string; start: number; end: number; account: string }): Promise<Outcome<{ record: BookableRecord; slots: Slot[] }>>;
+  /** Asked for a time that is already asked for, it is the same request with what the person tells now. */
   request(input: {
     calendarId: string;
     requester: string;
@@ -126,13 +106,16 @@ export interface MeetingService {
     start: number;
     end: number;
     note?: string | null;
+    /** What they answered to the owner's questions, by the question's id, unchecked. */
+    answers?: unknown;
   }): Promise<Outcome<MeetingRequest>>;
   /** Every request a principal made, newest first. */
   mine(requester: string): MeetingRequest[];
   withdraw(input: { requestId: string; requester: string }): Outcome<MeetingRequest>;
   /** The owner's inbox for one calendar, newest first. */
   forOwner(input: { calendarId: string; owner: string }): Outcome<MeetingRequest[]>;
-  approve(input: { requestId: string; owner: string }): Promise<Outcome<MeetingRequest>>;
+  /** Books it, also past the owner's own limits: it is their calendar. */
+  approve(input: { requestId: string; owner: string }): Promise<Outcome<Approved>>;
   decline(input: { requestId: string; owner: string; reason?: string | null }): Outcome<MeetingRequest>;
   /** The booking an approval made was cancelled, so the request no longer reads as booked. */
   bookingCancelled(bookingId: string): void;
@@ -155,67 +138,99 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
     return request && record ? { request, record } : null;
   };
 
+  const counting = { dt: deps.dt, details: deps.details, openHolds: deps.openHolds, requests: deps.store };
+
   return {
-    async freeTimes({ calendarId, start, end, viewer }) {
+    async freeTimes({ calendarId, start, end, account }) {
+      const at = now();
       const record = deps.registry.get(calendarId);
-      if (!record || record.notOpenYet || isHiddenFrom(deps.registry, record, viewer) ||record.bookingMode !== "request") return fail("No such calendar, or it does not take meeting requests.");
+      if (!record || record.notOpenYet || isHiddenFrom(deps.registry, record, account) || record.bookingMode === "instant") {
+        return fail("No such calendar, or it does not take meeting requests.");
+      }
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return fail("That is not a valid window.");
-      const from = Math.max(start, now());
-      const to = Math.min(end, from + MAX_QUERY_WINDOW_MS, now() + HORIZON_DAYS * DAY_MS);
-      if (to <= from) return ok({ record, slots: [] });
-      return ok({ record, slots: (await freeTimeOf(deps.dt, calendarId, { start: from, end: to }, now())).spans });
+      const opening = await openingNow(deps.dt, record, ownsAll(deps.registry, [calendarId], account), at, { start, end });
+      const span = { start: Math.max(start, opening.from), end: Math.min(end, opening.until) };
+      if (span.end <= span.start) return ok({ record, slots: [] });
+      return ok({ record, slots: toAskFor((await freeTimeOf(deps.dt, calendarId, span, at)).spans, opening, record, at) });
     },
 
     async request(input) {
       const at = now();
       const record = deps.registry.get(input.calendarId);
       if (!record || isHiddenFrom(deps.registry, record, input.requester)) return fail("That calendar does not exist.");
-      if (record.bookingMode !== "request") {
+      if (record.bookingMode === "instant") {
         return fail("This calendar books directly: pick a time on its page instead of sending a request.");
       }
       if (record.notOpenYet) return fail(NOT_OPEN_YET);
       const span = validateSpan(record, input.start, input.end, at);
       if (!span.ok) return span;
-      const name = text(input.contact.name, "name", MAX_CONTACT_NAME_LENGTH);
-      if (!name.ok) return name;
+      const isOwner = ownsAll(deps.registry, [record.id], input.requester);
+      const notThen = timeRefusal(record, openingOf(record, isOwner, at), input.start, at);
+      if (notThen) return notThen;
+      if (!needsApproval(record, input.start, at)) {
+        return fail("The owner only approves what starts soon. This time is booked at once: pick it on the calendar's page, or hold it and book it.");
+      }
+      // Cut, because it mostly comes from the identity provider, where whoever asks cannot shorten it.
+      const filled = { name: input.contact.name.slice(0, MAX_NAME_LENGTH), email: input.contact.email, answers: input.answers };
+      const told = checkFilled(askedOf(record.rules, isOwner), filled);
+      if (!told.ok) return told;
+      const { name, email, answers } = told.value;
       const note = optionalText(input.note, "note", MAX_NOTE_LENGTH);
       if (!note.ok) return note;
 
-      const mine = deps.store.listForRequester(input.requester);
-      const pending = mine.filter((r) => effectiveStatus(r, at) === "pending");
-      // Agents retry. Asking again for the same time returns the request already waiting.
-      const same = pending.find((r) => r.calendarId === input.calendarId && r.start === input.start && r.end === input.end);
-      if (same) return ok(same);
-      if (pending.filter((r) => r.calendarId === input.calendarId).length >= MAX_PENDING_PER_CALENDAR) {
-        return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
-      }
-      if (pending.length >= MAX_PENDING_PER_REQUESTER) {
-        return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
-      }
+      const contact = { name, email, emailVerified: email !== null && input.contact.emailVerified };
+      const said = { contact, note: note.value, answers, cancel: record.rules.cancel };
+
+      const waiting = () => waitingRequests(deps.store, input.requester, at);
+      const here = () => waiting().filter((r) => r.calendarId === input.calendarId);
+      // Agents retry, and people correct themselves. Asking again for the same time stays one request, and
+      // the owner reads what was said last. Not while they approve it: they book what they have read.
+      const again = (): Outcome<MeetingRequest> | null => {
+        const before = here().find((r) => r.start === input.start && r.end === input.end);
+        if (!before) return null;
+        if (approving.has(before.id)) return fail("The owner is approving your request for this time right now, so it stays as it is.");
+        const retold = written("A request told again", () => deps.store.retell(before.id, said));
+        if (retold === "not_written") return fail("This site cannot save requests right now, so yours stays as it was. Try again in a few minutes.");
+        return retold ? ok(retold) : null;
+      };
+      const before = again();
+      if (before) return before;
 
       // Free now. Nothing is held, so approval checks again and is the real guard.
       const free = await freeTimeOf(deps.dt, input.calendarId, { start: input.start, end: input.end }, at);
       if (!covered(free.spans, input)) return fail("That time is not free. Pick another.");
 
-      const created = ((): Outcome<MeetingRequest> => {
+      const created = await inTurn(record.id, async (): Promise<Outcome<{ request: MeetingRequest; isNew: boolean }>> => {
+        const wanted = { account: input.requester, start: input.start, end: input.end, more: [] };
+        const refused = isOwner ? null : await limitRefusal(counting, record, wanted, at).catch(() => ({ ok: false, error: "That could not be checked just now. Try again." }) as const);
+        // Asked twice at once: the second is the first, and is not refused because of it.
+        const already = again();
+        if (already) return already.ok ? ok({ request: already.value, isNew: false }) : already;
+        if (refused) return refused;
+        // No waiting from here to the store, because the second limit counts over all calendars.
+        if (here().length >= MAX_PENDING_PER_CALENDAR) {
+          return fail(`You already have ${MAX_PENDING_PER_CALENDAR} requests waiting on this calendar. Wait for an answer, or withdraw one.`);
+        }
+        if (waiting().length >= MAX_PENDING_PER_REQUESTER) {
+          return fail(`You already have ${MAX_PENDING_PER_REQUESTER} requests waiting. Wait for an answer, or withdraw one.`);
+        }
         try {
-          return ok(
-            deps.store.create({
-              calendarId: input.calendarId,
-              requester: input.requester,
-              contact: { ...input.contact, name: name.value },
-              start: input.start,
-              end: input.end,
-              note: note.value,
-            })
-          );
+          const request = deps.store.create({
+            calendarId: input.calendarId,
+            requester: input.requester,
+            start: input.start,
+            end: input.end,
+            ...said,
+          });
+          return ok({ request, isNew: true });
         } catch (err) {
           return fail(err instanceof Error ? err.message : "The request could not be stored.");
         }
-      })();
+      });
       if (!created.ok) return created;
 
-      const request = created.value;
+      const { request } = created.value;
+      if (!created.value.isNew) return ok(request);
       const who = request.contact.email
         ? `${request.contact.name} <${request.contact.email}>${request.contact.emailVerified ? "" : " (email unverified)"}`
         : request.contact.name;
@@ -267,7 +282,7 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
       if (!found) return fail("No such request on a calendar you own.");
       const { request, record } = found;
       // Asked for before the owner drew a plan. Booking the calendar itself would close every table.
-      if (record.floor) return fail("This calendar has a floor plan now, so people book a table or seat. Decline the request and send its booking link instead.");
+      if (record.floor) return fail("People pick a table, seat, person or room on this calendar now. Decline the request and send its booking link instead.");
       const status = effectiveStatus(request, now());
       if (status !== "pending") return fail(`That request is already ${status}.`);
       if (approving.has(requestId)) return fail("That request is already being approved.");
@@ -281,7 +296,11 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         guest: email === null ? null : { email, account: request.requester, refunded: false },
         owner: null,
       });
-      try {
+      const book = async (): Promise<Outcome<Approved>> => {
+        const wanted = { account: request.requester, start, end, more: [] };
+        const overLimits = ownsAll(deps.registry, [calendarId], request.requester)
+          ? []
+          : await limitsPassed(counting, record, wanted, request.contact.name, now()).catch(() => []);
         const hold = await deps.dt.holds
           .place({ resourceId: request.calendarId, start: request.start, end: request.end, expiresAt: now() + APPROVAL_HOLD_MS })
           .catch(() => null);
@@ -293,8 +312,8 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
           await deps.dt.holds.release(hold.id).catch(() => {});
           return fail("This calendar is being changed right now, so nothing was booked. The request is still pending; look again in a moment.");
         }
-        const { name } = request.contact;
-        const who = { account: request.requester, name, email, note: request.note, source: "meeting_request", createdAt: now() } as const;
+        const { note, answers, cancel } = request;
+        const who = { account: request.requester, name: request.contact.name, email, note, answers, cancel, source: "meeting_request", createdAt: now() } as const;
         const outcome = await bookHeld(deps, { resourceId: calendarId, holdId: hold.id, start, end, label }, who);
         if (outcome.kind === "not_written") {
           await deps.dt.holds.release(hold.id).catch(() => {});
@@ -311,13 +330,18 @@ export function createMeetingService(deps: MeetingDeps): MeetingService {
         if (outcome.kind === "not_booked") return fail("Booking it failed. The request is still pending; try again.");
         const { bookingId } = outcome;
         const approved = written("An approval", () => deps.store.decide(requestId, { status: "approved", decidedAt: now(), bookingId }));
-        if (approved && approved !== "not_written") return ok(approved);
+        if (approved && approved !== "not_written") return ok({ ...approved, overLimits });
         // Withdrawn meanwhile, or the disk is full: the booking must not outlive the request it came from.
         if (!(await cancelForSure(deps.dt, { id: bookingId, resourceId: calendarId }))) {
           return fail("The approval could not be completed, and the time may still be booked. Look at your calendar, and cancel it there.");
         }
         await deps.details.erase({ bookingId }).catch(() => 0);
         return approved === "not_written" ? NOT_BOOKED_UNSAVED : fail("The request was withdrawn just now, so nothing was booked.");
+      };
+      try {
+        // In the calendar's turn, because between the booking and "approved" it counts twice for the
+        // person who asked: as a waiting request and as a booking.
+        return await inTurn(calendarId, book);
       } finally {
         approving.delete(requestId);
         message.done();

@@ -1,14 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../example-business";
+import { closedTimes } from "../closed-times";
+import { AWAY, EXAMPLE_CALENDARS, EXAMPLE_DAYS } from "../example-business";
 import { MAX_EXAMPLES, createExamples } from "../example-service";
+import { offeredTimes } from "../offered-times";
+import { weekOf } from "../own-hours";
+import { isListed } from "../place-times";
 import { isHiddenFrom } from "../bookable-service";
+import { MAX_ROWS } from "../booking-details";
 import { aboutCalendars, openGuestMail } from "../guest-mail";
 import { MAX_CALENDARS_PER_OWNER, calendarsLeft } from "../my-calendars";
 import { exceptExamples, type OwnerNotice } from "../notify";
 import { listOwnerBookings } from "../owner-bookings";
 import { setOwnedCalendarListing } from "../owned-calendar-service";
 import { resourceIdsOf, type BookableRecord } from "../public-bookables";
+import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, tmpPath } from "./meeting-fixtures";
 import { setupPasses } from "./pass-fixtures";
 import { setupPurchases } from "./purchase-fixtures";
@@ -58,8 +63,8 @@ describe("one example for each person", () => {
     }
     const asking = records.find((r) => r.bookingMode === "request");
     const window = { calendarId: asking?.id ?? "", start: clock.now, end: clock.now + DAY };
-    expect((await service.freeTimes({ ...window, viewer: BEN })).ok).toBe(false);
-    expect((await service.freeTimes({ ...window, viewer: ANNA })).ok).toBe(true);
+    expect((await service.freeTimes({ ...window, account: BEN })).ok).toBe(false);
+    expect((await service.freeTimes({ ...window, account: ANNA })).ok).toBe(true);
   });
 
   test("nobody else is let onto it with a booking pass", async () => {
@@ -155,6 +160,44 @@ describe("it stays out of everything real", () => {
   });
 });
 
+describe("the practice", () => {
+  /** The same on whichever day of the week it is opened: Monday to Sunday. */
+  test.each([0, 1, 2, 3, 4, 5, 6])("opened on weekday %i, everybody has bookings at work only, and the one who is away is away on a day at work", async (later) => {
+    const site = setup();
+    const { clock, dt, registry } = site;
+    clock.now += later * DAY;
+    const { records } = await site.opened();
+    const practice = records.find(isListed);
+    if (!practice) throw new Error("There is no practice.");
+    const day = (inDays: number) => new Date(clock.now + inDays * DAY).toISOString().slice(0, 10);
+    const timesOf = (id: string, inDays: number, days = 1) =>
+      offeredTimes({ ...practice, week: weekOf(practice, id), turnoverMinutes: practice.floor.turnoverMinutes, fromDay: day(inDays), toDay: day(inDays + days - 1) }).map((t) => t.start);
+    for (const { id } of practice.floor.items) {
+      const booked = (await dt.bookings.get(id)).map((b) => b.start);
+      expect(booked.length).toBeGreaterThan(2);
+      expect(booked.filter((start) => !timesOf(id, 0, EXAMPLE_DAYS).includes(start))).toEqual([]);
+    }
+    const away = practice.floor.items.find((i) => i.name === AWAY.name)?.id ?? "";
+    const first = [1, 2, 3, 4, 5, 6, 7].map((n) => timesOf(away, n)).find((times) => times.length > 0)?.[0] ?? 0;
+    const closed = await closedTimes(dt, practice, clock.now);
+    expect(closed.map((c) => [c.resourceId, c.start <= first && first < c.end])).toEqual([[away, true]]);
+    expect(registry.get(practice.id)?.floor).toEqual(practice.floor);
+  });
+});
+
+test("the class asks its guests something, shows what they answered, and lets them cancel until the day before", async () => {
+  const { opened, details } = setup();
+  const { records } = await opened();
+  const asking = records.filter((r) => r.rules.questions.length > 0);
+  expect(asking.map((r) => [r.name, r.rules.cancel])).toEqual([["Pasta class", { kind: "until", hours: 24 }]]);
+  const [question] = asking[0]?.rules.questions ?? [];
+  const rows = await details.forCalendars(asking.map((r) => r.id));
+  const answered = rows.filter((r) => (r.answers ?? []).length > 0);
+  expect(answered.length).toBeGreaterThan(7);
+  expect(answered.length).toBeLessThan(rows.length);
+  expect(new Set(answered.flatMap((r) => (r.answers ?? []).map((a) => a.question)))).toEqual(new Set([question?.label]));
+});
+
 describe("it goes without a trace", () => {
   test("removed at once with everything on it, and can be opened again", async () => {
     const { examples, opened, trace, details, state, paths } = setup();
@@ -165,7 +208,7 @@ describe("it goes without a trace", () => {
     expect(trace()).toEqual(before);
     expect(await details.forCalendars(ids)).toEqual([]);
     expect(ids.filter((id) => state.resources.has(id))).toEqual([]);
-    const left = Object.values(paths).map((path) => readFileSync(path, "utf-8")).join();
+    const left = Object.values(paths).map(textOnDisk).join();
     expect(ids.filter((id) => left.includes(id))).toEqual([]);
     expect((await examples.open(ANNA, BERLIN)).ok).toBe(true);
   });
@@ -207,7 +250,7 @@ describe("it goes without a trace", () => {
     const real = registry.count();
     await examples.removeOld();
     expect(registry.count()).toBe(real);
-    clock.now += EXAMPLE_DAYS * DAY + 1;
+    clock.now = Date.now() + EXAMPLE_DAYS * DAY + 1;
     await opened(BEN);
     await examples.removeOld();
     expect(of(ANNA)).toEqual([]);
@@ -222,4 +265,6 @@ test("examples cannot fill the site", async () => {
   const before = registry.count();
   expect((await examples.open(ANNA, BERLIN)).ok).toBe(false);
   expect(registry.count()).toBe(before);
+  const guests = EXAMPLE_CALENDARS.flatMap((c) => c.bookings).reduce((n, b) => n + (b.tables?.length ?? 1), 0);
+  expect(guests * MAX_EXAMPLES).toBeLessThan(MAX_ROWS / 4);
 });

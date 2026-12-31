@@ -5,7 +5,7 @@ import type { SourceReading } from "../read-source";
 import { tellRooms } from "../rooms";
 import type { FreeEntry, LabelKind, SourceEntry } from "../source";
 import { placeEntries } from "../timeline";
-import { planOf, publicNames, understand, type Choices } from "../understand";
+import { publicNames, understand, type Choices, type Layout } from "../understand";
 import { grouped, notBlocked, notCopied } from "../unsure";
 
 const HOUR = 3_600_000;
@@ -28,6 +28,7 @@ const ready = async (reading: SourceReading, choices: Choices = {}, about = ABOU
   if (u.value.state !== "ready") throw new Error("asks");
   return u.value;
 };
+const partsOf = (layout: Layout) => layout.calendars.flatMap((c) => c.parts);
 const label = (by: LabelKind, ...values: string[]) => ({ labels: { [by]: values } });
 
 describe("opening hours", () => {
@@ -91,7 +92,7 @@ describe("one calendar or several", () => {
     const rows = Array.from({ length: 37 }, (_, i) => entry(`t${i}`, MONDAY + 9 * HOUR, 2, { people: i === 0 ? 900 : 4, ...label("room", `${long} ${i}`) }));
     const { summary, layout } = await ready(list(rows));
     expect([summary.as, summary.capacity]).toEqual(["tables", 1]);
-    expect(checkFloorPlan(planOf(layout.parts))).toMatchObject({ ok: true });
+    expect(checkFloorPlan(layout.calendars[0]?.input.floor)).toMatchObject({ ok: true });
   });
 });
 
@@ -112,7 +113,7 @@ describe("one booking of several rooms", () => {
   const courts = (cell: string) => calendar([...weeks([9], () => label("room", "Court 1"), "a"), ...weeks([11], () => label("room", "Court 2"), "b"), entry("both", MONDAY + 15 * HOUR, 1, { name: "Match", ...label("room", cell) })]);
   const has = async (reading: SourceReading, choices?: Choices) => {
     const { layout } = await ready(reading, { splitBy: "room", ...choices });
-    return layout.parts.filter((p) => p.entries.some((e) => e.uid === "both")).map((p) => p.name);
+    return partsOf(layout).filter((p) => p.entries.some((e) => e.uid === "both")).map((p) => p.name);
   };
 
   test.each(["Court 1, Court 2", "Court 1 + Court 2", "Court 1 & 2", "Courts 1 and 2", "Court 1/Court 2"])("%s takes both", async (cell) => {
@@ -184,7 +185,7 @@ describe("one booking of several rooms", () => {
 describe("an entry in one calendar that names another one that comes over", () => {
   const on = (court: string, uid: string, day: number, more: SourceEntry["labels"] = {}) => entry(uid, MONDAY + day * DAY + 9 * HOUR, 1, { title: `Entry ${uid}`, labels: { calendar: [court], ...more } });
   const both = (cup: SourceEntry, ...others: SourceEntry[]) => calendar([on("Court 1", "a", 0), on("Court 2", "b", 0), cup, ...others]);
-  const placesOf = async (reading: SourceReading, choices: Choices = {}) => (await ready(reading, { splitBy: "calendar", ...choices })).layout.parts.map((p) => [p.name, p.entries.filter((e) => e.title === "Entry cup").length]);
+  const placesOf = async (reading: SourceReading, choices: Choices = {}) => partsOf((await ready(reading, { splitBy: "calendar", ...choices })).layout).map((p) => [p.name, p.entries.filter((e) => e.title === "Entry cup").length]);
 
   test.each([
     ["as its rooms", { room: ["Court 1", "Court 2"] }],
@@ -237,7 +238,7 @@ describe("whole days marked as free", () => {
 
   test("close those days where the owner says so, also when other whole days are left out", async () => {
     const { summary, layout } = await ready(reading, { freeDays: { Birthday: "open", Holiday: "close" }, wholeDays: "leave out" });
-    expect(layout.parts[0]?.entries.filter((e) => e.wholeDay).map((e) => e.uid)).toEqual(["Holiday"]);
+    expect(partsOf(layout)[0]?.entries.filter((e) => e.wholeDay).map((e) => e.uid)).toEqual(["Holiday"]);
     expect(summary.free.map((f) => [f.what, f.choice])).toEqual([["Focus time", null], ["Birthday", "open"], ["Holiday", "close"]]);
     // The two were decided one by one. The time of day that is free here was not.
     expect(notBlocked(summary.unsure.lines, summary.free)).toBe(1);

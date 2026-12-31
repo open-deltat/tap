@@ -1,16 +1,24 @@
 import type { DeltaT } from "@open-deltat/client";
 import type { FloorPlan } from "./floor-plan";
 import { freeTime, freeTimeOf, type Shape } from "./free-time";
-import { covered, keepsHours, offeredTimes, timesIn } from "./offered-times";
+import { covered, keepsHours, offeredTimes, timesIn, type Timetable } from "./offered-times";
+import { weekOf } from "./own-hours";
+import { isList, itemsOf, type PeopleList, type Plan } from "./people-list";
 import type { BookableRecord } from "./public-bookables";
 import { slotReadStart, type Slot } from "./slots";
 
 // Which tables of a place are free when. Every table has the same times (offered-times.ts), so two
-// bookings at one table never lie across each other, and a drawing can be coloured for one time.
+// bookings at one table never lie across each other, and a drawing can be coloured for one time. On a
+// list of people or rooms each has the times of its own hours.
 
-/** A calendar people pick a table or seat on. */
-export type Place = BookableRecord & { readonly floor: FloorPlan };
+/** A calendar people pick a table, seat, person or room on. */
+export type Place = BookableRecord & { readonly floor: Plan };
 export const isPlace = (record: BookableRecord | undefined): record is Place => record !== undefined && record.floor !== null;
+/** One with a floor plan, and one with a list of people or rooms. */
+export type DrawnPlace = BookableRecord & { readonly floor: FloorPlan };
+export type ListedPlace = BookableRecord & { readonly floor: PeopleList };
+export const isDrawn = (record: BookableRecord | undefined): record is DrawnPlace => isPlace(record) && !isList(record.floor);
+export const isListed = (record: BookableRecord | undefined): record is ListedPlace => isPlace(record) && isList(record.floor);
 
 /** The place itself, which nobody books, so its free time is its opening hours. */
 const placeShape = (place: Place): Shape => ({ id: place.id, capacity: 1, bufferAfter: null });
@@ -27,21 +35,27 @@ export async function shapesOf(dt: DeltaT, record: BookableRecord, tables: reado
   return shape ? [shape] : [];
 }
 
-/** The times a calendar offers from `start` until before `end`, whatever is free at its tables. `free` as from freeTime. */
-export function timesOf(record: BookableRecord, shapes: readonly Shape[], free: Readonly<Record<string, readonly Slot[]>>, span: Slot): Slot[] {
-  const turnoverMinutes = record.floor?.turnoverMinutes ?? (shapes.find((s) => s.id === record.id)?.bufferAfter ?? 0) / 60_000;
-  return timesIn(free[record.id] ?? [], record, turnoverMinutes, span);
-}
+type Free = Readonly<Record<string, readonly Slot[]>>;
 
-/** Whether the calendar offers exactly this time. Whether it, or a table, is taken then, deltat says when it is held. */
-export async function offersTime(dt: DeltaT, record: BookableRecord, time: Slot, now: number): Promise<boolean> {
-  const among = (open: readonly Slot[], turnoverMinutes: number) =>
-    timesIn(open, record, turnoverMinutes, { start: time.start, end: time.start + 1 }).some((t) => t.end === time.end);
-  if (isPlace(record)) return among(await dt.availability.get({ resourceId: record.id, start: time.start, end: time.end }), record.floor.turnoverMinutes);
-  if (keepsHours(record)) return among([time], ((await dt.resources.find(record.id))?.bufferAfter ?? 0) / 60_000);
+/** The times a calendar without a plan offers from `start` until before `end`. `free` as from freeTime. */
+export const timesOf = (record: BookableRecord, shapes: readonly Shape[], free: Free, span: Slot): Slot[] =>
+  timesIn(free[record.id] ?? [], record, (shapes.find((s) => s.id === record.id)?.bufferAfter ?? 0) / 60_000, span);
+
+/**
+ * Whether the calendar offers exactly this time, and each of `asked` too, which are on it. Whether one
+ * of them is taken then, deltat says when it is held.
+ */
+export async function offersTime(dt: DeltaT, record: BookableRecord, asked: readonly BookableRecord[], time: Slot, now: number): Promise<boolean> {
+  const among = (open: readonly Slot[], timetable: Timetable, turnoverMinutes: number) =>
+    timesIn(open, timetable, turnoverMinutes, { start: time.start, end: time.start + 1 }).some((t) => t.end === time.end);
+  if (isPlace(record)) {
+    const open = await dt.availability.get({ resourceId: record.id, start: time.start, end: time.end });
+    return asked.every((one) => among(open, one, record.floor.turnoverMinutes));
+  }
+  if (keepsHours(record)) return among([time], record, ((await dt.resources.find(record.id))?.bufferAfter ?? 0) / 60_000);
   // Its times are counted from its free time, so it has to be read from where the booking page reads it.
   const { spans, turnoverMinutes } = await freeTimeOf(dt, record.id, { start: slotReadStart(now), end: time.end }, now);
-  return among(spans, turnoverMinutes);
+  return among(spans, record, turnoverMinutes);
 }
 
 export interface PlaceTime extends Slot {
@@ -49,17 +63,36 @@ export interface PlaceTime extends Slot {
   readonly free: readonly string[];
 }
 
-/** Which of `ids` can be held at each of `times`, leaving out the times the place is closed. `free` as from freeTime. */
-export function freeAtEach(place: Place, times: readonly Slot[], ids: readonly string[], free: Readonly<Record<string, readonly Slot[]>>): PlaceTime[] {
-  return times.filter((time) => covered(free[place.id], time)).map((time) => ({ ...time, free: ids.filter((id) => covered(free[id], time)) }));
+/** The times of `each`, one after the other, with who has which. */
+function together(each: readonly { readonly id: string; readonly times: readonly Slot[] }[]): PlaceTime[] {
+  const all = each.flatMap(({ id, times }) => times.map((time) => ({ id, time })));
+  return [...Map.groupBy(all, ({ time }) => `${time.start} ${time.end}`).values()]
+    .flatMap((same) => same.slice(0, 1).map(({ time }) => ({ start: time.start, end: time.end, free: same.map((s) => s.id) })))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
-/** One day at a place, by the clock there: its times that have not begun, and what is free at each. */
-export async function placeDay(dt: DeltaT, place: Place, day: string, now: number): Promise<PlaceTime[]> {
-  const { week, timezone, slotMinutes, floor } = place;
-  const times = offeredTimes({ week, timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay: day, toDay: day }).filter((t) => t.start >= now);
-  const [first, last] = [times.at(0), times.at(-1)];
-  if (!first || !last) return [];
-  const ids = floor.items.map((i) => i.id);
-  return freeAtEach(place, times, ids, await freeTime(dt, placeShapes(place, ids), { start: first.start, end: last.end }, now));
+/**
+ * The times a place offers from `start` until before `end`, with which of `ids` can be held at each.
+ * `free` as from freeTime. A time when it is closed is left out, and on a list also one when nobody is free.
+ */
+export function placeTimes(place: Place, ids: readonly string[], free: Free, span: Slot): PlaceTime[] {
+  const { turnoverMinutes } = place.floor;
+  if (isList(place.floor)) return together(ids.map((id) => ({ id, times: timesIn(free[id] ?? [], { ...place, week: weekOf(place, id) }, turnoverMinutes, span) })));
+  return timesIn(free[place.id] ?? [], place, turnoverMinutes, span).map((time) => ({ ...time, free: ids.filter((id) => covered(free[id], time)) }));
+}
+
+/** One day at a place, by the clock there: its times that can be booked by its rules (booking-rules.ts isOpenAt), and what is free at each. */
+export async function placeDay(dt: DeltaT, place: Place, day: string, now: number, isOpen: (start: number) => boolean): Promise<PlaceTime[]> {
+  const { timezone, slotMinutes, floor } = place;
+  const ids = itemsOf(floor).map((i) => i.id);
+  const each = (isList(floor) ? ids : [place.id]).map((id) => ({
+    id,
+    times: offeredTimes({ week: weekOf(place, id), timezone, slotMinutes, turnoverMinutes: floor.turnoverMinutes, fromDay: day, toDay: day }).filter((t) => isOpen(t.start)),
+  }));
+  const all = each.flatMap(({ times }) => times);
+  if (all.length === 0) return [];
+  const span = { start: Math.min(...all.map((t) => t.start)), end: Math.max(...all.map((t) => t.end)) };
+  const free = await freeTime(dt, placeShapes(place, ids), span, now);
+  if (isList(floor)) return together(each.map(({ id, times }) => ({ id, times: times.filter((t) => covered(free[id], t)) })));
+  return all.filter((time) => covered(free[place.id], time)).map((time) => ({ ...time, free: ids.filter((id) => covered(free[id], time)) }));
 }

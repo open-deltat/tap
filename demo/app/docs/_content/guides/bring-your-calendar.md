@@ -8,6 +8,7 @@ Do it at [delt.at/dashboard/import](/dashboard/import), or give your agent the l
 - **An .ics file**, or the .zip that Google Calendar exports.
 - **A table of any kind, through your assistant.** An Excel list, a timetable, a photo of the book at the desk: see [Any other table](#any-other-table).
 - **Our own table, filled in**, if you would rather type.
+- **An export from Δt**, from another account or server. It says everything itself, so nothing is guessed: see [Take your calendars with you](/docs/guides/take-your-calendar).
 
 A link is best: Δt reads it again by itself when you switch over.
 

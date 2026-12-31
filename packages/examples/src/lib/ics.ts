@@ -7,6 +7,10 @@ export interface IcsEvent {
   start: number;
   end: number;
   summary: string;
+  /** Whole days, as the days they are and not as a time: the first, and the one after the last, as 2027-01-05. */
+  days?: { readonly first: string; readonly after: string };
+  location?: string;
+  description?: string;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -24,7 +28,9 @@ function escapeText(value: string): string {
     .replace(/\\/g, "\\\\")
     .replace(/;/g, "\\;")
     .replace(/,/g, "\\,")
-    .replace(/\r?\n/g, "\\n");
+    // Some readers take a lone CR for the end of a line, and what follows would be a line of its own.
+    .replace(/\r\n|\r|\n/g, "\\n")
+    .replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
 }
 
 const encoder = new TextEncoder();
@@ -32,6 +38,7 @@ const encoder = new TextEncoder();
 /** Fold a content line to <=75 octets per RFC 5545 §3.1; continuation lines begin with a space.
  *  Measured in UTF-8 octets over whole code points so a multibyte char is never split. */
 function fold(line: string): string {
+  if (encoder.encode(line).length <= 75) return line;
   const lines: string[] = [];
   let current = "";
   let used = 0;
@@ -52,7 +59,9 @@ function fold(line: string): string {
 export function renderCalendar(opts: {
   name: string;
   description?: string;
-  events: IcsEvent[];
+  /** The clock of the place. The times are in UTC either way. */
+  zone?: string;
+  events: readonly IcsEvent[];
   now?: number;
 }): string {
   const now = opts.now ?? Date.now();
@@ -66,6 +75,7 @@ export function renderCalendar(opts: {
     "X-PUBLISHED-TTL:PT1H",
   ];
   if (opts.description) lines.push(`X-WR-CALDESC:${escapeText(opts.description)}`);
+  if (opts.zone) lines.push(`X-WR-TIMEZONE:${opts.zone}`);
 
   lines.push(...opts.events.filter((e) => e.end > e.start).flatMap((e) => eventLines(e, now, ["STATUS:CONFIRMED"])), "END:VCALENDAR");
   return written(lines);
@@ -77,9 +87,12 @@ const eventLines = (e: IcsEvent, now: number, status: readonly string[]) => [
   "BEGIN:VEVENT",
   `UID:${e.uid}`,
   `DTSTAMP:${formatUtc(now)}`,
-  `DTSTART:${formatUtc(e.start)}`,
-  `DTEND:${formatUtc(e.end)}`,
+  ...(e.days
+    ? [`DTSTART;VALUE=DATE:${e.days.first.replaceAll("-", "")}`, `DTEND;VALUE=DATE:${e.days.after.replaceAll("-", "")}`]
+    : [`DTSTART:${formatUtc(e.start)}`, `DTEND:${formatUtc(e.end)}`]),
   `SUMMARY:${escapeText(e.summary)}`,
+  ...(e.location ? [`LOCATION:${escapeText(e.location)}`] : []),
+  ...(e.description ? [`DESCRIPTION:${escapeText(e.description)}`] : []),
   "TRANSP:OPAQUE",
   ...status,
   "END:VEVENT",

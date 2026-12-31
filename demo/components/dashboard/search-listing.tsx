@@ -15,7 +15,7 @@ import { KindOptions, PlaceField, Select } from "@/components/search/fields";
 
 // Whether search may find this calendar. Off until its owner fills this in: a calendar's link is
 // private to whoever has it, and listing it is what makes it findable by anyone.
-export function SearchListing({ id, listing, open }: { id: string; listing: Listing | null; /** False until its owner switches over from an old calendar. Search leaves it out until then. */ open: boolean }) {
+export function SearchListing({ id, listing, open }: { id: string; listing: Listing | null; /** False until its owner opens it for bookings. Search leaves it out until then. */ open: boolean }) {
   const router = useRouter();
   const [pending, start] = useTransition();
 
@@ -32,7 +32,7 @@ export function SearchListing({ id, listing, open }: { id: string; listing: List
 
   const save = (data: FormData) => {
     const text = (name: string) => String(data.get(name) ?? "");
-    run(() => listCalendarInSearch(id, { kind: text("kind"), place: text("place"), where: text("where"), website: text("website") }), open ? "Search now finds this calendar." : "Saved. Search finds this calendar once you have switched over.");
+    run(() => listCalendarInSearch(id, { kind: text("kind"), place: text("place"), where: text("where"), website: text("website") }), open ? "Search now finds this calendar." : "Saved. Search finds this calendar once it is open for bookings.");
   };
   const shown = "see its name, price, free times and the details below";
 
@@ -49,8 +49,8 @@ export function SearchListing({ id, listing, open }: { id: string; listing: List
         {listing && open
           ? `Anyone can find this calendar and ${shown}.`
           : listing
-            ? `Not in search yet. Once you have switched over from your old calendar, anyone can find this one and ${shown}.`
-            : `Not in search. Once listed, anyone can find this calendar and ${shown}${open ? "" : ", but not before you have switched over from your old one"}.`}{" "}
+            ? `Not in search yet. Once this calendar is open for bookings, anyone can find it and ${shown}.`
+            : `Not in search. Once listed, anyone can find this calendar and ${shown}${open ? "" : ", but not before it is open for bookings"}.`}{" "}
         <Link href="/search" className="underline underline-offset-4">
           Open search
         </Link>

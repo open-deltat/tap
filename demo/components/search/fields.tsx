@@ -5,18 +5,19 @@ import { ChevronDown, Loader2, LocateFixed } from "lucide-react";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { Input } from "@open-deltat/examples/components/ui/input";
 import { Label } from "@open-deltat/examples/components/ui/label";
-import { LISTING_KINDS, roundTo } from "@open-deltat/examples/lib/listings";
-import { CITIES, placeLabel } from "@open-deltat/examples/lib/places";
+import { LISTING_KINDS } from "@open-deltat/examples/lib/listings";
+import { CITIES } from "@open-deltat/examples/lib/places";
+import { useLocate } from "@/components/search/use-locate";
 import { cn } from "@/lib/utils";
 
-// The fields the search form and the dashboard's listing form share.
+// The fields the search and the dashboard's listing form share.
 
 export function Select({ className, ...props }: ComponentProps<"select">) {
   return (
     <div className="relative">
       <select
         className={cn(
-          "border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 h-11 w-full min-w-0 appearance-none truncate rounded-md border bg-transparent pr-9 pl-3 text-base shadow-xs outline-none focus-visible:ring-[3px] sm:h-9 md:text-sm dark:[&_optgroup]:bg-dt-surface dark:[&_option]:bg-dt-surface",
+          "border-input dark:bg-input/30 focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:border-destructive h-11 w-full min-w-0 appearance-none truncate rounded-md border bg-transparent pr-9 pl-3 text-base shadow-xs outline-none focus-visible:ring-[3px] sm:h-9 md:text-sm dark:[&_optgroup]:bg-dt-surface dark:[&_option]:bg-dt-surface",
           className
         )}
         {...props}
@@ -40,33 +41,12 @@ export function KindOptions({ groups = false }: { groups?: boolean }) {
   ));
 }
 
-const LOCATION_REFUSED = "Your browser did not share your location. Type a city or coordinates.";
+export const CityOptions = () => CITIES.map((city) => <option key={city.name} value={city.name} />);
 
-/**
- * A city from the bundled list, coordinates, or where the person is. The browser works out the
- * location; it is rounded to `decimals` before it goes anywhere, and no map service is asked.
- */
+/** A city from the bundled list, coordinates, or where the person is. No map service is asked. */
 export function PlaceField({ id, label, name, initial, decimals }: { id: string; label: string; name: string; initial: string; decimals: number }) {
   const [value, setValue] = useState(initial);
-  const [locating, setLocating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const locate = () => {
-    if (!("geolocation" in navigator)) return setError(LOCATION_REFUSED);
-    setError(null);
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        setValue(placeLabel({ lat: roundTo(coords.latitude, decimals), lon: roundTo(coords.longitude, decimals) }));
-        setLocating(false);
-      },
-      () => {
-        setError(LOCATION_REFUSED);
-        setLocating(false);
-      },
-      { timeout: 10_000, maximumAge: 300_000 }
-    );
-  };
+  const { locate, locating, error } = useLocate(decimals, setValue);
 
   return (
     <div className="flex flex-col gap-1.5">
@@ -86,9 +66,7 @@ export function PlaceField({ id, label, name, initial, decimals }: { id: string;
           className="h-11 sm:h-9"
         />
         <datalist id={`${id}-cities`}>
-          {CITIES.map((city) => (
-            <option key={city.name} value={city.name} />
-          ))}
+          <CityOptions />
         </datalist>
         <Button type="button" variant="outline" className="h-11 sm:h-9" onClick={locate} disabled={locating} aria-label="Use my location">
           {locating ? <Loader2 className="animate-spin" /> : <LocateFixed />}

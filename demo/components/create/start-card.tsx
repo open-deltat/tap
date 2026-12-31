@@ -52,6 +52,7 @@ function Picture({ point: { id, args, plan } }: { point: StartingPoint }) {
     );
   }
   if (plan) return <PlanPicture plan={plan} />;
+  if (args.people_or_rooms) return <TeamPicture args={args} people={args.people_or_rooms} />;
   const places = args.capacity ?? 1;
   if (places > 1) {
     const across = Math.ceil(Math.sqrt(places * 3));
@@ -71,6 +72,24 @@ function Picture({ point: { id, args, plan } }: { point: StartingPoint }) {
         </span>
       ))}
     </span>
+  );
+}
+
+/** One line for each on the list, and the days they are there. */
+function TeamPicture({ args, people }: { args: StartingPoint["args"]; people: NonNullable<StartingPoint["args"]["people_or_rooms"]> }) {
+  const weeks = people.map((p) => toWeek(p.weekly_hours ?? args.weekly_hours ?? {}));
+  const days = DOW_ORDER.filter((dow) => weeks.some((week) => week[dow]?.length));
+  return (
+    <svg viewBox={`0 0 ${days.length + 1.4} ${weeks.length}`} className="size-full">
+      {weeks.map((week, row) => (
+        <g key={row}>
+          <circle cx={0.5} cy={row + 0.5} r={0.32} fill="currentColor" />
+          {days.map((dow, i) => (
+            <rect key={dow} x={i + 1.4} y={row + 0.24} width={0.86} height={0.52} rx={0.14} className={week[dow]?.length ? "fill-current" : "fill-dt-taken"} />
+          ))}
+        </g>
+      ))}
+    </svg>
   );
 }
 

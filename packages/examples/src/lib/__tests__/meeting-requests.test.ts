@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { openBookableRegistry } from "../public-bookables";
-import { openMeetingRequestStore } from "../meeting-requests";
-import { effectiveStatus, MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
+import { effectiveStatus, openMeetingRequestStore } from "../meeting-requests";
+import { MAX_PENDING_PER_CALENDAR } from "../meeting-request-service";
 import { commitHold, holdSlot, REQUESTS_ONLY } from "../bookable-service";
 import { textOnDisk } from "./database-fixtures";
 import { ANNA, BEN, MIN, NOW, OWNER, T, annaContact, setupMeetings as setup, tmpPath } from "./meeting-fixtures";
@@ -313,7 +313,7 @@ describe("a calendar that takes requests", () => {
   test("refuses a direct hold or commit on every path, so nothing books around the owner", async () => {
     const deps = setup();
     expect(await holdSlot(deps, "cal1", T, T + 30 * MIN, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY });
-    expect(await commitHold(deps, "cal1", "hold1", "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY });
+    expect(await commitHold(deps, "cal1", "hold1", "Anna", null, ANNA)).toEqual({ ok: false, error: REQUESTS_ONLY, isLost: true });
   });
 
   test("an older registry file without the field loads as instant booking", () => {

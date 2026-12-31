@@ -17,6 +17,7 @@ import {
 } from "@open-deltat/examples/components/labeled-timeline";
 import type { WeekHours } from "@open-deltat/examples/builder";
 import { ChevronLeft, ChevronRight, Radio } from "lucide-react";
+import { Answers } from "@/components/answers";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@open-deltat/examples/components/ui/button";
 import { pickerDateOf } from "@/components/booking/open-days";
@@ -356,12 +357,13 @@ export function LiveSchedule({
               {view.bookings.map((b) => {
                 const others = atTheSameTime(b, shown).map((o) => `${o.name ?? "Booked"}, ${sayTimes(o, timezone, locale)}`).join("; ");
                 return (
-                  <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+                  <li key={b.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
                     <div className="min-w-0 [overflow-wrap:anywhere]">
                       <p className="font-medium tabular-nums text-dt-ink">
                         {sayTimes(b, timezone, locale)}
                       </p>
                       <p className="text-dt-ink-2">{[b.name ?? "Booked", b.email].filter(Boolean).join(" · ")}</p>
+                      <Answers answers={b.answers} />
                       {others ? <p className="text-dt-ink-2">At the same time: {others}</p> : null}
                     </div>
                     <CancelBooking calendarId={calendarId} bookingId={b.id} stays={others} tells={mailOn && !b.guestUntold ? b.email : null} onCancelled={cancelled} />
