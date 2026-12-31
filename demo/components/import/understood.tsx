@@ -103,7 +103,7 @@ export function Understood({
         </Row>
 
         <Row label="A new booking lasts">
-          <Picker aria-label="A new booking lasts" value={slot} options={slotOptions(SLOT_OPTIONS)} onChange={(slotMinutes) => onChoose({ ...choices, slotMinutes })} className="w-full sm:h-11" />
+          <Picker aria-label="A new booking lasts" value={slot} options={slotOptions(SLOT_OPTIONS, slot)} onChange={(slotMinutes) => onChoose({ ...choices, slotMinutes })} className="w-full sm:h-11" />
         </Row>
 
         {s.ways.length > 0 ? (

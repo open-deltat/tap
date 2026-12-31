@@ -18,7 +18,8 @@ import { InfoHint } from "@/components/ui/tooltip";
 // client bundle). The server action re-validates against the authoritative list.
 export const SLOT_OPTIONS = [15, 30, 60, 90, 120, 150, 180] as const;
 
-export const slotOptions = (minutes: readonly number[]) => minutes.map((m) => ({ value: m, label: `${m} minutes` }));
+/** The lengths to pick from, and the one it has, which can be another when an agent or an old calendar set it. */
+export const slotOptions = (minutes: readonly number[], now: number) => [...new Set([...minutes, now])].sort((a, b) => a - b).map((m) => ({ value: m, label: `${m} minutes` }));
 
 export function AvailabilityEditor({
   id,
@@ -70,7 +71,7 @@ export function AvailabilityEditor({
             Slot length
             <InfoHint>How long each bookable appointment is. A day of open hours is divided into slots of this length.</InfoHint>
           </Label>
-          <Picker id="slot-length" value={slotMinutes} options={slotOptions(SLOT_OPTIONS)} onChange={setSlotMinutes} />
+          <Picker id="slot-length" value={slotMinutes} options={slotOptions(SLOT_OPTIONS, initialSlotMinutes)} onChange={setSlotMinutes} />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="price" className="flex items-center gap-1.5">
