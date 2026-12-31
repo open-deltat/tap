@@ -125,7 +125,7 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
   const roof = createRoof(light, shared);
   const labels = createLabels(layer);
   const scene = new Scene();
-  scene.add(...ground.meshes, solidMesh(buildingGeometry(), light), ...seats.meshes, people.mesh, ...boxes.meshes, ...roof.objects, beams.mesh);
+  scene.add(...ground.meshes, solidMesh(buildingGeometry(), light), ...seats.meshes, ...people.meshes, ...boxes.meshes, ...roof.objects, beams.mesh);
   const camera = new PerspectiveCamera(30, 1, 1, 1000);
 
   const born = performance.now();
@@ -231,6 +231,7 @@ export function createStadium(host: HTMLElement, layer: HTMLElement, events: Sce
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     shared.uPixels.value = pixelScale(height, pose.fov) * state.ratio;
+    people.aim(camera.position);
     const seen = smooth(85, 190, distance);
     roof.show(seen + (1 - seen) * seat, seat);
   }
