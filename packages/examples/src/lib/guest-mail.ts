@@ -145,6 +145,8 @@ export interface GuestNotes {
   reach(about: Pick<GuestNote, "calendarOwner" | "pageId" | "example">, account: string | null): MailReach;
   /** `willSend`: the guest gets one. */
   begin(note: GuestNote): { readonly willSend: boolean; done(): void };
+  /** No guest is written to about these bookings, now or when the owner cancels one. */
+  readonly ownersOnly?: true;
 }
 
 export interface OwnerSettings {
@@ -185,6 +187,12 @@ export const noGuestNotes = {
   reach: () => ({ kind: "only", email: null }),
   begin: () => ({ willSend: false, done: () => {} }),
 } satisfies GuestNotes;
+/** The owner still hears of it. A guest who came through delt.at would get a link to an address they cannot open. */
+export const ownersOnly = (mail: GuestNotes): GuestNotes => ({
+  ...noGuestNotes,
+  ownersOnly: true,
+  begin: (note) => mail.begin({ ...note, guest: null }),
+});
 export const noGuestMail: GuestMail = {
   ...noGuestNotes,
   owners: { get: () => ({ ...NEW_ACCOUNT, confirmed: false, guestsWaitUntil: null }), choose: () => {} },
@@ -405,12 +413,14 @@ export function openGuestMail(
     readonly site: string | null;
     /** The address an account was made with, on a site that signs people in by itself and checks none. */
     readonly typedAddressOf?: (account: string) => string | null;
+    /** Whose calendar it is now, or undefined for one that is gone. */
+    readonly ownerOf?: (calendarId: string) => string | undefined;
     readonly now?: () => number;
     /** Maps a stored account to the one id its person has now (auth-config.ts canonicalPrincipalId). */
     readonly canonicalAccount?: (account: string) => string;
   }
 ): GuestMail {
-  const { server, dt, site, typedAddressOf = () => null, canonicalAccount = (account) => account } = deps;
+  const { server, dt, site, typedAddressOf = () => null, ownerOf = () => undefined, canonicalAccount = (account) => account } = deps;
   const now = deps.now ?? Date.now;
   const last: { stored: Stored } = { stored: fromPieces([]) };
   const pieces = sharedRows(path, guestMailFile, (rows) => {
@@ -506,6 +516,10 @@ export function openGuestMail(
     return untouched && now() - row.createdAt > NEVER_HAPPENED_MS ? "no" : "unknown";
   }
 
+  /** To an owner whose calendar became somebody else's while this waited. Who books there is none of their business any more. */
+  const isForNobody = ({ reader, calendarIds }: Row): boolean =>
+    reader.who === "owner" && calendarIds.some((id) => (ownerOf(id) ?? reader.owner) !== reader.owner);
+
   /** Send one message, made of the rows due for it. False when the mail server cannot be used, and the rest can wait too. */
   async function handle(message: string, due: readonly Row[]): Promise<boolean> {
     const over = due.filter((r) => now() >= r.giveUpAt || r.copies >= MAX_COPIES);
@@ -515,7 +529,7 @@ export function openGuestMail(
     }
     const so = new Map<string, "yes" | "no" | "unknown">();
     for (const row of due) if (!over.includes(row)) so.set(row.id, await happened(row));
-    drop(due.filter((r) => so.get(r.id) === "no"), "not_sent");
+    drop(due.filter((r) => so.get(r.id) === "no" || isForNobody(r)), "not_sent");
     // From what is here now, because rows can be erased and messages switched off at any time.
     const [first, ...rest] = kept.rows.filter((r) => so.get(r.id) === "yes");
     if (!first) return true;

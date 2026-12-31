@@ -13,10 +13,16 @@ import type { Outcome } from "./bookable-service";
 import type { BookingPassService } from "./booking-pass-service";
 import { BOOKING_PASS_INSTRUCTIONS, registerBookingPassTools } from "./booking-passes-mcp";
 import type { MyCalendarsService } from "./my-calendars";
+import type { AccountNames } from "./account-names";
 import { CALENDAR_INSTRUCTIONS, registerCalendarTools } from "./calendars-mcp";
+import { registerNameTools } from "./names-mcp";
 import { registerSearchTool, SEARCH_INSTRUCTIONS, type CalendarSearch } from "./search-mcp";
+import type { ExportService } from "./export/export-service";
+import { EXPORT_INSTRUCTIONS, registerExportTool } from "./export/exports-mcp";
 import type { ImportService } from "./import/import-service";
 import { IMPORT_INSTRUCTIONS, registerImportTools } from "./import/imports-mcp";
+import { registerHandoverTool } from "./handover-mcp";
+import type { Handovers } from "./handover-service";
 import type { DirectBookings } from "./direct-booking";
 import { DIRECT_BOOKING_INSTRUCTIONS, registerDirectBookingTools } from "./direct-booking-mcp";
 import { OWNER_BOOKINGS_INSTRUCTIONS, registerOwnerBookingTools } from "./owner-bookings-mcp";
@@ -119,14 +125,17 @@ export function createMeetingsMcpServer(
   search: CalendarSearch,
   direct: DirectBookings,
   imports: ImportService,
+  exports: ExportService,
+  handovers: Handovers,
   /** Absolute origin for booking links, e.g. https://delt.at; null leaves links out. */
-  bookingBase: string | null
+  bookingBase: string | null,
+  names?: AccountNames
 ): McpServer {
   const zoneOf = (calendarId: string) => calendarOf(calendarId)?.timezone ?? "UTC";
   const server = new McpServer(
     { name: "deltat-meetings", version: MEETINGS_MCP_VERSION },
     {
-      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
+      instructions: `${CALENDAR_INSTRUCTIONS} ${IMPORT_INSTRUCTIONS} ${EXPORT_INSTRUCTIONS} ${SEARCH_INSTRUCTIONS} ${DIRECT_BOOKING_INSTRUCTIONS} ${OWNER_BOOKINGS_INSTRUCTIONS} Ask for a meeting on a person's calendar, and, if you are that calendar's owner, answer the requests. A request is not a booking: it waits until the owner approves it, and only then is the time booked. Look with find_meeting_times, ask with request_meeting, and check the answer later with my_meeting_requests. ${BOOKING_PASS_INSTRUCTIONS} Times are RFC 3339 with an offset.`,
     }
   );
   refuseUnknownFields(server);
@@ -140,8 +149,11 @@ export function createMeetingsMcpServer(
   registerBookingPassTools(server, passes, askedOnce);
   registerSearchTool(server, search, bookingBase);
   registerImportTools(server, imports, askedOnce, bookingBase);
+  registerExportTool(server, exports, caller, bookingBase);
+  registerHandoverTool(server, handovers, caller.principalId, bookingBase);
   registerDirectBookingTools(server, direct, askedOnce);
   registerOwnerBookingTools(server, calendars, caller.principalId);
+  if (names?.on()) registerNameTools(server, names, caller.principalId);
 
   server.registerTool(
     "find_meeting_times",

@@ -38,6 +38,28 @@ export function HoldForm({
   autoFocus: boolean;
 }) {
   const { secondsLeft, pending, form } = hold;
+  if (hold.unclear) {
+    return (
+      <div role="alert" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <p className="text-lg font-semibold tracking-tight text-balance text-dt-ink">We do not know yet whether you are booked</p>
+          <p className="text-sm text-dt-ink-2">{when}</p>
+        </div>
+        <p className="text-sm text-pretty text-dt-ink-2">
+          The answer got lost on the way. Check again in a minute: you never get booked twice. If it stays like this, ask them directly before you book another time.
+        </p>
+        <div className="flex gap-2">
+          <Button onClick={hold.confirm} disabled={pending} className="h-11 flex-1 sm:h-9">
+            {pending ? <Loader2 className="animate-spin motion-reduce:animate-none" /> : null}
+            Check again
+          </Button>
+          <Button variant="ghost" onClick={hold.letGo} disabled={pending} className="h-11 sm:h-9">
+            Back to the times
+          </Button>
+        </div>
+      </div>
+    );
+  }
   const labelOf = ({ amountCents, currency }: Price) => formatPrice(amountCents, currency);
   const priceLabel = labelOf(held.price);
   const costs = held.price.amountCents > 0;

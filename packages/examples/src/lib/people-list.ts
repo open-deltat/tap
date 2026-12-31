@@ -10,7 +10,7 @@ import type { WeekHours } from "../examples/builder/schedule";
 
 /** Each one's own hours are written out day by day in deltat. */
 export const MAX_LISTED = 30;
-const MAX_LISTED_NAME_LENGTH = 40;
+export const MAX_LISTED_NAME_LENGTH = 40;
 
 const block = z.strictObject({ start: z.string(), end: z.string() });
 const blocks = z.array(block).optional();
@@ -27,7 +27,8 @@ const FIELDS = {
   /** Its own hours, or null for the calendar's. */
   week: Week.nullable(),
 };
-const Listed = z.strictObject({ ...FIELDS, people: FIELDS.people.default(1), priceCents: FIELDS.priceCents.default(null), week: FIELDS.week.default(null) });
+/** One to be added, so without an id. */
+export const Listed = z.strictObject({ ...FIELDS, people: FIELDS.people.default(1), priceCents: FIELDS.priceCents.default(null), week: FIELDS.week.default(null) });
 
 const StoredPeopleList = z.object({
   kind: z.literal("list"),

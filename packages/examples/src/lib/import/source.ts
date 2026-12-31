@@ -1,3 +1,4 @@
+import type { Answer } from "../booking-questions";
 import { ZONE_AREAS } from "../my-calendars";
 import type { Temporal as TemporalTypes } from "temporal-spec";
 
@@ -37,6 +38,12 @@ export interface SourceEntry extends When {
   readonly email: string | null;
   readonly phone: string | null;
   readonly people: number | null;
+  /** What its owner saw beside it here before. Only in our own export (own-export.ts). */
+  readonly note?: string | null;
+  /** What the guest had answered there. Only in our own export too. */
+  readonly answers?: readonly Answer[];
+  /** How many places it takes, where the file says so. */
+  readonly places?: number;
   /** Several where one booking takes several: two courts for one match. */
   readonly labels: Readonly<Partial<Record<LabelKind, readonly string[]>>>;
 }

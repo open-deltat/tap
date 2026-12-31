@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { DeltaT } from "@open-deltat/client";
 import type { WeekHours } from "../src/examples/builder/schedule";
-import { holdPicked } from "../src/lib/anyone-free";
+import { holdWhoIsFree } from "../src/lib/anyone-free";
 import { commitHold, releaseHold } from "../src/lib/bookable-service";
 import { openBookingDetailsStore } from "../src/lib/booking-details";
 import { openCancelling } from "../src/lib/cancelling";
@@ -119,7 +119,7 @@ function site({ now = Date.now, wrap = (dt: DeltaT) => dt }: { now?: () => numbe
     /** By name, or "anyone". Says with whom it is, or why it is not. */
     const book = async (who: string, time: Slot, email: string | null = null): Promise<Outcome<{ with: string; bookingId: string }>> => {
       const account = somebody();
-      const held = await holdPicked(booking, [who === "anyone" ? id : idOf(who)], time, account);
+      const held = await holdWhoIsFree(booking, [who === "anyone" ? id : idOf(who)], time, account);
       if (!held.ok) return held;
       const one = the(held.value.ids[0], "somebody");
       const booked = await commitHold(booking, one, held.value.holdId, "Guest", email, account);
@@ -131,7 +131,7 @@ function site({ now = Date.now, wrap = (dt: DeltaT) => dt }: { now?: () => numbe
       const found: string[] = [];
       for (const time of times) {
         for (const { id: one, name } of list()) {
-          const held = await holdPicked(booking, [one], time, somebody());
+          const held = await holdWhoIsFree(booking, [one], time, somebody());
           if (held.ok) await releaseHold(booking, one, held.value.holdId);
           if (held.ok !== (free.get(time.start)?.includes(one) ?? false)) found.push(`${name} at ${clock(time.start)}: ${held.ok ? "held, not shown" : `shown, but ${held.error}`}`);
         }
@@ -179,6 +179,22 @@ describe.skipIf(!enabled)("several people or rooms on one calendar", () => {
     ] });
     // Nobody asked for the dearer one.
     expect(must(await p.book("anyone", await p.timeAt(next(MON), "09:00"))).with).toBe("Lift 1");
+  });
+
+  test("a calendar that is closed all week can be saved, and whoever has hours of their own stays open", async () => {
+    const { practice, booking } = site();
+    const p = await practice([{ name: "Ada", week: on([MON], ["09:00", "11:00"]) }, { name: "Ben" }]);
+    must(await saveAvailability(booking, { id: p.id, owner: OWNER, week: {}, slotMinutes: 60, priceCents: null }));
+    expect(await p.shown(next(MON))).toEqual(["Ada 09:00", "Ada 10:00"]);
+    expect(await p.disagreements(next(MON), hours(next(MON), 8, 13))).toEqual([]);
+  });
+
+  test("somebody whose next day is further ahead than people can book cannot be booked on the days before it", async () => {
+    const { practice } = site();
+    const [tomorrow, later] = [plusDays(today(), 1), plusDays(today(), 5)];
+    const p = await practice([{ name: "Ada", week: on([new Date(later).getUTCDay()], ["09:00", "11:00"]) }, { name: "Ben" }], { week: on([SUN, MON, TUE, WED, THU, FRI, SAT], ["09:00", "11:00"]), rules: { ahead: { kind: "days", days: 3 } } });
+    expect(await p.shown(tomorrow)).toEqual(["Ben 09:00", "Ben 10:00"]);
+    expect(await p.disagreements(tomorrow, hours(tomorrow, 8, 12))).toEqual([]);
   });
 
   test("anyone goes to whoever has the fewest bookings that day", async () => {

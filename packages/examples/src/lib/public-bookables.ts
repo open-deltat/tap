@@ -6,6 +6,7 @@ import { DEFAULT_DISPLAY, isDisplay, type Display } from "./calendar-displays";
 import type { Entry } from "./database";
 import { readFloorPlan } from "./floor-plan";
 import { geoGrid, type LatLon } from "./geo-grid";
+import { Handover, type HandedOver, type HandoverStep } from "./handover";
 import { isListing, type Listing } from "./listings";
 import { listFile } from "./move-files";
 import { weekOf } from "./own-hours";
@@ -54,6 +55,8 @@ export interface BookableRecord {
   readonly display: Display;
   /** What and where it is, once its owner lets search find it. null: only people with its link do. */
   readonly listing: Listing | null;
+  /** Its owner put it on the page of their short name, where anybody can see it (under-name.ts). One in search is there anyway. */
+  readonly underName: boolean;
   /** What people pick from: tables or seats as they stand in the room, or a list of people or rooms. null: the calendar itself is what they book. */
   readonly floor: Plan | null;
   /**
@@ -63,8 +66,8 @@ export interface BookableRecord {
    */
   readonly partOf: string | null;
   /**
-   * Set while a calendar brought over from elsewhere (lib/import) is not yet the one people book on.
-   * It has no open hours in deltat then, and every hold on it is given back (closing.ts).
+   * Set while a calendar brought over from elsewhere (lib/import) or made for somebody else
+   * (handover-service.ts) is not yet the one people book on. It has no open hours in deltat then, and every hold on it is given back (closing.ts).
    */
   readonly notOpenYet: NotOpenYet | null;
   /**
@@ -81,12 +84,14 @@ export type NotOpenYet =
   /** Its bookings are still being copied. One that stays like this was cut off, and is removed (lib/import). */
   | "loading"
   /** Its old calendar takes the bookings until the owner switches over. */
-  | "old calendar";
+  | "old calendar"
+  /** It was made for somebody else, and opens when they have it and say so. */
+  | "prepared";
 
 /** What cannot be read keeps the calendar closed: opening it by mistake sells times that are taken. */
 function readNotOpenYet(stored: unknown): NotOpenYet | null {
   if (stored === undefined || stored === null) return null;
-  return stored === "loading" ? "loading" : "old calendar";
+  return stored === "loading" || stored === "prepared" ? stored : "old calendar";
 }
 
 /** Everything of this calendar that deltat can have bookings on: itself, and what is on its plan. */
@@ -107,7 +112,7 @@ export function nameTogether(registry: Pick<BookableRegistry, "get">, ids: reado
 // At rest the presentation fields are optional so records written before they existed still load;
 // toPublic fills the defaults, so callers always see a complete BookableRecord.
 interface StoredRecord
-  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "rulesUnread" | "display" | "listing" | "floor" | "partOf" | "notOpenYet" | "example"> {
+  extends Omit<BookableRecord, "priceCents" | "currency" | "week" | "requireLoginToBook" | "bookingMode" | "rules" | "rulesUnread" | "display" | "listing" | "underName" | "floor" | "partOf" | "notOpenYet" | "example"> {
   readonly keyHash: string;
   /**
    * The signed-in principal that created this bookable (`iss#sub`), absent for bookables created
@@ -138,10 +143,13 @@ interface StoredRecord
   readonly display?: unknown;
   /** Unchecked on load for the same reason; one this version cannot read leaves the calendar unlisted. */
   readonly listing?: unknown;
+  readonly underName?: unknown;
   /** Read by readNotOpenYet, which never takes something odd for "open". */
   readonly notOpenYet?: unknown;
   /** Unchecked on load. Whatever is there makes it an example, which keeps it private. */
   readonly example?: unknown;
+  /** Read by handedOver. A link this version cannot read does not work. */
+  readonly handover?: unknown;
   /** Checked once, on load. */
   readonly floor?: Plan;
   /**
@@ -202,6 +210,7 @@ export interface BookableRegistry {
       display?: Display;
       /** null takes the calendar out of search and deletes its place. */
       listing?: Listing | null;
+      underName?: boolean;
       /** null goes back to booking the calendar itself. */
       floor?: Plan | null;
       /** null opens it. */
@@ -212,6 +221,16 @@ export interface BookableRegistry {
   nextFloorRevision(id: string): number;
   /** How many tables and seats are on plans: this owner's own, and everybody's with those of examples. */
   floorItems(owner: string): { owned: number; all: number };
+  /** How far handing a calendar over has got (handover-service.ts). Never sent to a client. Undefined for one without an owner. */
+  handedOver(id: string): HandedOver | undefined;
+  /** The calendar that a link with this code was made for, while it is offered or once it was taken with it. */
+  byClaimCode(code: string): HandedOver | undefined;
+  /**
+   * Take one step in handing a calendar over, in the one write that changes its owner. `step` decides
+   * from how it stands at that moment, also when another process is at it, and null changes nothing.
+   * What it changes in other stores of the same database is done with it, or none of it.
+   */
+  handOver(id: string, step: (now: HandedOver) => HandoverStep | null): BookableRecord | null;
   /** Owner-gated removal from the registry. deltat resource deletion is the caller's job. */
   unregisterOwned(id: string, owner: string): boolean;
   /** The record if this key owns it, otherwise undefined. The single authorization point. */
@@ -291,6 +310,7 @@ function toPublic({
   keyHash: _keyHash,
   owner: _owner,
   removedFloorRevision: _removedFloorRevision,
+  handover: _handover,
   priceCents,
   currency,
   week,
@@ -301,6 +321,7 @@ function toPublic({
   unreadRules,
   display,
   listing,
+  underName,
   floor,
   notOpenYet,
   example: madeUp,
@@ -320,11 +341,16 @@ function toPublic({
     display: isDisplay(display) ? display : DEFAULT_DISPLAY,
     // Whatever reads listings, here or on another server, reads them through this.
     listing: isListing(listing) && !example ? listing : null,
+    underName: underName === true,
     floor: floor ?? null,
     partOf: null,
     notOpenYet: readNotOpenYet(notOpenYet),
     example,
   };
+}
+
+function handedOver(stored: StoredRecord): HandedOver | undefined {
+  return stored.owner === undefined ? undefined : { record: toPublic(stored), owner: stored.owner, handover: Handover.safeParse(stored.handover).data ?? null };
 }
 
 /** One table or seat of a calendar, as something to book. */
@@ -395,6 +421,18 @@ export function openBookableRegistry(
     const record = records.get(id);
     if (!record) return undefined;
     return verifyManageKey(key, record.keyHash) ? record : undefined;
+  };
+
+  /**
+   * Read an entry and write it anew as one step. Otherwise another process could give the calendar to
+   * somebody else in between, and writing the entry back would undo that.
+   */
+  const inOneStep = <T>(id: string, work: (record: StoredRecord) => T): T | undefined => {
+    if (!records.has(id)) return undefined;
+    return shared.inOneGo(() => {
+      const record = records.get(id);
+      return record && work(record);
+    });
   };
 
   return {
@@ -474,33 +512,66 @@ export function openBookableRegistry(
     },
 
     updateOwned(id, owner, patch) {
+      return inOneStep(id, (record) => {
+        if (record.owner !== owner) return undefined;
+        const updated: StoredRecord = {
+          ...record,
+          ...(patch.name !== undefined && { name: normalizeBookableName(patch.name) }),
+          ...(patch.slotMinutes !== undefined && { slotMinutes: patch.slotMinutes }),
+          ...(patch.priceCents !== undefined && { priceCents: patch.priceCents }),
+          ...(patch.currency !== undefined && { currency: patch.currency }),
+          ...(patch.week !== undefined && { week: patch.week }),
+          ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
+          ...(patch.bookingMode !== undefined && storedMode(patch.bookingMode)),
+          ...(patch.rules !== undefined && { rules: patch.rules, unreadRules: undefined }),
+          ...(patch.display !== undefined && { display: patch.display }),
+          ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
+          ...(patch.underName !== undefined && { underName: patch.underName }),
+          ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
+          ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
+          ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
+        };
+        write(id, updated);
+        return toPublic(updated);
+      });
+    },
+
+    handedOver(id) {
       const record = records.get(id);
-      if (!record || record.owner !== owner) return undefined;
-      const updated: StoredRecord = {
-        ...record,
-        ...(patch.name !== undefined && { name: normalizeBookableName(patch.name) }),
-        ...(patch.slotMinutes !== undefined && { slotMinutes: patch.slotMinutes }),
-        ...(patch.priceCents !== undefined && { priceCents: patch.priceCents }),
-        ...(patch.currency !== undefined && { currency: patch.currency }),
-        ...(patch.week !== undefined && { week: patch.week }),
-        ...(patch.requireLoginToBook !== undefined && { requireLoginToBook: patch.requireLoginToBook }),
-        ...(patch.bookingMode !== undefined && storedMode(patch.bookingMode)),
-        ...(patch.rules !== undefined && { rules: patch.rules, unreadRules: undefined }),
-        ...(patch.display !== undefined && { display: patch.display }),
-        ...(patch.listing !== undefined && { listing: patch.listing ?? undefined }),
-        ...(patch.floor !== undefined && { floor: patch.floor ?? undefined }),
-        ...(patch.notOpenYet !== undefined && { notOpenYet: patch.notOpenYet ?? undefined }),
-        ...(patch.floor === null && { removedFloorRevision: record.floor?.revision ?? record.removedFloorRevision }),
-      };
-      write(id, updated);
-      return toPublic(updated);
+      return record && handedOver(record);
+    },
+
+    byClaimCode(code) {
+      const hash = hashManageKey(code);
+      return [...records.values()].filter((r) => r.handover !== undefined).map(handedOver).find((h) => h?.handover && "hash" in h.handover && h.handover.hash === hash);
+    },
+
+    handOver(id, step) {
+      const changed = inOneStep(id, (record) => {
+        const now = handedOver(record);
+        const next = now && step(now);
+        if (!next) return null;
+        const updated: StoredRecord = {
+          ...record,
+          handover: next.handover ?? undefined,
+          ...(next.notOpenYet !== undefined && { notOpenYet: next.notOpenYet }),
+          // The old secret link works no more either: this key is nobody's. And it was the owner before
+          // who put it on the page of their name.
+          ...(next.owner !== undefined && { owner: next.owner, keyHash: hashManageKey(mintManageKey()), underName: undefined }),
+        };
+        write(id, updated);
+        return toPublic(updated);
+      });
+      return changed ?? null;
     },
 
     unregisterOwned(id, owner) {
-      const record = records.get(id);
-      if (!record || record.owner !== owner) return false;
-      write(id, null);
-      return true;
+      const isGone = inOneStep(id, (record) => {
+        if (record.owner !== owner) return false;
+        write(id, null);
+        return true;
+      });
+      return isGone ?? false;
     },
 
     authorize(id, key) {
@@ -510,17 +581,22 @@ export function openBookableRegistry(
 
     rename(id, key, name) {
       // Authorize before validating: an unauthorized caller learns nothing about the name rules.
-      const record = ownedRecord(id, key);
-      if (!record) return undefined;
-      const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
-      write(id, renamed);
-      return toPublic(renamed);
+      return inOneStep(id, () => {
+        const record = ownedRecord(id, key);
+        if (!record) return undefined;
+        const renamed: StoredRecord = { ...record, name: normalizeBookableName(name) };
+        write(id, renamed);
+        return toPublic(renamed);
+      });
     },
 
     unregister(id, key) {
-      if (!ownedRecord(id, key)) return false;
-      write(id, null);
-      return true;
+      const isGone = inOneStep(id, () => {
+        if (!ownedRecord(id, key)) return false;
+        write(id, null);
+        return true;
+      });
+      return isGone ?? false;
     },
 
     count() {

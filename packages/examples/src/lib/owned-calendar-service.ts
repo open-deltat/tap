@@ -18,6 +18,7 @@ import { calendarWrites } from "./calendar-writes";
 import { closedTimes, type ClosedTime } from "./closed-times";
 import { inUse, whileClosing } from "./closing";
 import { aboutCalendars, noGuestNotes, type GuestNotes } from "./guest-mail";
+import { whyStillClosed } from "./handover";
 import { checkListing, type ListingInput } from "./listings";
 import type { MeetingService } from "./meeting-request-service";
 import type { Purchases } from "./purchase-service";
@@ -60,7 +61,7 @@ export interface CalendarView {
   closed: ClosedTime[];
 }
 
-const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
+export const MAX_PRICE_CENTS = 1_000_000; // €10,000 a slot: a sanity ceiling, not a business rule
 
 /** The currency a price is kept in, when the price and the currency are ones a calendar can have. */
 export function checkPrice(cents: number | null, currency = "EUR"): Outcome<{ currency: string }> {
@@ -200,13 +201,13 @@ export async function saveAvailability(
   const problem = weekProblem(input.week);
   if (problem !== null) return { ok: false, error: problem };
 
-  // Same guarded gate the create path uses: bounded range count, HH:MM times. Empty hours is legal
-  // (it means "no availability yet"): an empty week skips validation and clears the rules.
-  const ranges = hasHours(input.week) ? validateWeek(input.week) : ({ ok: true, value: [] } as const);
-  if (!ranges.ok) return ranges;
+  // No hours at all is legal and means "no availability yet".
+  const checked = hasHours(input.week) ? validateWeek(input.week) : null;
+  if (checked && !checked.ok) return checked;
 
   return calendarWrites(input.id, async (): Promise<Outcome<BookableRecord>> => {
-    // Read in the queue, so that how far ahead people book is what the rules say by now.
+    // Read in the queue: by now the rules may let people book further ahead, it may have opened, or it
+    // may be somebody else's.
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     const own = isList(record.floor) ? checkOwnWeeks(record.floor.items, input.slotMinutes) : null;
@@ -278,7 +279,10 @@ export async function openOwnedCalendar(deps: OwnedDeps, input: { id: string; ow
     const record = deps.registry.authorizeOwner(input.id, input.owner);
     if (!record) return { ok: false, error: "You do not own this calendar." };
     if (!record.notOpenYet) return { ok: true, value: record };
-    const written = await writeOpenHours(deps.dt, record, (deps.now ?? Date.now)());
+    const now = (deps.now ?? Date.now)();
+    const promised = whyStillClosed(deps.registry.handedOver(input.id)?.handover ?? null, now);
+    if (promised !== null) return { ok: false, error: promised };
+    const written = await writeOpenHours(deps.dt, record, now);
     if (!written.ok) return written;
     const opened = deps.registry.updateOwned(input.id, input.owner, { notOpenYet: null });
     return opened ? { ok: true, value: opened } : { ok: false, error: "You do not own this calendar." };

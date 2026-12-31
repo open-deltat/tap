@@ -9,6 +9,10 @@ const FRAME_ANCESTORS = `'self' ${process.env.EMBED_FRAME_ANCESTORS ?? "*"}`;
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // A page called page.local.tsx is for working on the site and is not part of any build.
+  pageExtensions: process.env.NODE_ENV === "development" ? ["ts", "tsx", "local.tsx"] : ["ts", "tsx"],
+  // `next dev` would print what a server action is sent, and one of them is sent the code of a claim link.
+  logging: { serverFunctions: false },
   // The examples (components + their "use server" actions) live in a workspace package. Next only
   // honors the "use server"/"use client" directives in packages it transpiles, so this is required.
   transpilePackages: ["@open-deltat/examples"],
@@ -38,7 +42,7 @@ const nextConfig: NextConfig = {
         ],
       },
       // Inside somebody else's page, a click on "Let it act for me" could be tricked out of a person.
-      ...["/sign-in/:path*", "/welcome/:path*"].map((source) => ({
+      ...["/sign-in/:path*", "/welcome/:path*", "/claim"].map((source) => ({
         source,
         headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'none';" }],
       })),

@@ -41,8 +41,14 @@ const restaurantSights = (records: readonly BookableRecord[]): Sight[] => {
           { label: "How people would find it in search", href: `${pageOf(place)}?tab=settings#search` },
         ]
       : []),
-    ...(priced ? [{ label: "Card payments for a class", href: `${pageOf(priced)}?tab=settings#payments` }] : []),
+    ...(priced
+      ? [
+          { label: "A question for guests, and until when they can cancel", href: `${pageOf(priced)}?tab=settings` },
+          { label: "Card payments for a class", href: `${pageOf(priced)}?tab=settings#payments` },
+        ]
+      : []),
     { label: "Bringing an old booking calendar over", href: "/dashboard/import?example" },
+    { label: "What you get when you take your calendars with you", href: "/docs/guides/take-your-calendar" },
   ];
 };
 

@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { VerifiedPrincipal } from "@open-deltat/mcp";
+import { unzipSync } from "fflate";
+import { createAccountNames } from "../account-names";
 import { bearerToken, handleMcpRequest, protectedResourceMetadata } from "../mcp-endpoint";
+import { NOTHING_OFFLINE, openNameRegistry } from "../name-registry";
+import { NAME_IS_LENT } from "../name-rules";
 import { createRateLimiter } from "../rate-limit";
 import { METADATA_URL, call, connect, endpoint } from "./mcp-fixtures";
 import { ANNA, BEN, OWNER, T, annaContact } from "./meeting-fixtures";
@@ -283,6 +291,26 @@ describe("bringing an old calendar over through MCP", () => {
     expect((await call(client, "list_imports", {})).body).toMatchObject({ imports: [{ import_id, open: true }] });
   });
 
+  test("a calendar goes out as one .zip, to its owner only, and its settings file comes in again", async () => {
+    const { deps } = endpoint();
+    const owner = await connect(deps, "owner");
+    const said = await call(owner, "export_calendars", {});
+    expect(said.body).toMatchObject({ file: expect.stringContaining(".zip"), calendars: [{ bookings: 0 }], download_page: "https://delt.at/dashboard" });
+    const { content } = (await owner.callTool({ name: "export_calendars", arguments: { calendar_id: "cal1" } })) as { content: { type: string; resource?: { blob: string } }[] };
+    const files = unzipSync(Buffer.from(content.find((c) => c.type === "resource")?.resource?.blob ?? "", "base64"));
+    expect(Object.keys(files)).toHaveLength(3);
+
+    const stranger = await connect(deps, "stranger");
+    const nothing = [await call(stranger, "export_calendars", { calendar_id: "cal1" }), await call(stranger, "export_calendars", { calendar_id: "no-such" })];
+    expect(nothing.map((n) => n.body)).toEqual(nothing.map(() => ({ error: "REFUSED", message: "You have no calendar like that." })));
+
+    const text = new TextDecoder().decode(files["settings-for-deltat.json"]);
+    const seen = await call(stranger, "import_calendar", { text });
+    expect(seen.body).toMatchObject({ created: false, understood: { calendars: [{ bookings: 0 }] } });
+    expect((await call(stranger, "import_calendar", { text, capacity: 3 })).body).toMatchObject({ error: "REFUSED" });
+    expect((await call(stranger, "import_calendar", { text, create: true })).body).toMatchObject({ created: true, import: { open: false } });
+  });
+
   test("every row the assistant left out is in the answer with its number and why", async () => {
     const client = await connect(endpoint().deps, "stranger");
     const seen = await call(client, "import_calendar", { rows, not_copied: [{ row: 11, text: "Broken Row, 16:00, 2", why: "has a length without a unit" }], rows_in_old_table: 11, timezone: "Europe/Berlin" });
@@ -393,6 +421,24 @@ describe("bringing an old calendar over through MCP", () => {
   });
 });
 
+describe("giving a calendar away through MCP", () => {
+  test("the link is in the one answer that makes it, and the old owner's tools stop once it is taken", async () => {
+    const { deps, meetings } = endpoint();
+    const owner = await connect(deps, "owner");
+    const give = (action: string) => call(owner, "give_calendar_away", { calendar_id: "cal1", action });
+    const { link } = (await give("make_link")).body;
+    const code = new URL(String(link)).hash.slice(1);
+    expect(link).toBe(`${BOOKING_BASE}/claim#${code}`);
+    expect(JSON.stringify([await give("check"), await call(owner, "list_my_calendars", {})])).not.toContain(code);
+
+    expect(await call(await connect(deps, "stranger"), "give_calendar_away", { calendar_id: "cal1", action: "make_link" })).toMatchObject({ isError: true });
+    expect(await deps.handovers.take(code, STRANGER)).toMatchObject({ ok: true });
+    expect(meetings.registry.ownerOf("cal1")).toBe(STRANGER);
+    expect(await call(owner, "update_calendar", { calendar_id: "cal1", name: "Mine again" })).toMatchObject({ isError: true });
+    expect((await call(owner, "list_my_calendars", {})).body).toEqual({ calendars: [] });
+  });
+});
+
 describe("asking for and answering a meeting through MCP", () => {
   test("offers exactly the meeting and booking-pass tools, each described for a model to pick correctly", async () => {
     const client = await connect(endpoint().deps, "anna");
@@ -409,10 +455,12 @@ describe("asking for and answering a meeting through MCP", () => {
       "create_calendar",
       "decline_meeting_request",
       "delete_calendar",
+      "export_calendars",
       "find_free_times",
       "find_meeting_times",
       "find_times_with_pass",
       "get_floor_plan",
+      "give_calendar_away",
       "hold_time",
       "hold_with_pass",
       "how_to_model_calendars",
@@ -444,6 +492,30 @@ describe("asking for and answering a meeting through MCP", () => {
       expect(tool.description?.startsWith("Use this")).toBe(true);
       expect(tool.description?.length ?? 0).toBeGreaterThan(80);
     }
+  });
+
+  test("where names are given out, an owner takes one and chooses what it shows, and only for their own calendars", async () => {
+    const { deps, meetings } = endpoint();
+    const registry = openNameRegistry({ path: join(mkdtempSync(join(tmpdir(), "names-mcp-")), "names.json"), offline: () => NOTHING_OFFLINE });
+    const names = createAccountNames({ given: () => ({ names: registry, addressOf: (name) => `https://delt.at/at/${name}` }), registry: meetings.registry });
+    const owner = await connect({ ...deps, names }, "owner");
+    const stranger = await connect({ ...deps, names }, "stranger");
+    expect((await call(owner, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: false }] });
+    expect((await call(owner, "set_my_short_name", { name: "simon" })).body).toMatchObject({ short_name: { name: "simon", address: "https://delt.at/at/simon", cannot_be_used: null } });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(stranger, "set_my_short_name", { name: "simon" })).isError).toBe(true);
+    expect((await call(stranger, "show_under_short_name", { calendar_id: "cal1", shown: true })).isError).toBe(true);
+    expect((await call(stranger, "my_short_name", {})).body).toEqual({ short_name: null, calendars: [] });
+    expect(names.places(OWNER)).toEqual([]);
+
+    expect((await call(owner, "show_under_short_name", { calendar_id: "cal1", shown: true })).body).toEqual({ calendars: [{ calendar_id: "cal1", name: "Simon's week", shown: true }] });
+    expect(names.places(OWNER)).toHaveLength(1);
+
+    // Whoever asks has to say it to the person before the name is theirs.
+    const { tools } = await owner.listTools();
+    expect(tools.find((t) => t.name === "set_my_short_name")?.description).toContain(NAME_IS_LENT);
+    for (const { name, inputSchema } of tools) expect({ name, more: inputSchema.additionalProperties }).toEqual({ name, more: false });
   });
 
   test("every tool refuses a field it does not know, says which, and tells the agent beforehand", async () => {

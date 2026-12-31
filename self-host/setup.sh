@@ -4,9 +4,13 @@
 #
 #   ./setup.sh
 #   ./setup.sh --address https://book.example.org --name "Tennis Club" --email you@example.org
+#   ./setup.sh --address https://club.delt.at --name "Tennis Club" --email you@example.org
 #   ./setup.sh --address http://localhost:3000 --name "Trying it" --email you@example.org
 #
-# --own-https   you already have a server that does https; it has to pass requests on to 127.0.0.1:3000
+# An address that ends in .delt.at is lent to you by us. It needs no domain, no certificate and no open
+# port, so the site can run on a computer at home. You open the site itself at http://localhost:3000.
+#
+# --own-https  you already have a server that does https; it has to pass requests on to 127.0.0.1:3000
 set -eu
 cd "$(dirname "$0")"
 export LC_ALL=C # or a-z has capital letters in it on a Mac
@@ -46,11 +50,24 @@ Once it runs, this makes the link with which an owner chooses a password:
   docker compose exec site bun run scripts/welcome-link.ts you@example.org --owner"
 fi
 
-[ -n "$address" ] || address=$(ask "Which address will people open? For example https://book.example.org, or http://localhost:3000 to try it here:")
+[ -n "$address" ] || address=$(ask "Which address will people open?
+  https://book.example.org   a domain of your own that points at this computer
+  https://club.delt.at       a short name, no domain needed. It is lent to you, not yours: we can take it
+                             back, and at once if it is used to harm people
+  http://localhost:3000      only on this computer, to try it
+Address:")
 [ -n "$name" ] || name=$(ask "What is the site called?")
 [ -n "$email" ] || email=$(ask "Your email, to sign in with:")
 
 address=${address%/}
+short=''
+case "$address" in
+  https://*.delt.at)
+    short=${address#https://}
+    short=${short%.delt.at}
+    # The site itself is open to this computer only. Guests come through the name.
+    address=http://localhost:3000 ;;
+esac
 host=${address#*://}
 profile=''
 case "$address" in
@@ -131,5 +148,9 @@ Then make the link with which you choose your password: docker compose exec site
 
 echo
 echo "The site is running at $address"
+if [ -n "$short" ]; then
+  ./name.sh "$short" || echo "Your site runs, but it has no name yet. To try again, with this name or another: ./name.sh $short" >&2
+fi
+echo
 echo "Open this link to choose your password. It works once, for a day, and makes you the owner:"
 docker compose exec -T site bun run scripts/welcome-link.ts "$email" --owner

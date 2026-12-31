@@ -184,6 +184,19 @@ describe("the practice", () => {
   });
 });
 
+test("the class asks its guests something, shows what they answered, and lets them cancel until the day before", async () => {
+  const { opened, details } = setup();
+  const { records } = await opened();
+  const asking = records.filter((r) => r.rules.questions.length > 0);
+  expect(asking.map((r) => [r.name, r.rules.cancel])).toEqual([["Pasta class", { kind: "until", hours: 24 }]]);
+  const [question] = asking[0]?.rules.questions ?? [];
+  const rows = await details.forCalendars(asking.map((r) => r.id));
+  const answered = rows.filter((r) => (r.answers ?? []).length > 0);
+  expect(answered.length).toBeGreaterThan(7);
+  expect(answered.length).toBeLessThan(rows.length);
+  expect(new Set(answered.flatMap((r) => (r.answers ?? []).map((a) => a.question)))).toEqual(new Set([question?.label]));
+});
+
 describe("it goes without a trace", () => {
   test("removed at once with everything on it, and can be opened again", async () => {
     const { examples, opened, trace, details, state, paths } = setup();

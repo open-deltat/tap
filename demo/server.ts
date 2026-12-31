@@ -19,11 +19,14 @@ import { cancelling } from "@open-deltat/examples/lib/cancelling-live";
 import { addressBlock } from "@open-deltat/examples/lib/address-block";
 import { guestMail } from "@open-deltat/examples/lib/guest-mail-live";
 import { payments } from "@open-deltat/examples/lib/payments-live";
+import { nameHub, startName } from "@open-deltat/examples/lib/names-live";
+import { NAMES_PATH } from "@open-deltat/examples/lib/name-wire";
 import { imports } from "@open-deltat/examples/lib/import/imports-live";
 import { stillTaken } from "@open-deltat/examples/lib/import/still-taken-live";
 import { networkCopies } from "@open-deltat/examples/lib/network-live";
 import { notOnOwnSite, ownSite } from "@open-deltat/examples/lib/own-site";
 import { startOwnSignIn } from "@open-deltat/examples/lib/own-sign-in-live";
+import { nameDoor } from "./lib/name-door";
 
 // A subscription names its tenant; only these two exist. Default is the demo tenant (the examples'
 // resources); user-owned calendars live in the public tenant. An unknown value maps to demo rather
@@ -211,8 +214,13 @@ function clientIp(req: { headers: Record<string, string | string[] | undefined>;
   return req.socket.remoteAddress ?? "unknown";
 }
 
+const names = nameHub();
+const enterNames = nameDoor(names, (req) => addressBlock(clientIp(req)));
+if (names && !TRUST_PROXY && !dev) console.warn("TRUST_PROXY is not set: behind a proxy, every server that calls in seems to come from one address, and only the first few are let in");
+
 server.on("upgrade", (req, socket, head) => {
   const { pathname } = parse(req.url ?? "/");
+  if (pathname === NAMES_PATH) return enterNames(req, socket, head);
   if (pathname !== "/ws") return;
   const ip = addressBlock(clientIp(req));
   if ((MAX_WS_TOTAL > 0 && wsTotal >= MAX_WS_TOTAL) || (MAX_WS_PER_IP > 0 && (perIp.get(ip) ?? 0) >= MAX_WS_PER_IP)) {
@@ -302,6 +310,7 @@ wss.on("connection", (ws) => {
 
 server.listen(port, () => {
   console.log(`> Ready on http://localhost:${port}`);
+  void startName().catch((err: unknown) => console.error(`the name of this site could not be set up: ${String(err)}`));
 });
 
 // A save writes open hours only as far as the calendar's own rules reach and nothing else does, so a

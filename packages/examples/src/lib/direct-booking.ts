@@ -1,6 +1,6 @@
 import type { DeltaT } from "@open-deltat/client";
 import { costsMore, priceNow } from "./agreed-price";
-import { holdPicked } from "./anyone-free";
+import { holdWhoIsFree } from "./anyone-free";
 import {
   NOT_OPEN_YET,
   REQUESTS_ONLY,
@@ -141,7 +141,7 @@ export function createDirectBookings(deps: DirectBookingDeps) {
       const counted = !ownsAll(registry, picked, caller.account);
       if (counted && deps.holdBudget.ask(caller, picked.length) !== "allowed") return fail("Too many holds just now. Try again later.");
       const end = start + calendar.slotMinutes * 60_000;
-      const held = await holdPicked(deps, picked, { start, end }, caller.account, agreedCents);
+      const held = await holdWhoIsFree(deps, picked, { start, end }, caller.account, agreedCents);
       if (!held.ok) {
         if (counted) deps.holdBudget.refused(caller, picked.length);
         return held;

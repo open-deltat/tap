@@ -93,22 +93,24 @@ export function createExamples(deps: ExampleDeps): Examples {
     const idsOf = (names: readonly string[]) => names.flatMap((name) => byName.get(name) ?? []);
     const offered = new Map(resourceIdsOf(record).map((id) => [id, new Set(timesOn(record, id, now(), 0, EXAMPLE_DAYS - 1).map((t) => t.start))]));
 
-    const booked = bookings.flatMap(({ guest, tables, ...when }) => {
+    const booked = bookings.flatMap(({ guest, tables, answers = [], ...when }) => {
       const time = timeOn(record, when);
       const label = opaqueRef();
       const ids = tables ? idsOf(tables) : [record.id];
       if (!time || !ids.every((id) => offered.get(id)?.has(time.start))) return [];
-      return ids.map((resourceId) => ({ id: ulid(), resourceId, ...time, label, guest }));
+      return ids.map((resourceId) => ({ booking: { id: ulid(), resourceId, ...time, label }, guest, answers }));
     });
-    await dt.bookings.create(booked.map(({ guest: _, ...booking }) => booking));
+    await dt.bookings.create(booked.map(({ booking }) => booking));
     await details.put(
-      ...booked.map(({ id, resourceId, guest }) => ({
+      ...booked.map(({ booking: { id, resourceId }, guest, answers }) => ({
         bookingId: id,
         calendarId: resourceId,
         account: guest === null ? owner : null,
         name: guest ?? "You",
         email: null,
         note: null,
+        answers,
+        cancel: record.rules.cancel,
         source: "web" as const,
         createdAt: now(),
       }))

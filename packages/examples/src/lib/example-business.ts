@@ -1,4 +1,5 @@
 import * as restaurant from "../examples/restaurant/structure";
+import type { Answer } from "./booking-questions";
 import type { CreateCalendarArgs } from "./calendars-mcp";
 import type { Listing, ListingKind } from "./listings";
 import { startingPoints } from "./starting-points";
@@ -25,6 +26,8 @@ export interface ExampleBooking extends When {
    * itself. Whoever isn't there then, because it is their day off, has no such booking.
    */
   readonly tables?: readonly string[];
+  /** To what the calendar's booking rules ask. */
+  readonly answers?: readonly Answer[];
 }
 
 export interface ExampleRequest extends When {
@@ -98,8 +101,13 @@ const dinners: readonly ExampleBooking[] = Array.from({ length: EXAMPLE_DAYS }, 
 
 /** How many come to the class on each day; the second one is full. */
 const CLASS_PLACES = 8;
+const CLASS_QUESTION = "Is there anything you cannot eat?";
+const cannotEat = (n: number) => ["Nuts", "I'm vegan", "Gluten"][n % 3] ?? "Nuts";
 const inClass: readonly ExampleBooking[] = [5, CLASS_PLACES, 3, 6, 2, 4, 1].flatMap((people, inDays) =>
-  Array.from({ length: people }, (_, i) => ({ inDays, at: "17:00", guest: guest(inDays * 7 + i) }))
+  Array.from({ length: people }, (_, i) => ({
+    ...{ inDays, at: "17:00", guest: guest(inDays * 7 + i) },
+    answers: i % 3 === 0 ? [{ question: CLASS_QUESTION, answer: cannotEat(inDays + i / 3) }] : [],
+  }))
 );
 
 const [MORNING, AFTERNOON] = [{ from: "08:00", to: "12:00" }, { from: "14:00", to: "18:00" }];
@@ -167,7 +175,10 @@ export const EXAMPLE_CALENDARS: readonly ExampleCalendar[] = [
     kind: "room/event-space",
   },
   {
-    args: { name: "Pasta class", slot_minutes: 120, weekly_hours: everyDay("17:00", "19:00"), capacity: CLASS_PLACES, price: { amount: 45, currency: "EUR" } },
+    args: {
+      ...{ name: "Pasta class", slot_minutes: 120, weekly_hours: everyDay("17:00", "19:00"), capacity: CLASS_PLACES, price: { amount: 45, currency: "EUR" } },
+      booking_rules: { questions: [{ kind: "short_text", label: CLASS_QUESTION, required: false }], cancel: { kind: "until", hours: 24 } },
+    },
     bookings: inClass,
     requests: [],
     closed: [],

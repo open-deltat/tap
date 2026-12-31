@@ -37,7 +37,8 @@ const timePart = ({ uid, start, end }: Pick<SourceEntry, "uid" | "start" | "end"
 export const entryIdOf = entryPart;
 export const keyOf = (entry: SourceEntry): string => `${entryPart(entry)}${timePart(entry)}`;
 const KEY_LENGTH = 1 + ENTRY_LETTERS + TIME_LETTERS;
-const keyIn = (id: string): string => id.slice(0, KEY_LENGTH);
+/** Of a copied booking or what is remembered of one: the same for all that stand for one entry. */
+export const keyIn = (id: string): string => id.slice(0, KEY_LENGTH);
 export const entryIn = (key: string): string => key.slice(0, 1 + ENTRY_LETTERS);
 /** Of a booking for the entry that `key` stands for. */
 export const pieceIdOf = (key: string, resourceId: string, { copy, start, end }: Span & { readonly copy: number }): string => `${keyIn(key)}${digest([resourceId, copy, start, end], 26 - KEY_LENGTH)}`;
@@ -48,7 +49,7 @@ const oldEntryIdOf = (key: string, resourceId: string): string => `${key}${diges
 export const whoIs = (entry: SourceEntry): string => entry.name ?? entry.title ?? "Booked in your old calendar";
 
 /** What the owner sees on a booking, beside its time. */
-export type Said = Pick<BookingDetails, "name" | "email" | "note">;
+export type Said = Pick<BookingDetails, "name" | "email" | "note" | "answers">;
 
 interface Imported extends Span {
   readonly id: string;
@@ -81,7 +82,7 @@ export async function readPresent({ dt, details, now }: CopyDeps, calendarId: st
   // After the holds, so that one that becomes a booking in between is still seen.
   const bookings = await dt.bookings.getMany(ids);
   const rows = (await details.forCalendars(ids)).filter((d) => d.source === "import");
-  const known = new Map(rows.map(({ bookingId, name, email, note }) => [bookingId, { name, email, note }]));
+  const known = new Map(rows.map(({ bookingId, name, email, note, answers }) => [bookingId, { name, email, note, answers }]));
   const resources = new Map([...(calendar ? [calendar] : []), ...tables].map((r) => [r.id, r]));
   const at = now();
   return ids.map((resourceId) => {
@@ -96,8 +97,8 @@ export async function readPresent({ dt, details, now }: CopyDeps, calendarId: st
         const said = known.get(id);
         return said === undefined ? [] : [{ id, start, end, said, label }];
       }),
-      remembered: rows.flatMap(({ calendarId: on, bookingId, name, email, note, oldEntry }) =>
-        on === resourceId && oldEntry && oldEntry.end > at ? [{ id: bookingId, said: { name, email, note }, oldEntry }] : []
+      remembered: rows.flatMap(({ calendarId: on, bookingId, name, email, note, answers, oldEntry }) =>
+        on === resourceId && oldEntry && oldEntry.end > at ? [{ id: bookingId, said: { name, email, note, answers }, oldEntry }] : []
       ),
       own: [...ahead.filter((b) => !known.has(b.id)), ...(holds[resourceId] ?? []).filter((h) => h.expiresAt > at)],
     };
@@ -262,13 +263,40 @@ export interface Change {
   readonly crowded: readonly Crowded[];
 }
 
-const isSame = (a: Said, b: Said): boolean => a.name === b.name && a.email === b.email && a.note === b.note;
+/** All of it as text, to compare it and to show what is different. */
+export const inWords = ({ name, email, note, answers }: Said) => ({ name, email, note, answers: answers?.map((a) => `${a.question}: ${a.answer}`).join(", ") || null });
+export const SAID_PARTS = ["name", "email", "note", "answers"] as const;
+
+const isSame = (a: Said, b: Said): boolean => {
+  const [before, after] = [inWords(a), inWords(b)];
+  return SAID_PARTS.every((part) => before[part] === after[part]);
+};
+
+/**
+ * What took several tables in one go stays one booking, so that cancelling it cancels all of it. The
+ * label is what ties them together. Not where a table has only some of the time: what is remembered of
+ * such an entry goes by a label of its own.
+ */
+export function keptTogether(present: readonly Present[], changes: readonly Change[]): Change[] {
+  const apart = new Set([...present.flatMap((p) => p.remembered), ...changes.flatMap((c) => c.remember)].map((r) => keyIn(r.id)));
+  const labels = new Map(present.flatMap((p) => p.imported.map((b) => [keyIn(b.id), b.label] as const)));
+  return changes.map((change) => ({
+    ...change,
+    add: change.add.map((b) => {
+      const key = keyIn(b.id);
+      if (apart.has(key)) return b;
+      const label = labels.get(key) ?? b.label;
+      labels.set(key, label);
+      return { ...b, label };
+    }),
+  }));
+}
 
 /** What has to change on one calendar or table so that it is as `target` says. `by` is what the calendars are told apart by. */
 export async function planChange(present: Present, { entries, keep }: Target, by: LabelKind | null): Promise<Change> {
   const { resourceId, capacity, turnover, imported, remembered, own } = present;
   const kept = imported.filter((b) => keep.has(b.id));
-  const placed = await placeEntries(entries, { capacity, turnover, taken: own, kept, ...(by === null && { placesOf }) });
+  const placed = await placeEntries(entries, { capacity, turnover, taken: own, kept, placesOf: placesOf(by) });
 
   const labels = new Map([...imported.map((b) => [keyIn(b.id), b.label] as const), ...remembered.map((r) => [keyIn(r.id), r.oldEntry.label] as const)]);
   const labelOf = (key: string): string => {
@@ -308,8 +336,11 @@ export async function planChange(present: Present, { entries, keep }: Target, by
   };
 }
 
-/** In one calendar where several fit, a booking takes as many places as it has rooms. */
-export const placesOf = (entry: SourceEntry): number => entry.labels.room?.length ?? 1;
+/** In one calendar where several fit, a booking takes as many places as it has rooms. Told apart by something, it takes one of each. */
+export const placesOf =
+  (by: LabelKind | null) =>
+  (entry: SourceEntry): number =>
+    entry.places ?? (by === null ? (entry.labels.room?.length ?? 1) : 1);
 
 const MAX_NOTE_LENGTH = 500;
 
@@ -322,8 +353,9 @@ function saidOf(entry: SourceEntry, by: LabelKind | null): Said {
     // What the calendars are told apart by is the calendar it is on. The rest has no other place here.
     ...(["room", "staff", "place"] as const).flatMap((kind) => (kind === by ? [] : [entry.labels[kind]?.join(" and ") ?? null])),
     entry.unconfirmed ? "not confirmed in your old calendar" : null,
+    entry.note ?? null,
   ].filter((part) => part !== null);
-  return { name, email: entry.email, note: note.length > 0 ? note.join(", ").slice(0, MAX_NOTE_LENGTH) : null };
+  return { name, email: entry.email, note: note.length > 0 ? note.join(", ").slice(0, MAX_NOTE_LENGTH) : null, answers: entry.answers };
 }
 
 type NewBooking = { id: string; resourceId: string; start: number; end: number; label: string };

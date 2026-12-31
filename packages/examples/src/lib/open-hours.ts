@@ -47,6 +47,12 @@ async function someAtOnce<T>(items: readonly T[], write: (item: T) => Promise<un
   await Promise.all(Array.from({ length: AT_ONCE }, next));
 }
 
+/** Take the open hours of a calendar, and of everybody on it, out of deltat. The record keeps them. */
+export async function clearOpenHours(dt: DeltaT, { id, floor }: Pick<BookableRecord, "id" | "floor">): Promise<void> {
+  if (withOwnHours(floor)) await someAtOnce(floor.items, (item) => dt.rules.replaceOpenHours(item.id, []));
+  await dt.rules.replaceOpenHours(id, []);
+}
+
 /**
  * The record's hours as open-hour rules in deltat, instead of those there. Never on one that stays
  * closed (notOpenYet). `had` says that somebody on it had hours of their own until now. Only in the
@@ -55,12 +61,11 @@ async function someAtOnce<T>(items: readonly T[], write: (item: T) => Promise<un
 export async function writeOpenHours(dt: DeltaT, record: BookableRecord, now: number, had = false): Promise<Outcome<null>> {
   const { id, floor } = record;
   const ofAll = openWeek(record);
-  if (weekToRanges(ofAll).length > 0) {
-    // Of all together there can be more blocks than one week may have, so each is asked by itself.
-    for (const week of withOwnHours(floor) ? floor.items.map((i) => weekOf(record, i.id)) : [record.week]) {
-      const checked = validateWeek(week);
-      if (!checked.ok) return checked;
-    }
+  // Of all together there can be more blocks than one week may have, so each is asked by itself. No hours
+  // at all is legal: the calendar can be closed while somebody on it has hours of their own.
+  for (const week of withOwnHours(floor) ? floor.items.map((i) => weekOf(record, i.id)) : [record.week]) {
+    const checked = weekToRanges(week).length > 0 ? validateWeek(week) : null;
+    if (checked && !checked.ok) return checked;
   }
   const segmentsOf = (week: WeekHours) => openHourSegments(week, record, now);
   let everybody: Slot[];
@@ -74,7 +79,15 @@ export async function writeOpenHours(dt: DeltaT, record: BookableRecord, now: nu
   if (withOwnHours(floor)) {
     const span = { start: Math.min(...everybody.map((s) => s.start)), end: Math.max(...everybody.map((s) => s.end)) };
     const free = everybody.length > 0 ? ((await freeTime(dt, [{ id, capacity: 1, bufferAfter: null }], span, now))[id] ?? []) : [];
-    await someAtOnce(floor.items, (item) => dt.rules.replaceOpenHours(item.id, within(segmentsOf(weekOf(record, item.id)), free)));
+    // Without any hours deltat would take them for open whenever anybody is: somebody who is off all week,
+    // or whose next day is further ahead than people can book. So they get the last moment there is, too
+    // short to be booked.
+    const last = free.at(-1);
+    const never = last ? [{ start: last.end - 1, end: last.end }] : [];
+    await someAtOnce(floor.items, (item) => {
+      const theirs = within(segmentsOf(weekOf(record, item.id)), free);
+      return dt.rules.replaceOpenHours(item.id, theirs.length > 0 ? theirs : never);
+    });
   } else if (had && isList(floor)) {
     // Without rules of their own they are open when the calendar is.
     await someAtOnce(floor.items, (item) => dt.rules.replaceOpenHours(item.id, []));

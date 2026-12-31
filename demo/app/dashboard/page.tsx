@@ -8,10 +8,14 @@ import { authEnabled, getSessionPrincipal, hasSessionCookie } from "@open-deltat
 import { EXAMPLE_PLAN } from "@open-deltat/examples/lib/example-business";
 import { TYPED_A_DAY } from "@open-deltat/examples/lib/guest-mail";
 import { formatMoney } from "@open-deltat/examples/lib/money";
+import { nameAddress } from "@open-deltat/examples/lib/name-address";
+import { accountNames } from "@open-deltat/examples/lib/names-live";
+import { guestsComeTo, ownName } from "@open-deltat/examples/lib/own-name";
 import { isListed } from "@open-deltat/examples/lib/place-times";
-import { publicBaseUrl } from "@open-deltat/examples/lib/public-base-url";
 import type { BookableRecord } from "@open-deltat/examples/lib/public-bookables";
 import { SITE } from "@/lib/seo";
+import { AccountName } from "@/components/names/account-name";
+import { OwnName } from "@/components/names/own-name";
 import { DashboardHeader } from "@/components/dashboard/dashboard-header";
 import { SessionEnded } from "@/components/dashboard/session-ended";
 import { CalendarList, type CalendarRow } from "@/components/dashboard/calendar-list";
@@ -22,6 +26,7 @@ import { StartFrom } from "@/components/create/start-from";
 import { ExampleGroup } from "@/components/example/example-group";
 import { OpenExample } from "@/components/example/open-example";
 import { ConnectAgent } from "@/components/connect-agent";
+import { TakeOut } from "@/components/export/take-out";
 import { AmbientBackground } from "@/components/ambient-background";
 
 // The signed-in home: your calendars, and the ways to another one. Only reachable when logged in: a
@@ -44,9 +49,10 @@ async function rowOf(record: BookableRecord): Promise<CalendarRow> {
     id: record.id,
     name: record.name,
     about: record.example ? exampleAbout(record) : record.timezone.replaceAll("_", " "),
-    link: record.example ? null : `${publicBaseUrl ?? SITE.url}/b/${record.id}`,
+    link: record.example ? null : `${guestsComeTo() ?? SITE.url}/b/${record.id}`,
     waiting: inbox?.ok ? inbox.value.filter((r) => r.status === "pending").length : null,
     open: record.notOpenYet === null,
+    prepared: record.notOpenYet === "prepared",
   };
 }
 
@@ -72,6 +78,8 @@ export default async function DashboardPage({
   const example = mine.filter(({ record }) => record.example).reverse();
 
   const mail = await myOwnerMail();
+  const name = mayCreate ? ownName() : null;
+  const [before = "", after = ""] = (nameAddress("NAME").split("://")[1] ?? "").split("NAME");
   // In hours, because the server does not know what time it is where the owner is.
   const hoursWithoutMail = mail?.guestsWaitUntil ? Math.ceil((mail.guestsWaitUntil - Date.now()) / 3_600_000) : 0;
 
@@ -93,6 +101,8 @@ export default async function DashboardPage({
         </p>
       ) : null}
 
+      {name ? <OwnName state={name} /> : null}
+
       {calendars.length > 0 ? (
         <>
           {mayCreate ? (
@@ -101,12 +111,21 @@ export default async function DashboardPage({
             </Button>
           ) : null}
           <CalendarList calendars={calendars} />
+          {person && accountNames.on() ? <AccountName mine={accountNames.mine(person.principalId)} before={before} after={after} /> : null}
           <OwnerMailChoice initial={mail} />
         </>
       ) : null}
       {mayCreate && calendars.length === 0 ? <StartFrom title="Create your first calendar" /> : null}
       {example.length > 0 ? <ExampleGroup calendars={example} /> : mayCreate && EXAMPLE_PLAN ? <OpenExample picture={<PlanPicture plan={EXAMPLE_PLAN} />} /> : null}
       {mayCreate ? <BringOver /> : null}
+      {calendars.length > 0 ? (
+        <section className="flex flex-col gap-2" aria-labelledby="take-out">
+          <h2 id="take-out" className="text-[15px] font-semibold text-dt-ink">
+            Take your calendars with you
+          </h2>
+          <TakeOut>{calendars.length === 1 ? "Download my calendar" : `Download all ${calendars.length} calendars`}</TakeOut>
+        </section>
+      ) : null}
       <ConnectAgent folded={mayCreate} />
     </main>
   );

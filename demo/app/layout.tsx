@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import Script from "next/script";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@open-deltat/examples/components/ui/sonner";
 import { NavHeader } from "@/components/nav-header";
 import { OwnHeader } from "@/components/own-site/header";
+import { NAME_PAGE_HEADER } from "@open-deltat/examples/lib/name-address";
 import { ownSite } from "@open-deltat/examples/lib/own-site";
 import { authEnabled, getDisplayProfile } from "@open-deltat/examples/lib/auth-session";
 import { JsonLd } from "@/components/json-ld";
@@ -91,6 +93,8 @@ export default async function RootLayout({
   // access control is enforced on /dashboard and the actions, which verify the real session.
   const profile = await getDisplayProfile();
   const own = ownSite();
+  /** The page of a name on delt.at has a bar of its own (at/[name]/layout.tsx). */
+  const ofName = !own && (await headers()).has(NAME_PAGE_HEADER);
   return (
     <html lang="en" suppressHydrationWarning>
       <body
@@ -100,15 +104,15 @@ export default async function RootLayout({
           <div className="flex h-[100dvh] flex-col">
             {own ? (
               <OwnHeader name={own.name} signIn={authEnabled()} profile={profile} />
-            ) : (
+            ) : ofName ? null : (
               <NavHeader authEnabled={authEnabled()} profile={profile} />
             )}
             <div className="flex-1 min-h-0">{children}</div>
           </div>
           <Toaster />
         </ThemeProvider>
-        {own ? null : <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />}
-        {process.env.NODE_ENV === "production" && !own && (
+        {own || ofName ? null : <JsonLd graph={[organizationLd(), websiteLd(), softwareApplicationLd()]} />}
+        {process.env.NODE_ENV === "production" && !own && !ofName && (
           <>
             <Script id="analytics-filter" strategy="beforeInteractive">
               {ANALYTICS_FILTER_SCRIPT}

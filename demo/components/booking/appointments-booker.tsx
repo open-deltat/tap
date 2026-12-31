@@ -52,6 +52,7 @@ export function AppointmentsBooker({
   paidIds,
   autoPayCard,
   mailOn,
+  under,
 }: {
   record: BookableRecord;
   /** The person or room the link was for. */
@@ -70,6 +71,8 @@ export function AppointmentsBooker({
   /** The saved card auto-pay charges, or null when the person pays on Stripe's page. */
   autoPayCard: string | null;
   mailOn: boolean;
+  /** The short name whose page this is on. */
+  under?: string;
 }) {
   const [read, setRead] = useState<{ readonly days: ReadonlyMap<Who, OpenDays>; readonly readAt: number } | null>(null);
   const listed = isListed(record) ? record.floor.items : [];
@@ -102,7 +105,7 @@ export function AppointmentsBooker({
           setRead({ days, readAt: now });
           if (!placed.current) {
             placed.current = true;
-            const first = openingDay(days.get(pickedId)?.byDay ?? new Map(),dayKeyIn(now, tz), requestedDay);
+            const first = openingDay(days.get(pickedId)?.byDay ?? new Map(), dayKeyIn(now, tz), requestedDay);
             setDay(first);
             if (first) setMonth(pickerDateOf(first));
           }
@@ -268,7 +271,7 @@ export function AppointmentsBooker({
               </div>
               <div className="flex gap-2">
                 <Button asChild>
-                  <a href={signInHref(signInFor.ids[0], { day })}>Sign in</a>
+                  <a href={signInHref(signInFor.ids[0], { day }, under)}>Sign in</a>
                 </Button>
                 <Button variant="ghost" onClick={hold.letGo}>
                   Back
@@ -284,7 +287,7 @@ export function AppointmentsBooker({
                 when={whenOf(asking.start)}
                 contact={contact}
                 cancel={record.rules.cancel}
-                signInHref={signedIn || !signInOn ? null : signInHref(record.id, { day })}
+                signInHref={signedIn || !signInOn ? null : signInHref(record.id, { day }, under)}
                 onClose={() => setAsking(null)}
               />
             </div>

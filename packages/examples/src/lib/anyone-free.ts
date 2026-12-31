@@ -41,7 +41,7 @@ async function inLine(deps: Pick<LimitedHoldDeps, "dt">, place: Place, time: Slo
  * Hold `ids` together, or with the id of a calendar that has a list of people or rooms, whoever is free
  * there then. `mostCents` is what the guest was told it costs, or null when nobody said.
  */
-export async function holdPicked(deps: LimitedHoldDeps, ids: readonly string[], { start, end }: Slot, account: string | null, mostCents: number | null = null): Promise<Outcome<Held>> {
+export async function holdWhoIsFree(deps: LimitedHoldDeps, ids: readonly string[], { start, end }: Slot, account: string | null, mostCents: number | null = null): Promise<Outcome<Held>> {
   const [only = ""] = ids;
   const place = ids.length === 1 ? deps.registry.get(only) : undefined;
   if (!isPlace(place) || !isList(place.floor)) {

@@ -3,7 +3,8 @@ import type { ImportAnswer, ImportAsk } from "@open-deltat/examples/lib/import/i
 /** The old calendar, as the owner gave it to this page, or the made-up one. It is sent along with every step. */
 export type OldCalendar = { readonly kind: "file" | "example"; readonly file: File } | { readonly kind: "link"; readonly url: string };
 
-export const FILE_TYPES = ".ics,.ical,.csv,.zip,text/calendar,text/csv,application/zip";
+/** .json because Safari unpacks a downloaded .zip by itself, and an export of ours has one that can be given alone. */
+export const FILE_TYPES = ".ics,.ical,.csv,.zip,.json,text/calendar,text/csv,application/zip,application/json";
 
 type Did = Extract<ImportAnswer, { ok: true }>["did"];
 type Answer<D extends Did> = { readonly ok: false; readonly error: string } | Extract<ImportAnswer, { ok: true; did: D }>;

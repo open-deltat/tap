@@ -1,7 +1,10 @@
 import { unzipSync } from "fflate";
+import { SETTINGS_FILE, isSettingsFile, readSettings, type OwnCalendar } from "../formats/settings-file";
+import { readOwn } from "./own-export";
 import { readIcs } from "./read-ics";
 import { MAX_ENTRIES, TOO_MANY, nameOf, type FreeEntry, type Read, type Reading, type SourceEntry, type Unsure, type Window } from "./source";
 import { readGiven, readTable, type GivenTable } from "./strict-table";
+import { takeTurns } from "./turns";
 
 // Whatever the owner has: an .ics file, a .zip with several, as Google Calendar hands out one for each
 // calendar, or a table in the one form there is. What a file is comes from its content. Names are
@@ -18,7 +21,10 @@ const EXCEL = "We can’t read an Excel file. Give it to your assistant as it is
 const DAMAGED = "That .zip file is damaged. Export it again.";
 const EMPTY_ZIP = "There is no calendar (.ics) in that .zip file.";
 
-export type SourceReading = Reading & { readonly kind: "calendar" | "table" };
+export type GuessedReading = Reading & { readonly kind: "calendar" | "table" };
+/** What lib/export wrote. It says everything itself. */
+export type OwnReading = Reading & { readonly kind: "ours"; readonly calendars: readonly OwnCalendar[] };
+export type SourceReading = GuessedReading | OwnReading;
 
 const starts = (bytes: Uint8Array, ...signature: number[]) => signature.every((b, i) => bytes[i] === b);
 
@@ -40,6 +46,8 @@ interface Files {
   readonly calendars: readonly { readonly name: string | null; readonly text: string }[];
   /** What else is in the .zip. */
   readonly others: readonly string[];
+  /** The one file that says everything, where lib/export wrote the .zip. */
+  readonly settings: string | null;
 }
 
 const baseName = (path: string): string => path.split("/").at(-1) ?? path;
@@ -53,7 +61,7 @@ function unpack(bytes: Uint8Array): Read<Files> {
       filter: ({ name, originalSize }) => {
         if (name === "xl/workbook.xml") seen.excel = true;
         if (isNothing(name)) return false;
-        if (!name.toLowerCase().endsWith(".ics")) {
+        if (!name.toLowerCase().endsWith(".ics") && baseName(name) !== SETTINGS_FILE) {
           if (seen.others.length < MAX_FILES) seen.others.push(baseName(name));
           return false;
         }
@@ -65,9 +73,12 @@ function unpack(bytes: Uint8Array): Read<Files> {
     });
     if (seen.excel) return { ok: false, error: EXCEL };
     const read = Object.entries(files).map(([path, content]) => ({ name: baseName(path), text: decode(content) }));
+    // Everything else in it says the same once more.
+    const settings = read.find((f) => f.name === SETTINGS_FILE)?.text ?? null;
+    if (settings !== null) return { ok: true, value: { calendars: [], others: [], settings } };
     const calendars = read.filter((f) => isCalendarFile(f.text)).map(({ name, text }) => ({ name: name.slice(0, name.lastIndexOf(".")), text }));
     const others = [...seen.others, ...read.filter((f) => !isCalendarFile(f.text)).map((f) => f.name)];
-    return calendars.length > 0 ? { ok: true, value: { calendars, others } } : { ok: false, error: EMPTY_ZIP };
+    return calendars.length > 0 ? { ok: true, value: { calendars, others, settings } } : { ok: false, error: EMPTY_ZIP };
   } catch (err) {
     return { ok: false, error: err instanceof RangeError ? TOO_BIG : DAMAGED };
   }
@@ -108,6 +119,11 @@ function offByTitle(entries: readonly SourceEntry[], now: number): Unsure[] {
   }));
 }
 
+async function readOurs(text: string, now: number): Promise<Read<SourceReading>> {
+  const settings = await readSettings(text, takeTurns());
+  return settings.ok ? readOwn(settings.value, now) : settings;
+}
+
 const asTable = (read: Read<Reading>, now: number): Read<SourceReading> =>
   read.ok ? { ok: true, value: { kind: "table", ...read.value, unsure: [...read.value.unsure, ...offByTitle(read.value.entries, now)] } } : read;
 
@@ -121,10 +137,12 @@ export async function readSource(bytes: Uint8Array, options: ReadOptions): Promi
   if (text !== null && !isCalendarFile(text)) {
     if (text.trim() === "") return { ok: false, error: "That file is empty." };
     if (text.trimStart().startsWith("<")) return { ok: false, error: WEB_PAGE };
+    if (isSettingsFile(text)) return readOurs(text, now);
     return asTable(readTable(text, { zone: options.zone ?? options.fallback, now }), now);
   }
-  const unpacked: Read<Files> = text === null ? unpack(bytes) : { ok: true, value: { calendars: [{ name: null, text }], others: [] } };
+  const unpacked: Read<Files> = text === null ? unpack(bytes) : { ok: true, value: { calendars: [{ name: null, text }], others: [], settings: null } };
   if (!unpacked.ok) return unpacked;
+  if (unpacked.value.settings !== null) return readOurs(unpacked.value.settings, now);
 
   const readings: Reading[] = [];
   for (const calendar of unpacked.value.calendars) {

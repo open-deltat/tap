@@ -16,6 +16,11 @@ export interface SharedRows<V> {
   change(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
   /** The same in memory only, for what still counts when the disk cannot be written to. */
   remember(put: readonly (readonly [string, V])[], remove?: readonly string[]): void;
+  /**
+   * What `work` reads and changes, here and in the other stores of this database, as one step that no
+   * other process gets into. Throws where nothing was ever written.
+   */
+  inOneGo<T>(work: () => T): T;
 }
 
 /** For a store that must not go on without one of its rows. */
@@ -56,6 +61,17 @@ export function sharedRows<V>(path: string, file: StoreFile, read: (rows: readon
       // Nobody else changed anything meanwhile, so there is nothing to read again.
       if (table.stamp() === alone) last.stamp = alone;
       remember(put, remove);
+    },
+    inOneGo(work) {
+      try {
+        return table.ask((database) => () => database.inOneGo(work), () => {
+          throw new Error(`Nothing was ever written to ${path}.`);
+        })();
+      } catch (err) {
+        // What was changed is taken back on the disk, so it is read again.
+        last.stamp = null;
+        throw err;
+      }
     },
   };
 }

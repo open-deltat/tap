@@ -23,8 +23,8 @@ const intro = ({ bookingMode, rules }: BookableRecord, isOwner: boolean): string
 // The `appointments` view of a calendar's public booking page: a month and the chosen day's free
 // times, for whoever the visitor picks where the calendar has a list of people or rooms. A time the
 // owner approves is asked for instead of booked.
-export async function AppointmentsView({ record, pickedId }: { record: BookableRecord; pickedId: string | null }) {
-  const visitor = await readVisitor(record.id);
+export async function AppointmentsView({ record, pickedId, onTheirServer, under }: { record: BookableRecord; pickedId: string | null; onTheirServer?: boolean; under?: string }) {
+  const visitor = await readVisitor(record.id, { onTheirServer });
   const asks = record.bookingMode !== "instant" && !visitor.isOwner;
   const [contact, requests] = asks && visitor.signedIn ? await Promise.all([myContact(), myMeetingRequests(record.id)]) : [null, []];
   const mcp = asks ? liveProtectedResourceMetadata() : null;
@@ -42,6 +42,7 @@ export async function AppointmentsView({ record, pickedId }: { record: BookableR
         signInOn={authEnabled()}
         contact={contact}
         initialRequests={requests}
+        under={under}
         {...visitor}
       />
       {mcp ? (

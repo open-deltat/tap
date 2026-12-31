@@ -92,6 +92,12 @@ describe("rules that cannot be read", () => {
     expect(rowsOnDisk(s.registryPath)).toContainEqual(expect.objectContaining({ id: "cal1", rules }));
     expect((await holdSlot(s, "cal1", T, T + 30 * MIN, ANNA)).ok).toBe(true);
   });
+
+  test("also when it was the notice or the days that could not be read", async () => {
+    const s = await broken("instant", { rules: { noticeMinutes: "soon", ahead: "a while" } });
+    expect(await setOwnedBookingRules(s, { id: "cal1", owner: OWNER, change: { noticeMinutes: 30, ahead: { kind: "days", days: 20 } } })).toMatchObject({ ok: true, value: { rulesUnread: false } });
+    expect((await holdSlot(s, "cal1", T, T + 30 * MIN, ANNA)).ok).toBe(true);
+  });
 });
 
 test("a time zone that cannot be read does not take the owner's other calendars off their list", async () => {
